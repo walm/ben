@@ -1,14 +1,153 @@
 # Ben
 
-A terminal coding harness written in [Blood](https://blood-lang.org/).
+Ben is a terminal coding agent written in [Blood](https://blood-lang.org/). Start a conversation in a project, send a task from a pipe, or give the model a small JavaScript environment to combine tool calls and filter their output.
 
-Build with Blood 0.0.24 and Clang 16 or newer.
+The agent loop, provider adapters, terminal editor, file operations, permissions and session store compile to a native executable. Only the optional code mode bridge needs Node.js.
+
+## Build and try it
+
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. Use macOS on Apple silicon or a supported Linux host with Bash and curl on `PATH`. The package pins the Blood version.
 
 ```sh
 blood build -o ben
-./ben
+./ben --help
+./ben tools
 ```
+
+With a provider key in the environment, run a first task in read-only mode.
+
+```sh
+./ben doctor
+./ben --read-only -p "Where does this project handle permissions?"
+./ben --files --code-mode --subagents   # after installing code mode below
+```
+
+To use this checkout from another directory, add it to your current shell's path with `export PATH="$PWD:$PATH"`. Run `ben` in the project you want to work on. The working directory determines the workspace and the session list.
+
+### Providers
+
+| Provider | API key environment variable | Default model |
+| --- | --- | --- |
+| `openai` (default) | `OPENAI_API_KEY` | `gpt-4.1` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` |
+| `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4.1` |
+
+`ben doctor` runs offline and reports missing credentials. Use `--provider` and `-m` for one run or set `BEN_PROVIDER` and `BEN_MODEL`. To save a provider and model, run `ben --provider anthropic model claude-sonnet-4-6`. Stored settings contain no API keys.
+
+For a compatible server, pass `--api-base` or set `BEN_API_BASE` to the root including the version prefix. Use a tool-capable model. Custom endpoints use only `BEN_API_KEY`, which can be unset for a local server. Use HTTPS for remote endpoints.
+
+```sh
+ben --api-base http://127.0.0.1:8080/v1 -m local-model --read-only -p "List the entry points"
+```
+
+Ben uses curl for transport. It sends credentials and request bodies over stdin. The OpenAI and OpenRouter adapters use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Anthropic uses [Messages](https://platform.claude.com/docs/en/api/messages/create). Authentication uses API keys. Subscription sign-in is outside this version.
+
+## Tools and approval
+
+| Option | Effect |
+| --- | --- |
+| Default | The model gets `bash`. Ben asks before each command. |
+| `--files` | Add `list`, `read`, literal `search`, `write` and exact-match `edit`. |
+| `--read-only` | Remove shell and file mutations, even with `--yes`. |
+| `--subagents` | Let the coordinator delegate focused questions to fresh read-only workers. |
+| `--code-mode` | Add `codemode` and the file tools allowed by the current policy. |
+| `--trust` | Include project instructions, skills and enabled project plugins for this invocation. |
+| `--yes` | Pre-approve shell commands and file mutations for this invocation. |
+
+Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben` and `.env`. These checks do not provide OS isolation. **An approved Bash command has your user account's filesystem and network access**, including outside the workspace. Its environment contains a small allowlist of shell variables. Use `--yes` only with tasks and projects you trust. Without a terminal, writes and shell calls are denied unless you specify `--yes`.
+
+Adjacent independent reads or research requests can run in pairs. Changes run serially. Each worker receives its assignment in a separate process with up to five model calls. The coordinator receives its conclusion. Ben allows four workers per user task and defaults to 20 coordinator calls, adjustable with `--max-turns`.
+
+File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search skips common dependency and build directories. Bash stops after 60 seconds or 1 MiB of output. Results sent to the model are limited to about 32 KiB per tool.
+
+```sh
+ben tools enable codemode
+ben tools enable subagent
+ben tools disable subagent
+ben --no-config tools
+```
+
+Use `files`, `codemode` and `subagent` as the saved tool names. Trust and automatic approval are never saved.
+
+## Code mode
+
+Install Node.js 22.19 or newer and the pinned dependencies in the checkout. The following example runs entirely locally without a provider key.
+
+```sh
+npm ci --prefix runtime --ignore-scripts
+./ben --read-only code 'const file = await tools.read({path: "package.blood"}); return file.split("\n").filter(line => line.includes("toolchain"))'
+```
+
+For longer scripts use stdin.
+
+```sh
+./ben --read-only code - <<'JS'
+const files = (await tools.list({})).split("\n").filter(f => f.endsWith(".blood"));
+const [a, b] = await Promise.all(files.slice(0, 2).map(path => tools.read({path})));
+text({ files: files.length, firstTwoLengths: [a.length, b.length] });
+JS
+```
+
+Start `ben --code-mode` to let a model run scripts. For example, ask it to find the three largest modules and return only filenames and line counts. In chat, `/code return ALL_TOOLS` runs a script directly.
+
+- Each script runs as an async function in a fresh QuickJS sandbox. It has no direct Node, filesystem or network APIs.
+- `await tools.read({path})` and the other listed tools resolve to text or throw on error. Nested calls go through Blood's normal permission checks. The bridge serializes calls, including those submitted with `Promise.all`.
+- Only script output and errors return to the model. Use `text(value)`, `console.log` or `return` to select output. Use `store(key, value)` and `load(key)` for small JSON values within the running conversation. State resets on restart or transcript reload.
+- Limits are 32 nested calls, 30 seconds including approval time, 64 MiB of VM memory, 32 KiB of state and 16 KiB of output. An error discards pending store changes. Completed file and shell operations still take effect.
+
+Keep `runtime/` beside the executable or set `BEN_CODE_RUNTIME` to the absolute path of a trusted `codemode.mjs` with its dependencies installed.
+
+## Conversations and automation
+
+```sh
+ben                                  # interactive chat
+ben sessions                         # saved chats in this directory
+ben -c                               # continue the latest
+ben resume SESSION_ID                # reopen by ID
+ben run "Explain the latest change"  # same as -p
+git diff | ben --no-session --read-only -p -
+ben --read-only --json -p "/review inspect the parser"
+```
+
+Chat supports arrow-key history, Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/help` for commands, `/model` to switch models, `/tools` to change the active tool set, `/stats` for coordinator usage and `/clear` to start fresh. The `!command` shortcut runs your own local command.
+
+Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer`. Use `--no-stream` for servers without streaming support.
+
+Ben saves completed rounds as editable JSON under `~/.ben/sessions/`. Use `/transcript` to get the exact path. Edit the array between tasks, keeping tool calls and their results paired in order. Ben checks edits before the next task and never replays saved calls. The transcript contains prompts, answers and tool results in plaintext. Use `--no-session` to skip conversation storage or set `BEN_HOME` to an absolute directory to relocate settings and history.
+
+## Instructions and extensions
+
+Run `ben prompt` to inspect the effective prompt. Replace the base with `~/.ben/prompt.md`, `--system-prompt-file FILE`, `--system-prompt TEXT` or `/prompt TEXT` in chat. Use `--append-system-prompt` to add instructions. With `--trust`, Ben also reads `AGENTS.md` from the current directory.
+
+Built-in `/design`, `/plan` and `/review` tasks use read-only tools. `/build` uses the active permissions. Add a skill in `~/.ben/skills/NAME/SKILL.md` or a trusted project's `.ben/skills/NAME/SKILL.md`, then invoke it with `/NAME task` or `$NAME task`. Names use lowercase letters, digits, hyphens and underscores.
+
+A plugin can bundle prompt text and skills. Place a `plugin.json` in `~/.ben/plugins/NAME/` or a trusted project's `.ben/plugins/NAME/`.
+
+```json
+{
+  "enabled": true,
+  "description": "Review conventions",
+  "prompt": "prompt.md",
+  "skills_dir": "skills"
+}
+```
+
+Paths are relative to the plugin folder. Set `enabled` to false to disable a plugin. Trusted project plugins override same-named user plugins. Use `ben plugins` and `ben skills` to inspect discovery. This version supports declarative extensions only. It does not host MCP servers or executable hooks.
+
+## Development
+
+```sh
+blood check
+blood lint
+blood test --release
+blood build -o ben
+npm ci --prefix runtime --ignore-scripts
+npm test --prefix runtime
+node --test tests/provider.mjs
+```
+
+The integration suite starts loopback-only mock providers and uses temporary workspaces and dummy credentials. It covers both wire formats, streaming, approvals, code mode, simultaneous workers and session recovery.
 
 ## Credits
 
-[Neo](https://neoharness.dev/) inspired Ben's small terminal interface and editable sessions. [Pi](https://github.com/earendil-works/pi) inspired code mode.
+[Neo](https://neoharness.dev/) inspired Ben's minimal Bash-first interface, optional workers and editable conversations. Code mode uses [Pi's standalone QuickJS runtime](https://github.com/earendil-works/pi/tree/main/packages/codemode).
