@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -355,5 +355,67 @@ test("Anthropic streams text once in a conversation", async t => {
     }
   ], "anthropic");
   assert.equal(await ben(["chat"], "hi\n/quit\n"), "Hello 🐝");
+  done();
+});
+
+test("script permissions and state survive consecutive model calls", async t => {
+  const { ben, cwd, done } = await fixture(t, [
+    () => call("codemode", {code: 'store("n", 8); return "ready"'}),
+    body => {
+      assert.equal(result(body, "codemode"), "ready");
+      const next = call("codemode", {code: `
+        try { await tools.write({path:"blocked",content:"unapproved"}) }
+        catch (err) { return [load("n"), err.message] }
+      `});
+      next.choices[0].message.tool_calls[0].id = "again";
+      return next;
+    },
+    body => {
+      const msg = body.messages.at(-1);
+      assert.equal(msg.tool_call_id, "again");
+      assert.match(msg.content, /8.*denied/i);
+      return answer("approved nothing");
+    },
+  ]);
+  assert.equal(await ben(["--code-mode", "-p", "go"]), "approved nothing");
+  assert.ok(!existsSync(join(cwd, "blocked")));
+  done();
+});
+
+test("persistent model and tool preferences stay out of clean runs", async t => {
+  const { ben, done } = await fixture(t, []);
+  assert.equal(await ben(["model", "custom-model"]), "openai · custom-model");
+  assert.equal(await ben(["model"]), "openai · custom-model");
+  assert.match(await ben(["tools", "enable", "codemode"]), /codemode/);
+  assert.match(await ben(["tools"]), /codemode/);
+  assert.equal(await ben(["--no-config", "tools"]), "bash");
+  assert.equal(await ben(["tools", "disable", "codemode"]), "bash");
+  done();
+});
+
+test("sessions are editable and rejected history cannot dispatch a tool", async t => {
+  const { ben, cwd, done } = await fixture(t, [
+    () => answer("old answer"),
+    body => {
+      assert.equal(body.messages.at(-2).content, "edited answer");
+      return answer("new answer");
+    }
+  ]);
+  assert.equal(await ben(["-p", "Initial question"]), "old answer");
+  const list = await ben(["sessions"]);
+  assert.match(list, /Initial question/);
+  const id = list.split(" ")[0];
+  const sessions = join(cwd, "..", ".ben", "sessions");
+  const path = join(sessions, readdirSync(sessions)[0], id, "transcript.json");
+  const messages = JSON.parse(readFileSync(path, "utf8"));
+  messages[1].content = "edited answer";
+  writeFileSync(path, JSON.stringify(messages));
+  assert.equal(await ben(["resume", id, "-p", "Next question"]), "new answer");
+  const unmatched = call("bash", {command:"touch blocked"}).choices[0].message;
+  unmatched.content = "";
+  messages.push(unmatched);
+  writeFileSync(path, JSON.stringify(messages));
+  await assert.rejects(ben(["--yes", "-c", "-p", "another question"]), /unmatched/i);
+  assert.ok(!existsSync(join(cwd, "blocked")));
   done();
 });
