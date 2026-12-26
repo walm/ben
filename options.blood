@@ -82,7 +82,9 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "-m" | "--model" | "--api-base" | "--provider" | "--max-turns" |
             "--system-prompt" | "--append-system-prompt" | "--system-prompt-file" |
             "-p" | "--print" | "run" | "resume" | "code" => {
-                if i == args.len() || args[i].trim().is_empty() { return "Missing value for $arg." }
+                if i == args.len() || args[i].trim().is_empty() || flag(args[i]) {
+                    return "Missing value for $arg."
+                }
                 let s = args[i].clone()
                 i += 1
                 match arg {
@@ -113,11 +115,28 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         _ => return "Unsupported provider. Use openai, anthropic or openrouter.",
     }
     if o.model.is_empty() { o.model = move default_model }
-    while o.base.ends_with("/") { o.base = o.base[..o.base.len() - 1].clone() }
-    if !o.base.is_empty() && !o.base.starts_with("https://") && !o.base.starts_with("http://") {
-        return "Use an HTTP(S) API base URL."
+    if !o.base.is_empty() && !endpoint_ok(o.base) {
+        return "Use an HTTP(S) API base URL with a host and no credentials, query or fragment."
     }
+    while o.base.ends_with("/") { o.base = o.base[..o.base.len() - 1].clone() }
     ""
+}
+
+priv fn flag(s: str) -> bool {
+    if s.starts_with("--") { return true }
+    match s {
+        "-c" | "-y" | "-p" | "-m" | "-v" | "-h" => true,
+        _ => false,
+    }
+}
+
+priv fn endpoint_ok(url: str) -> bool {
+    let n: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return false }
+    if url.len() <= n || url.byte(n) == '/' || url.byte(n) == ':' { return false }
+    for c in url.chars() {
+        if c <= 32 || c == 127 || c == '?' || c == '#' || c == '@' || c == 92 { return false }
+    }
+    true
 }
 
 pub fn key_name(o: Options) -> str {
@@ -153,4 +172,13 @@ test "malformed calls are rejected before the first turn" {
     assert !parse_options(mut o, ["--max-turns", "0"]).is_empty()
     assert !parse_options(mut o, ["-m"]).is_empty()
     assert !parse_options(mut o, ["--unknown"]).is_empty()
+}
+
+test "a missing flag value cannot swallow the permission mode or reset an endpoint" {
+    let o = Options {}
+    assert !parse_options(mut o, ["-m", "--read-only", "--yes"]).is_empty()
+    for url in ["/", "http://", "https:///v1", "http://u:p@localhost", "https://host?key=value"] {
+        assert !parse_options(mut o, ["--api-base", url.clone()]).is_empty()
+    }
+    assert parse_options(mut o, ["--api-base", "http://[::1]:8080/v1/", "-p", "-"]) == ""
 }

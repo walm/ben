@@ -45,11 +45,11 @@ pub fn offered(tools: Vec<Tool>, name: str) -> bool {
 }
 
 // Never take an approval from piped input, a JSON client or the model.
-priv fn approve(o: Options, call: Invocation) -> bool needs { std.sys.Stdio } {
+priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Stdio } {
     if o.yes { return true }
     if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
-    let preview = visible(call.arguments)
-    let reply = line("  ${call.name}  $preview\n  Allow once? [y/N] ") ?? return false
+    let preview = visible(details)
+    let reply = line("  $name  $preview\n  Allow once? [y/N] ") ?? return false
     let answer = std.text.ascii_lower_str(reply.trim())
     answer == "y" || answer == "yes"
 }
@@ -57,13 +57,16 @@ priv fn approve(o: Options, call: Invocation) -> bool needs { std.sys.Stdio } {
 pub fn local_call(o: Options, call: Invocation) -> Outcome
     needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
     if !offered(local_tools(o), call.name) { return problem("Tool denied or disabled.") }
-    if !inspection(call.name) && !approve(o, call) {
-        return problem("Permission denied. Ask the user before retrying.")
-    }
+    if inspection(call.name) { return file_tool(call.name, call.arguments) }
+    let denied = "Permission denied. Ask the user before retrying."
     if call.name == "bash" {
-        let command = std.json.decode<ShellInput>(call.arguments) ?? return problem("Expected {command: string}.")
-        return shell(command.command)
+        let input = std.json.decode<ShellInput>(call.arguments) ?? return problem("Expected {command: string}.")
+        if !approve(o, "bash", input.command) { return problem(denied) }
+        return shell(input.command)
     }
+    let args = std.json.decode<FileArgs>(call.arguments) ?? return problem("Invalid file arguments.")
+    let canonical = std.json.encode(args)
+    if !approve(o, call.name, canonical) { return problem(denied) }
     file_tool(call.name, call.arguments)
 }
 
@@ -133,5 +136,17 @@ test "bash captures both streams and reports nonzero status" {
         let result = shell("echo first; echo second >&2; exit 7")
         assert !result.ok && result.content == "Exit 7\nfirst\nsecond\n"
         assert shell("printf hello").content == "hello"
+    }
+}
+
+test "the approval displays the decoded command before executing" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            std.sys.Stdio.Capture.feed_text("n\n")
+            let call = Invocation { name: "bash", arguments: r#"{"command":"echo \u0068ello"}"# }
+            assert !local_call(Options {}, call).ok
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("echo hello")
+        }
     }
 }
