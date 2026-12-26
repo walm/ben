@@ -1,0 +1,88 @@
+namespace ben
+
+@derive(std.Json)
+priv struct CodeTool { name: str, description: str }
+
+@derive(std.Json)
+priv struct Script {
+    code: str,
+    tools: Vec<CodeTool> = [],
+    state: str,
+}
+
+@derive(std.Json)
+priv struct Frame {
+    kind: str,
+    name: str = "",
+    arguments: str = "",
+    ok: bool = false,
+    content: str = "",
+    state: str = "",
+}
+
+// Resolve next to the executable, never from a project we happen to visit.
+pub fn bridge_path() -> str needs { std.sys.Process, std.sys.Env } {
+    if std.sys.Env.var_non_empty("BEN_CODE_RUNTIME") is .Some(path) {
+        if path.starts_with("/") { return path }
+        return ""
+    }
+    let exe = std.sys.Process.self_path() ?? return ""
+    let dir = std.path.parent(exe) ?? return ""
+    std.path.join(dir, "runtime/codemode.mjs")
+}
+
+pub fn code_mode(o: Options, code: str, mut state: str) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    if !o.code { return problem("Code mode is disabled.") }
+    if code.len() > 262144 { return problem("Script exceeds 256 KiB.") }
+    let bridge = bridge_path()
+    if !(std.sys.Fs.exists(bridge) ?? false) {
+        return problem("Missing runtime/codemode.mjs next to ben. Set BEN_CODE_RUNTIME to its absolute path.")
+    }
+    let cmd = std.sys.command("node")
+    cmd.args = [bridge.clone()]
+    cmd.env = .Some(child_env())
+    cmd.timeout_ns = 35_000_000_000
+    let child = std.sys.spawn_stdin(cmd) ?? return problem("Cannot start code mode. Install Node.js 22.19 or newer.")
+    let result = exchange(mut child, o, code, mut state) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.PipeChild.abort(move child)
+            return problem("Code mode stopped (${kind.message()}).")
+        }
+    }
+    let info = std.sys.PipeChild.close(move child) ?? return problem("Code mode timed out or disconnected.")
+    if info.status != std.sys.Exit.Code(0) {
+        return problem("Code mode runtime error. ${clipped(info.stderr, 500)}")
+    }
+    result
+}
+
+priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state: str) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let script = Script { code: code.clone(), state: state.clone() }
+    for tool in local_tools(o) {
+        script.tools.push(CodeTool { name: tool.name.clone(), description: tool.description.clone() })
+    }
+    child.write_all("${std.json.encode(script)}\n")?
+    // The bridge waits for our response before writing another call. Read to a
+    // complete newline before decoding, as UTF-8 characters can span pipe reads.
+    for _ in 0..33 {
+        let bytes = std.bytes.Bytes.new()
+        while true {
+            if child.read_some(mut bytes)? == 0 { return problem("Code mode exited without a result.") }
+            if bytes.len() > 262144 { return problem("Code mode message exceeds 256 KiB.") }
+            if bytes.view_of()[bytes.len() - 1] == 10 { break }
+        }
+        let frame = std.json.decode_bytes<Frame>(bytes.view_of()) ?? return problem("Invalid code mode message.")
+        if frame.kind == "done" {
+            if frame.ok { state = move frame.state }
+            return Outcome { ok: frame.ok, content: frame.content }
+        }
+        if frame.kind != "call" { return problem("Unknown code mode message.") }
+        let call = Invocation { name: frame.name, arguments: frame.arguments }
+        event(o, "tool", clipped(call.arguments, 100), "code → ${call.name}")
+        let result = local_call(o, call)
+        child.write_all("${std.json.encode(result)}\n")?
+    }
+    problem("Too many code mode calls.")
+}

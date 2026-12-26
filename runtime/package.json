@@ -1,0 +1,14 @@
+{
+  "name": "ben-codemode",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test codemode.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-codemode": "1.12.0"
+  }
+}
