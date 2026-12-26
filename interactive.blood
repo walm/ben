@@ -7,6 +7,7 @@ priv const COMMANDS: str = """
   /code <JavaScript>         Run a local script using the current tools
   /prompt [text|reset]       View or replace the system prompt
   /skills                    List available skills
+  /plugins                   Show installed plugins
   /design /plan /review      Inspect a task in read-only mode
   /build                     Implement and verify a change
   /stats                     Show coordinator usage in this chat
@@ -69,7 +70,8 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
     let reply = match command {
         "/help" => COMMANDS.clone()
         "/tools" => toggle(mut o, rest)
-        "/skills" => skills(o.trust)
+        "/skills" => skills(o.trust, o.clean)
+        "/plugins" => plugin_names(o.trust)
         "/model" => {
             if !rest.is_empty() { o.model = rest.clone() }
             "${o.provider} · ${o.model}"
@@ -80,7 +82,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             instructions(o)?
         }
         "/stats" => "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages"
-        "/transcript" => transcript_path(session)
+        "/transcript" | "/context" => transcript_path(session)
         "/sessions" => sessions()?
         "/clear" | "/new" | "/resume" => {
             if command == "/resume" && o.ephemeral { return event(o, "error", "History is disabled.") }

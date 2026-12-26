@@ -1,0 +1,118 @@
+namespace ben
+
+@derive(std.Json)
+priv struct Manifest {
+    enabled: bool = false,
+    description: str = "",
+    prompt: str = "",
+    skills_dir: str = "",
+}
+
+priv struct Plugin {
+    name: str,
+    scope: str,
+    manifest: Manifest,
+}
+
+priv fn plugin_component(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with(".") { return false }
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9')
+            && c != '-' && c != '_' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn plugin_dir(path: str) -> bool needs { std.sys.Fs } {
+    let entry = std.sys.Fs.stat(path) ?? return false
+    entry.kind is .Dir
+}
+
+// Reject links at each component. The final prompt read also uses no-follow.
+priv fn plugin_path(root: str, relative: str, kind: std.sys.FileKind) -> str needs { std.sys.Fs } {
+    if relative.is_empty() || relative.len() > 256 { return "" }
+    let path = root.clone()
+    let parts = relative.split("/")
+    for i in 0..parts.len() {
+        if !plugin_component(parts[i]) { return "" }
+        path.push("/${parts[i]}")
+        let info = std.sys.Fs.stat(path) ?? return ""
+        let expected = if i + 1 == parts.len() { kind } else { std.sys.FileKind.Dir }
+        if info.kind != expected { return "" }
+    }
+    path
+}
+
+priv fn discover_plugins(trust: bool) -> Vec<Plugin> needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = []
+    if trust { dirs.push(".ben") }
+    let user = home()
+    if user.starts_with("/") { dirs.push(move user) }
+
+    let found: Vec<Plugin> = []
+    let taken: Vec<str> = []
+    for dir in dirs {
+        let root = "$dir/plugins"
+        if !plugin_dir(dir) || !plugin_dir(root) { continue }
+        let entries = std.sys.Fs.list(root) ?? continue
+        let names: Vec<str> = []
+        for entry in entries {
+            if entry.kind is .Dir && plugin_component(entry.name) { names.push(entry.name.clone()) }
+        }
+        names.sort()
+        for i in 0..std.num.min(names.len(), 128) {
+            let name = names[i].clone()
+            if taken.contains(name) { continue }
+            let folder = "$root/$name"
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$folder/plugin.json", 8192) ?? continue
+            let manifest = std.json.decode_bytes<Manifest>(data.view_of()) ?? continue
+            // A disabled project plugin still shadows its user counterpart.
+            taken.push(name.clone())
+            if manifest.enabled {
+                manifest.prompt = plugin_path(folder, manifest.prompt, .File)
+                manifest.skills_dir = plugin_path(folder, manifest.skills_dir, .Dir)
+            }
+            let scope = if dir == ".ben" { "project" } else { "user" }
+            found.push(Plugin { name: name, scope: scope, manifest: manifest })
+            if found.len() == 16 { return found }
+        }
+    }
+    found
+}
+
+pub fn plugin_names(trust: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let lines: Vec<str> = []
+    for plugin in discover_plugins(trust) {
+        let state = if plugin.manifest.enabled { "enabled" } else { "disabled" }
+        let line = "${plugin.name}  ${plugin.scope}  $state"
+        let desc = plugin.manifest.description
+        if !desc.is_empty() && desc.len() <= 200 {
+            line.push("  ${visible(desc).replace("\n", " ")}")
+        }
+        lines.push(move line)
+    }
+    if lines.is_empty() { "No plugins found." } else { std.text.join(lines, "\n") }
+}
+
+pub fn plugin_prompt(trust: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let prompts: Vec<str> = []
+    for plugin in discover_plugins(trust) {
+        if !plugin.manifest.enabled || plugin.manifest.prompt.is_empty() { continue }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(plugin.manifest.prompt, 8192) ?? continue
+        let text = data.to_str() ?? continue
+        if !text.trim().is_empty() && !text.contains("\0") {
+            prompts.push("Plugin ${plugin.name}\n$text")
+        }
+    }
+    std.text.join(prompts, "\n\n")
+}
+
+pub fn plugin_roots(trust: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let roots: Vec<str> = []
+    for plugin in discover_plugins(trust) {
+        if plugin.manifest.enabled && !plugin.manifest.skills_dir.is_empty() {
+            roots.push(plugin.manifest.skills_dir.clone())
+        }
+    }
+    roots
+}

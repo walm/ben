@@ -30,7 +30,8 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "model" | "set-model" => std.sys.Stdio.write_out("${o.provider} · ${visible(o.model)}\n")?
         "tools" | "set-tools" => std.sys.Stdio.write_out("${tool_names(o)}\n")?
         "prompt" => std.sys.Stdio.write_out("${visible(instructions(o)?)}\n")?
-        "skills" => std.sys.Stdio.write_out("${skills(o.trust)}\n")?
+        "plugins" => std.sys.Stdio.write_out("${plugin_names(o.trust)}\n")?
+        "skills" => std.sys.Stdio.write_out("${skills(o.trust, o.clean)}\n")?
         "code" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(262144)?.to_str()? }
             let state = ""

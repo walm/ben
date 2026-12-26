@@ -35,6 +35,7 @@ Ben  ·  terminal coding agent
   ben tools [enable|disable X]  List tools or save files, codemode, subagent
   ben prompt                    Print resolved instructions
   ben skills                    List available skills
+  ben plugins                   Show installed plugins and activation
   ben code "return ALL_TOOLS"   Run a code mode script locally (- for stdin)
 
   -m, --model NAME              Override BEN_MODEL
@@ -84,7 +85,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "-y" | "--yes" => o.yes = true
             "--read-only" => o.read_only = true
             "-c" | "--continue" => o.resume = "latest"
-            "chat" | "doctor" | "sessions" | "prompt" | "skills" => o.action = arg.clone()
+            "chat" | "doctor" | "sessions" | "prompt" | "skills" | "plugins" => o.action = arg.clone()
             "tools" => {
                 o.action = "tools"
                 if i < args.len() && !flag(args[i]) {

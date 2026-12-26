@@ -1,0 +1,78 @@
+namespace ben
+
+test "plugin overrides require trust and disabling keeps the lower priority plugin hidden" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+        let user = "/settings/plugins/help"
+        let project = ".ben/plugins/help"
+        let manifest = r#"{"enabled":true,"description":"Guide","prompt":"prompt.md","skills_dir":"extras/skills"}"#
+        for root in [user.clone(), project.clone()] {
+            std.sys.Fs.make_dir_all("$root/extras/skills")?
+            std.sys.write_text("$root/plugin.json", manifest)?
+        }
+        std.sys.write_text("$user/prompt.md", "global prompt")?
+        std.sys.write_text("$project/prompt.md", "local prompt")?
+        assert plugin_names(false).contains("Guide")
+        assert plugin_prompt(false) == "Plugin help\nglobal prompt"
+        assert plugin_roots(false) == ["$user/extras/skills"]
+        assert plugin_prompt(true) == "Plugin help\nlocal prompt"
+        assert plugin_roots(true) == ["$project/extras/skills"]
+        std.sys.write_text("$project/plugin.json", r#"{"enabled":false,"prompt":"prompt.md"}"#)?
+        assert plugin_names(true).contains("disabled")
+        assert plugin_prompt(true).is_empty()
+        assert plugin_roots(true).is_empty()
+    }
+}
+
+test "plugins ignore malformed manifests, traversal and linked paths" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let root = ".ben/plugins"
+        std.sys.Fs.make_dir_all("$root/links")?
+        std.sys.Fs.make_dir_all("$root/invalid")?
+        std.sys.Fs.make_dir_all("$root/traversal")?
+        std.sys.Fs.make_dir_all("/outside/skills")?
+        std.sys.write_text("/outside/prompt.md", "external instructions")?
+        std.sys.write_text("$root/invalid/plugin.json", "{")?
+        std.sys.write_text("$root/links/plugin.json", r#"{"enabled":true,"prompt":"link/prompt.md","skills_dir":"link/skills"}"#)?
+        std.sys.Fs.symlink("/outside", "$root/links/link")?
+        std.sys.write_text("$root/traversal/plugin.json", r#"{"enabled":true,"prompt":"/outside/prompt.md","skills_dir":"../links"}"#)?
+        assert !plugin_names(true).contains("invalid")
+        assert plugin_prompt(true).is_empty()
+        assert plugin_roots(true).is_empty()
+        assert plugin_names(false) == "No plugins found."
+    }
+}
+
+test "plugins opt in, have deterministic ordering and cap prompt size" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let root = ".ben/plugins"
+        let manifest = r#"{"enabled":true,"prompt":"snippet.md"}"#
+        for name in ["z", "a", "inactive", "large"] {
+            std.sys.Fs.make_dir_all("$root/$name")?
+            std.sys.write_text("$root/$name/plugin.json", manifest)?
+            std.sys.write_text("$root/$name/snippet.md", name)?
+        }
+        let text = ""
+        for _ in 0..8193 { text.push("X") }
+        std.sys.write_text("$root/large/snippet.md", text)?
+        std.sys.write_text("$root/inactive/plugin.json", r#"{"prompt":"snippet.md"}"#)?
+        assert plugin_prompt(true) == "Plugin a\na\n\nPlugin z\nz"
+    }
+}
+
+test "trusted plugin prompts and skills reach the agent with symlinks blocked" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let root = ".ben/plugins/check"
+        std.sys.Fs.make_dir_all("$root/skills/audit")?
+        std.sys.write_text("$root/plugin.json", r#"{"enabled":true,"prompt":"instructions.md","skills_dir":"skills"}"#)?
+        std.sys.write_text("$root/instructions.md", "Run checks")?
+        std.sys.write_text("$root/skills/audit/SKILL.md", "Look for regressions")?
+        std.sys.Fs.symlink("audit", "$root/skills/alias")?
+        assert !instructions(Options {})?.contains("Run checks")
+        assert instructions(Options { trust: true })?.contains("Run checks")
+        assert !instructions(Options { trust: true, clean: true })?.contains("Run checks")
+        assert skill("audit", true)? == "Look for regressions"
+        assert skill("alias", true)?.is_empty()
+        assert skills(true).contains("/audit")
+    }
+}
