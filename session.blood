@@ -1,0 +1,144 @@
+namespace ben
+
+pub struct Session {
+    path: str = "",
+    messages: Vec<Message> = [],
+    snapshot: str = "",
+    store: str = "",
+    turns: u64 = 0,
+    input: u64 = 0,
+    output: u64 = 0,
+}
+
+pub fn home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BEN_HOME") is .Some(path) { return path }
+    let dir = std.sys.Env.var_non_empty("HOME") ?? return ""
+    "$dir/.ben"
+}
+
+priv fn root_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = home()
+    if path.is_empty() || !path.starts_with("/") { fail std.sys.io(.Invalid, "Set BEN_HOME to an absolute path") }
+    let cwd = std.sys.Fs.resolve(".")?
+    "$path/sessions/${std.hash.xxh64(cwd, 0)}"
+}
+
+priv struct Entry {
+    id: str,
+    time: std.time.Timestamp,
+}
+
+priv fn entries(root: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Entry> = []
+    if !std.sys.Fs.exists(root)? { return out }
+    for item in std.sys.Fs.list(root)? {
+        if !(item.kind is .Dir) { continue }
+        let info = std.sys.Fs.stat("$root/${item.name}/transcript.json") ?? continue
+        if info.kind is .File { out.push(Entry { id: item.name.clone(), time: info.modified }) }
+    }
+    out.sort_by { a, b => std.Ord.cmp(b.time.ns, a.time.ns) }
+    out
+}
+
+pub fn sessions() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root = root_dir()?
+    let found = entries(root)?
+    if found.is_empty() { return "No saved conversations in this directory.\n" }
+    let text = ""
+    for entry in found {
+        let path = "$root/${entry.id}/transcript.json"
+        let preview = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) ?? continue
+        let first = try {
+            std.json.Cursor.new(preview.view_of()).index(0)?.field("content")?.as_str()?
+        } catch { std.json.Bad { .. } => "(edited transcript)" }
+        let title = clipped(first.replace("\n", " "), 60).replace("\n… [truncated]", "…")
+        text.push("${entry.id}  ${std.time.format_rfc3339(entry.time)}  ${visible(title)}\n")
+    }
+    text
+}
+
+pub fn open_session(o: Options) -> Session
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    if o.ephemeral { return Session {} }
+    let root = root_dir()?
+    if o.resume.is_empty() {
+        let id = "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
+        return Session { path: "$root/$id/transcript.json" }
+    }
+    for entry in entries(root)? {
+        if o.resume == "latest" || entry.id == o.resume {
+            return Session { path: "$root/${entry.id}/transcript.json" }
+        }
+    }
+    fail std.sys.io(.NotFound, "Session ${o.resume} in this directory")
+}
+
+priv fn history_ok(messages: Vec<Message>) -> bool {
+    let pending: Vec<str> = []
+    for msg in messages {
+        if msg.role == "tool" {
+            if msg.tool_call_id.is_empty() || !msg.tool_calls.is_empty() { return false }
+            let id = pending.pop() ?? return false
+            if msg.tool_call_id != id { return false }
+            continue
+        }
+        if !pending.is_empty() || !msg.tool_call_id.is_empty() { return false }
+        if msg.role == "user" {
+            if !msg.tool_calls.is_empty() { return false }
+        } else if msg.role == "assistant" {
+            if !validate(msg).is_empty() { return false }
+            let n = msg.tool_calls.len()
+            for i in 0..n { pending.push(msg.tool_calls[n - 1 - i].id.clone()) }
+        } else { return false }
+    }
+    pending.is_empty()
+}
+
+priv fn disk(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216)?
+    data.to_str() ?? fail std.sys.io(.Invalid, path)
+}
+
+// A transcript is data. Never replay a stored tool request.
+pub fn refresh(mut session: Session) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if session.path.is_empty() { return "" }
+    let raw = disk(session.path)?
+    if raw == session.snapshot { return "" }
+    let messages = std.json.decode<Vec<Message>>(raw) ?? return "Invalid transcript JSON. Check ${session.path}"
+    if !history_ok(messages) { return "Invalid roles or unmatched tool results in ${session.path}" }
+    session.messages = move messages
+    session.snapshot = move raw
+    session.store = ""
+    ""
+}
+
+pub fn checkpoint(mut session: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if session.path.is_empty() { return }
+    let dir = std.path.parent(session.path) ?? fail std.sys.io(.Invalid, session.path)
+    std.sys.Fs.make_dir_all(dir)?
+    if disk(session.path)? != session.snapshot {
+        fail std.sys.io(.Invalid, "Transcript changed during this task. Preserved ${session.path}")
+    }
+    let data = std.json.format_pretty(std.json.encode(session.messages)) ?? fail std.sys.io(.Invalid, session.path)
+    if data.len() > 16_777_216 { fail std.sys.io(.Invalid, "Transcript exceeds 16 MiB") }
+    std.sys.write_text(session.path, data)?
+    session.snapshot = move data
+}
+
+test "external edits are adopted between tasks and conflicts are preserved" {
+    provide { std.sys.MemFs } {
+        let session = Session { path: "/history/test/transcript.json" }
+        session.messages.push(Message { role: "user", content: "first" })
+        checkpoint(mut session)?
+        std.sys.write_text(session.path, r#"[{"role":"user","content":"revised"}]"#)?
+        assert (try checkpoint(mut session)).is_err()
+        assert refresh(mut session)? == ""
+        assert session.messages[0].content == "revised"
+        std.sys.write_text(session.path, r#"[{"role":"tool","content":"orphan","tool_call_id":"bad"}]"#)?
+        assert refresh(mut session)? != ""
+        assert session.messages[0].content == "revised"
+        std.sys.write_text(session.path, r#"[{"role":"system","content":"bad"}]"#)?
+        assert refresh(mut session)? != ""
+    }
+}
