@@ -1,0 +1,137 @@
+namespace ben
+
+priv fn spec(name: str, description: str, fields: Vec<str>, required: Vec<str>) -> Tool {
+    let props: Map<str, Map<str, str>> = Map.new()
+    for field in fields {
+        let kind = if field == "offset" || field == "limit" { "integer" } else { "string" }
+        let item: Map<str, str> = Map.new()
+        item.insert("type", move kind)
+        props.insert(field.clone(), move item)
+    }
+    let params = "{\"type\":\"object\",\"properties\":${std.json.encode(props)},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
+    Tool { name: name.clone(), description: description.clone(), parameters: params }
+}
+
+pub fn local_tools(o: Options) -> Vec<Tool> {
+    let tools: Vec<Tool> = []
+    if !o.read_only {
+        tools.push(spec("bash", "Run a Bash command in the workspace with a 60 second limit. Use {command}.",
+            ["command"], ["command"]))
+    }
+    if o.files || o.read_only {
+        tools.push(spec("read", "Read UTF-8 text at {path, offset?, limit?}. Lines start at 1.",
+            ["path", "offset", "limit"], ["path"]))
+        tools.push(spec("list", "List a directory {path?}. Paths are workspace-relative. Default is '.'.",
+            ["path"], []))
+        tools.push(spec("search", "Find literal text in files with {query, path?}. Returns path:line:text.",
+            ["query", "path"], ["query"]))
+        if !o.read_only {
+            tools.push(spec("write", "Create or replace a file with {path, content}, including parent directories.",
+                ["path", "content"], ["path", "content"]))
+            tools.push(spec("edit", "Replace one unique exact match using {path, oldText, newText}.",
+                ["path", "oldText", "newText"], ["path", "oldText", "newText"]))
+        }
+    }
+    tools
+}
+
+pub fn inspection(name: str) -> bool {
+    name == "read" || name == "list" || name == "search"
+}
+
+pub fn offered(tools: Vec<Tool>, name: str) -> bool {
+    for tool in tools { if tool.name == name { return true } }
+    false
+}
+
+// Never take an approval from piped input, a JSON client or the model.
+priv fn approve(o: Options, call: Invocation) -> bool needs { std.sys.Stdio } {
+    if o.yes { return true }
+    if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
+    let preview = visible(call.arguments)
+    let reply = line("  ${call.name}  $preview\n  Allow once? [y/N] ") ?? return false
+    let answer = std.text.ascii_lower_str(reply.trim())
+    answer == "y" || answer == "yes"
+}
+
+pub fn local_call(o: Options, call: Invocation) -> Outcome
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+    if !offered(local_tools(o), call.name) { return problem("Tool denied or disabled.") }
+    if !inspection(call.name) && !approve(o, call) {
+        return problem("Permission denied. Ask the user before retrying.")
+    }
+    if call.name == "bash" {
+        let command = std.json.decode<ShellInput>(call.arguments) ?? return problem("Expected {command: string}.")
+        return shell(command.command)
+    }
+    file_tool(call.name, call.arguments)
+}
+
+@derive(std.Json)
+priv struct ShellInput { command: str }
+
+// Use a small allowlist instead of guessing every possible spelling of a secret.
+pub fn child_env() -> Vec<str> needs { std.sys.Env } {
+    let vars: Vec<str> = []
+    for k in ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL", "TZ"] {
+        if std.sys.Env.var(k) is .Some(v) { vars.push("$k=$v") }
+    }
+    vars.push("TERM=dumb")
+    vars.push("NO_COLOR=1")
+    vars
+}
+
+pub fn shell(command: str) -> Outcome needs { std.sys.Env, std.sys.Process } {
+    if command.trim().is_empty() || command.contains("\0") { return problem("Invalid Bash command.") }
+    run_bash(command) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => problem("Bash exceeded 60 seconds."),
+        std.sys.IoError { kind, .. } => problem("Bash failed (${kind.message()})."),
+    }
+}
+
+priv fn run_bash(command: str) -> Outcome needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("bash")
+    cmd.args = ["--noprofile", "--norc", "-c", command.clone()]
+    cmd.env = .Some(child_env())
+    cmd.timeout_ns = 60_000_000_000
+    cmd.stderr = .MergeStdout
+    let child = std.sys.spawn_stdin(cmd)?
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    while true {
+        let n = child.read_some(mut bytes) catch {
+            e => { std.sys.PipeChild.abort(move child); fail e }
+        }
+        if n == 0 { break }
+        if bytes.len() > 1_048_576 {
+            std.sys.PipeChild.abort(move child)
+            return problem("Bash stopped after 1 MiB. Narrow the output.")
+        }
+    }
+    let result = std.sys.PipeChild.close(move child)?
+    let text = clipped(std.bytes.Bytes.into_str_lossy(move bytes), 32768)
+    match result.status {
+        .Code(0) => Outcome { ok: true, content: text },
+        .Code(n) => problem("Exit $n\n$text"),
+        _ => problem("Bash terminated\n$text"),
+    }
+}
+
+test "read only tools exclude shell, writers and recursion" {
+    let tools = local_tools(Options { read_only: true, yes: true, code: true })
+    assert tools.len() == 3
+    for tool in tools {
+        assert inspection(tool.name)
+        assert std.json.Value.parse(tool.parameters)?.is_object()
+    }
+    let basic = local_tools(Options {})
+    assert basic.len() == 1 && basic[0].name == "bash"
+}
+
+test "bash captures both streams and reports nonzero status" {
+    provide { std.sys.Host } {
+        let result = shell("echo first; echo second >&2; exit 7")
+        assert !result.ok && result.content == "Exit 7\nfirst\nsecond\n"
+        assert shell("printf hello").content == "hello"
+    }
+}

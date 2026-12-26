@@ -1,0 +1,62 @@
+namespace ben
+
+// Keep control sequences in model or workspace text out of the terminal.
+pub fn visible(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == 10 || c == 9 || (c >= 32 && (c < 127 || c > 159) && !(c >= 8234 && c <= 8238)
+            && !(c >= 8294 && c <= 8297)) {
+            std.text.push_char(mut out, std.text.Char.check(c) ?? continue)
+        } else { out.push("�") }
+    }
+    out
+}
+
+pub fn line(prompt: str) -> Option<str> needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_err_bytes(prompt)).is_err() { return .None }
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 1_048_576 {
+        let n = std.sys.Stdio.read_in_max(mut bytes, 1) ?? return .None
+        if n == 0 && bytes.is_empty() { return .None }
+        if n == 0 || bytes.view_of()[bytes.len() - 1] == 10 { return .Some(bytes.to_str() ?? "") }
+    }
+    .None
+}
+
+pub fn accent(s: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    if std.sys.Stdio.is_tty(2) && std.sys.Env.var("NO_COLOR").is_none() {
+        return "\x1b[1;36m$s\x1b[0m"
+    }
+    s.clone()
+}
+
+@derive(std.Json)
+priv struct Event {
+    @std.Json(rename: "type") kind: str,
+    content: str,
+    @std.Json(omit_empty) name: str = "",
+}
+
+pub fn event(o: Options, kind: str, content: str, name: str = "")
+    needs { std.sys.Stdio, std.sys.Env } {
+    if o.json {
+        let record = Event { kind: kind.clone(), content: content.clone(), name: name.clone() }
+        let _ = try std.sys.Stdio.write_out("${std.json.encode(record)}\n")
+    } else if kind == "answer" {
+        let text = if std.sys.Stdio.is_tty(1) { visible(content) } else { content.clone() }
+        let _ = try std.sys.Stdio.write_out("$text\n")
+    } else {
+        let tag = match kind {
+            "tool" => "› $name",
+            "result" => "  ↳",
+            "error" => "error",
+            _ => "ben",
+        }
+        let display = visible(content)
+        std.sys.Stdio.eprintln("${accent(visible(tag))}  $display")
+    }
+}
+
+test "model output cannot inject terminal controls" {
+    assert visible("A\x1b[2J\rβ\n") == "A�[2J�β\n"
+}
