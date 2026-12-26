@@ -1,0 +1,77 @@
+namespace ben
+
+// Use captured I/O and marker writes to verify raw mode is paired with restore.
+priv layer EditorTty: std.sys.Tty needs { std.sys.Stdio } {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize {
+        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
+    }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
+        std.sys.Stdio.write_err_bytes("<raw>")?
+        std.sys.TtyMode { words: [0; 9] }
+    }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {
+        std.sys.Stdio.write_err_bytes("<restore>")?
+    }
+}
+
+test "composer uses grapheme boundaries for movement and deletion" {
+    provide { std.sys.Stdio.Capture, EditorTty } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = []
+        std.sys.Stdio.Capture.feed_text("β👩‍💻X\x1b[D\x7fhi\x1b[Cø\x1b[H>\x1b[F!\r")
+        assert edit_line("» ", mut history) == .Some(">βhiXø!")
+        assert history.len() == 1
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.starts_with("<raw>\x1b[?2004h") && log.ends_with("\x1b[?2004l\r\n<restore>")
+    }
+}
+
+test "history navigation preserves drafts and avoids adjacent duplicates" {
+    provide { std.sys.Stdio.Capture, EditorTty } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = ["one", "two"]
+        std.sys.Stdio.Capture.feed_text("draft\x1b[A\x1b[A\x1b[B\x1b[B\n")
+        assert edit_line("» ", mut history) == .Some("draft")
+        std.sys.Stdio.Capture.feed_text("\x1b[A\r")
+        assert edit_line("» ", mut history) == .Some("draft")
+        assert history.len() == 3
+        std.sys.Stdio.Capture.feed_text("\x1b[A\x1b[A\r")
+        assert edit_line("» ", mut history) == .Some("two")
+    }
+}
+
+test "bracketed paste keeps multiline content in a single prompt" {
+    provide { std.sys.Stdio.Capture, EditorTty } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = []
+        let body = std.text.repeat("語", 1600)
+        std.sys.Stdio.Capture.feed_text("\x1b[200~$body\r\nnext\tline\r\x1b[201~!\r")
+        assert edit_line("» ", mut history) == .Some("$body\nnext\tline\n!")
+    }
+}
+
+test "Ctrl-C cancels and EOF or Ctrl-D exits with the terminal restored" {
+    for s in ["cancel\x03", "\x04", "", "\x1b[200~truncated"] {
+        provide { std.sys.Stdio.Capture, EditorTty } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let history: Vec<str> = []
+            std.sys.Stdio.Capture.feed_text(s)
+            let result = edit_line("» ", mut history)
+            if s.ends_with("\x03") { assert result == .Some("") }
+            else { assert result.is_none() }
+            assert history.is_empty()
+            assert std.sys.Stdio.Capture.stderr_text()?.ends_with("\x1b[?2004l\r\n<restore>")
+        }
+    }
+}
+
+test "noninteractive input consumes one line without raw mode or history" {
+    provide { std.sys.Stdio.Capture, EditorTty } {
+        let history: Vec<str> = []
+        std.sys.Stdio.Capture.feed_text("one\ntwo\n")
+        assert edit_line("", mut history) == .Some("one\n")
+        assert edit_line("", mut history) == .Some("two\n")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert history.is_empty()
+    }
+}

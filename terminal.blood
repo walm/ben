@@ -30,6 +30,12 @@ pub fn accent(s: str) -> str needs { std.sys.Stdio, std.sys.Env } {
     s.clone()
 }
 
+priv fn send_output(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("ben · stdout · ${kind.message()}")
+    }
+}
+
 @derive(std.Json)
 priv struct Event {
     @std.Json(rename: "type") kind: str,
@@ -41,10 +47,10 @@ pub fn event(o: Options, kind: str, content: str, name: str = "")
     needs { std.sys.Stdio, std.sys.Env } {
     if o.json {
         let record = Event { kind: kind.clone(), content: content.clone(), name: name.clone() }
-        let _ = try std.sys.Stdio.write_out("${std.json.encode(record)}\n")
+        send_output("${std.json.encode(record)}\n")
     } else if kind == "answer" {
         let text = if std.sys.Stdio.is_tty(1) { visible(content) } else { content.clone() }
-        let _ = try std.sys.Stdio.write_out("$text\n")
+        send_output("$text\n")
     } else {
         let tag = match kind {
             "tool" => "› $name",

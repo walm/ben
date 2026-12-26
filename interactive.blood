@@ -126,8 +126,11 @@ pub fn chat(mut o: Options) -> u8
         std.sys.Stdio.eprintln("  Set ${key_name(o)} for model requests. Local commands are available.")
     }
     recap(session)
-    let prompt = accent("\n❯ ")
-    while line(prompt) is .Some(raw) {
+    let prompt = accent("❯ ")
+    let history: Vec<str> = []
+    loop {
+        if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("") }
+        let .Some(raw) = edit_line(prompt, mut history) else { break }
         let text = raw.trim()
         if text.is_empty() { continue }
         if text == "/exit" || text == "/quit" { break }

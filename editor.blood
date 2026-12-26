@@ -1,0 +1,193 @@
+namespace ben
+
+priv const INPUT_BYTES: u64 = 1_048_576
+
+priv struct Composer {
+    text: str = "",
+    at: u64 = 0,
+    draft: str = "",
+    index: u64,
+}
+
+/// The prompt occupies two terminal cells, excluding color escapes.
+pub fn edit_line(prompt: str, mut history: Vec<str>) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let saved = std.sys.Tty.raw_mode(stdin) ?? return line(prompt)
+    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
+    if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
+    let input = compose_line(stdin, prompt, history) ?? return .None
+    if input is .Some(value) {
+        if value.len() <= 16_384 && !value.trim().is_empty()
+            && (history.is_empty() || history[history.len() - 1] != value) {
+            if history.len() >= 100 { let _ = history.try_remove(0) }
+            history.push(value.clone())
+        }
+    }
+    input
+}
+
+// Buffer reads, including long pastes, but discard extra bytes after submission.
+// Type-ahead must never silently answer the next tool approval prompt.
+priv struct KeyInput {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pos: u64 = 0,
+}
+
+priv fn KeyInput.byte(mut keys: KeyInput) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if keys.pos == keys.bytes.len() {
+        keys.pos = 0
+        keys.bytes.clear()
+        if std.sys.Stdio.read_in_max(mut keys.bytes, 4096)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "<stdin>")
+        }
+    }
+    keys.pos += 1
+    keys.bytes.view_of()[keys.pos - 1]
+}
+
+priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let first = keys.byte()?
+    if first != 91 && first != 79 {
+        keys.pos -= 1
+        return ""
+    }
+    let seq = std.bytes.Bytes.new()
+    while seq.len() < 32 {
+        let b = keys.byte()?
+        if b < 32 {
+            keys.pos -= 1
+            return ""
+        }
+        seq.push_byte(b)
+        if b >= 64 && b < 127 { break }
+    }
+    seq.to_str() ?? ""
+}
+
+priv fn KeyInput.paste(mut keys: KeyInput) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let end = "\x1b[201~"
+    while data.len() < INPUT_BYTES + end.len() {
+        let b = keys.byte()?
+        data.push_byte(b)
+        if b == 126 && std.bytes.ends_with(data.view_of(), end) {
+            let s = std.text.from_utf8_lossy(data.view_of()[..data.len() - end.len()])
+            return visible(s.replace("\r\n", "\n").replace("\r", "\n"))
+        }
+    }
+    fail std.sys.io(.Invalid, "paste exceeds 1 MiB")
+}
+
+priv fn Composer.insert(mut c: Composer, s: str) {
+    if c.at == c.text.len() {
+        c.text.push(s)
+    } else {
+        c.text = "${c.text[..c.at]}$s${c.text[c.at..]}"
+    }
+    c.at += s.len()
+}
+
+priv fn Composer.navigate(mut c: Composer, key: str, history: Vec<str>) {
+    match key {
+        "A" if c.index > 0 => {
+            if c.index == history.len() { c.draft = c.text.clone() }
+            c.index -= 1
+            c.text = history[c.index].clone()
+            c.at = c.text.len()
+        }
+        "B" if c.index < history.len() => {
+            c.index += 1
+            c.text = if c.index == history.len() { c.draft.clone() } else { history[c.index].clone() }
+            c.at = c.text.len()
+        }
+        "C" if c.at < c.text.len() => c.at = c.text.next_grapheme(c.at)
+        "D" if c.at > 0 => c.at = c.text.prev_grapheme(c.at)
+        "H" | "1~" | "7~" => c.at = 0
+        "F" | "4~" | "8~" => c.at = c.text.len()
+        "3~" if c.at < c.text.len() => {
+            let after = c.text.next_grapheme(c.at)
+            c.text = "${c.text[..c.at]}${c.text[after..]}"
+        }
+        "backspace" if c.at > 0 => {
+            let before = c.text.prev_grapheme(c.at)
+            c.text = "${c.text[..before]}${c.text[c.at..]}"
+            c.at = before
+        }
+        _ => ()
+    }
+}
+
+// Use one physical row. Tabs and newlines from pasted prompts each display as
+// one cell but stay intact in the submitted text.
+priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> str {
+    let width = if cols > 3 { cols - 3 } else { 1 }
+    let start = c.at
+    let used: u64 = 0
+    while start > 0 {
+        let before = c.text.prev_grapheme(start)
+        let cells = std.num.max(1, std.text.grapheme_width(c.text[before..start]))
+        if used + cells > width { break }
+        used += cells
+        start = before
+    }
+    let cursor = used + 2
+    let end = c.at
+    while end < c.text.len() {
+        let next = c.text.next_grapheme(end)
+        let cells = std.num.max(1, std.text.grapheme_width(c.text[end..next]))
+        if used + cells > width { break }
+        used += cells
+        end = next
+    }
+    let body = visible(c.text[start..end]).replace("\n", "↵").replace("\t", "→")
+    "\r\x1b[2K$prompt$body\r\x1b[${cursor}C"
+}
+
+priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let c = Composer { index: history.len() }
+    let keys = KeyInput {}
+    let cols: u64 = 80
+    loop {
+        if keys.pos == keys.bytes.len() {
+            let size = try std.sys.Tty.winsize(stdin)
+            if size is .Ok(s) && s.cols > 0 { cols = s.cols.to_u64() }
+            std.sys.Stdio.write_err_bytes_no_sigpipe(c.frame(prompt, cols))?
+        }
+        let b = keys.byte()?
+        match b {
+            3 => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("^C")?
+                return .Some("")
+            }
+            4 => return .None
+            10 | 13 => {
+                // A paste and Enter can arrive in the same buffered read.
+                if keys.pos > 1 {
+                    std.sys.Stdio.write_err_bytes_no_sigpipe(c.frame(prompt, cols))?
+                }
+                return .Some(c.text)
+            }
+            1 => c.at = 0
+            5 => c.at = c.text.len()
+            8 | 127 => c.navigate("backspace", history)
+            27 => {
+                let seq = keys.escape()?
+                if seq == "200~" { c.insert(keys.paste()?) }
+                else { c.navigate(seq, history) }
+            }
+            _ if b >= 32 => {
+                let data = std.bytes.Bytes.new()
+                data.push_byte(b)
+                while data.len() < std.text.scalar_len(b) { data.push_byte(keys.byte()?) }
+                c.insert(data.to_str() ?? "�")
+            }
+            _ => ()
+        }
+        if c.text.len() > INPUT_BYTES { return .Some("") }
+    }
+}
