@@ -41,7 +41,7 @@ async function fixture(t, turns, provider = "openai") {
       const body = JSON.parse(Buffer.concat(chunks).toString());
       const respond = turns.shift();
       assert.ok(respond, "unexpected model turn");
-      const reply = respond(body);
+      const reply = await respond(body);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(reply));
     } catch (error) {
@@ -233,5 +233,59 @@ test("max turns prevents another model request after a tool call", async t => {
   const { ben, done } = await fixture(t, [() => call("list", { path: "." })]);
   await assert.rejects(ben(["--files", "--max-turns", "1", "-p", "Inspect"]), error =>
     Number.isInteger(error.code) && error.code > 0 && /turn|limit/i.test(error.stderr + error.stdout));
+  done();
+});
+
+test("two workers overlap and results keep the coordinator's order", async t => {
+  const started = Promise.withResolvers();
+  let active = 0;
+  async function worker(body) {
+    assert.deepEqual(toolNames(body).sort(), ["list", "read", "search"]);
+    const title = body.messages.at(-1).content.split("\n").at(-1);
+    if (++active === 2) started.resolve();
+    const timeout = setTimeout(() => started.reject(new Error("workers were serialized")), 4000);
+    try {
+      await started.promise;
+      return answer("finding " + title);
+    } finally { clearTimeout(timeout); }
+  }
+  const { ben, done } = await fixture(t, [
+    () => {
+      const first = call("subagent", {task: "A"});
+      const second = call("subagent", {task: "B"}).choices[0].message.tool_calls[0];
+      second.id = "second";
+      first.choices[0].message.tool_calls.push(second);
+      return first;
+    },
+    worker, worker,
+    body => {
+      assert.deepEqual(body.messages.slice(-2).map(m => [m.tool_call_id, m.content]),
+        [["call-subagent", "finding A"], ["second", "finding B"]]);
+      return answer("joined");
+    }
+  ]);
+  assert.equal(await ben(["--subagents", "-p", "Compare"]), "joined");
+  done();
+});
+
+test("project instructions and skills load only with trust, plan cannot mutate", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.doesNotMatch(JSON.stringify(body.messages), /project phrase|my private skill/);
+      assert.equal(body.messages[0].content, "use this base\n\nextra");
+      return answer("skipped");
+    },
+    body => {
+      assert.match(body.messages[0].content, /project phrase/);
+      assert.match(body.messages.at(-1).content, /my private skill/);
+      assert.deepEqual(toolNames(body).sort(), ["list", "read", "search"]);
+      return answer("planned");
+    }
+  ]);
+  writeFileSync(join(cwd, "AGENTS.md"), "project phrase");
+  mkdirSync(join(cwd, ".ben/skills/plan"), {recursive: true});
+  writeFileSync(join(cwd, ".ben/skills/plan/SKILL.md"), "my private skill");
+  assert.equal(await ben(["--system-prompt", "use this base", "--append-system-prompt", "extra", "-p", "go"]), "skipped");
+  assert.equal(await ben(["--trust", "-y", "-p", "/plan go"]), "planned");
   done();
 });
