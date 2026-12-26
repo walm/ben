@@ -105,9 +105,10 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {
             checkpoint(mut session)?
+            if reply.streamed && !o.json { return Outcome { ok: true, content: "" } }
             return Outcome { ok: true, content: reply.message.content }
         }
-        if !reply.message.content.is_empty() { event(o, "progress", reply.message.content) }
+        if !reply.streamed && !reply.message.content.is_empty() { event(o, "progress", reply.message.content) }
         execute(o, reply.message.tool_calls, mut session, mut remaining)
         checkpoint(mut session)?
     }

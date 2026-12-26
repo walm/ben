@@ -1,0 +1,55 @@
+namespace ben
+
+test "chat stream returns incremental text and accepts usage before DONE" {
+    let s = StreamState {}
+    assert chat_delta(mut s, r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":null}],"usage":null}"#)? == ""
+    assert chat_delta(mut s, r#"{"choices":[{"delta":{"content":"Hello "}}]}"#)? == "Hello "
+    assert chat_delta(mut s, r#"{"choices":[{"delta":{"content":"🐝"},"finish_reason":"stop"}]}"#)? == "🐝"
+    assert !s.done
+    assert chat_delta(mut s, r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}"#)? == ""
+    assert chat_delta(mut s, "[DONE]")? == ""
+    assert s.done && s.reply.error.is_empty()
+    assert s.reply.message.content == "Hello 🐝"
+    assert s.reply.input == 12 && s.reply.output == 3
+}
+
+test "chat stream joins interleaved argument fragments by tool index" {
+    let s = StreamState {}
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"path\":"}},{"index":1,"id":"b","function":{"name":"list","arguments":"{"}}]}}]}"#)?
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"}"}},{"index":0,"function":{"arguments":"\"note\"}"}}]}}]}"#)?
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)?
+    let _ = chat_delta(mut s, "[DONE]")?
+    assert s.done && s.reply.error.is_empty()
+    let calls = s.reply.message.tool_calls
+    assert calls.len() == 2 && calls[0].id == "a" && calls[1].id == "b"
+    assert calls[0].function.name == "read" && calls[0].function.arguments == r#"{"path":"note"}"#
+    assert calls[1].function.name == "list" && calls[1].function.arguments == "{}"
+}
+
+test "chat stream refuses bad stops, out of order chunks and tool index gaps" {
+    for chunk in [
+        "[DONE]",
+        r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b"}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]},"finish_reason":"stop"}]}"#,
+        r#"{"choices":[{"delta":{"role":"user","content":"unexpected"}}]}"#,
+        r#"{"error":{"message":"stream closed"}}"#,
+    ] {
+        let s = StreamState {}
+        let _ = chat_delta(mut s, chunk)?
+        assert !s.reply.error.is_empty() && !s.done
+    }
+    let s = StreamState {}
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#)?
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"content":"extra"}}]}"#)?
+    assert !s.reply.error.is_empty() && s.reply.message.content == "ok"
+}
+
+test "chat stream rejects incomplete arguments before dispatch" {
+    let s = StreamState {}
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"list","arguments":"{"}}]}}]}"#)?
+    let result = try chat_delta(mut s, r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
+    assert result.is_err() && s.reason.is_empty()
+    assert (try chat_delta(mut s, "{")).is_err()
+}

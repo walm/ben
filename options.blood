@@ -18,6 +18,7 @@ pub struct Options {
     yes: bool = false,
     read_only: bool = false,
     json: bool = false,
+    stream: bool = true,
     ephemeral: bool = false,
     clean: bool = false,
 }
@@ -55,6 +56,7 @@ Ben  ·  terminal coding agent
   --code-mode                   Enable JavaScript over the tool set
   -y, --yes                     Approve shell commands and writes automatically
   --json                        Stream JSON lines with -p or run
+  --no-stream                   Use complete responses in chat and JSON mode
   -h, --help                    Show this page
   -v, --version                 Print the version
 """
@@ -80,6 +82,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--code-mode" => o.code = true
             "--subagents" => o.workers = true
             "--json" => o.json = true
+            "--no-stream" => o.stream = false
             "--no-session" => o.ephemeral = true
             "--no-config" => o.clean = true
             "-y" | "--yes" => o.yes = true
@@ -128,6 +131,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         }
     }
     if o.clean && (o.action == "set-tools" || o.action == "set-model") { return "Cannot save with --no-config." }
+    if !o.json && o.action != "chat" { o.stream = false }
     if o.json && o.action != "run" { return "Use --json with -p or run." }
     if o.ephemeral && o.resume != "" { return "Cannot resume with --no-session." }
     if o.turns == 0 || o.turns > 200 { return "--max-turns must be between 1 and 200." }

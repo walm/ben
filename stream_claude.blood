@@ -1,0 +1,120 @@
+namespace ben
+
+priv fn claude_error(mut s: StreamState, reason: str) -> str {
+    s.done = false
+    s.reply.message.tool_calls.clear()
+    s.reply.error = "Anthropic stream error ($reason)."
+    ""
+}
+
+// A delta can carry a fragment of a string inside a tool argument. Only parse
+// the assembled object at block stop, and only finish after message_stop.
+priv fn claude_delta(mut s: StreamState, data: str) -> str fails { std.json.Bad } {
+    if !s.reply.error.is_empty() { return "" }
+    if s.done { return claude_error(mut s, "Data after message_stop") }
+    claude_event(mut s, data) catch {
+        err => {
+            let _ = claude_error(mut s, "Malformed event")
+            fail err
+        }
+    }
+}
+
+priv fn claude_event(mut s: StreamState, data: str) -> str fails { std.json.Bad } {
+    let source = std.json.Cursor.new(data)
+    let .Some(event) = source.next_doc()? else { return claude_error(mut s, "Empty event") }
+    if !source.at_end() { return claude_error(mut s, "Trailing data in event") }
+    let kind = event.field("type")?.as_str()?
+    if kind == "ping" { return "" }
+    if kind == "error" {
+        return claude_error(mut s, event.field("error")?.field("message")?.as_str()?)
+    }
+    if !s.started && kind != "message_start" { return claude_error(mut s, "Missing message_start") }
+    if !s.reason.is_empty() && kind != "message_stop" { return claude_error(mut s, "Expected message_stop") }
+    if kind.starts_with("content_block_") && event.field("index")?.as_u64()? != s.index {
+        return claude_error(mut s, "Out-of-order content block")
+    }
+
+    match kind {
+        "message_start" => {
+            let msg = event.field("message")?
+            if s.started || msg.field("role")?.as_str()? != "assistant" || msg.field("type")?.as_str()? != "message"
+                || !msg.field("content")?.decode<Vec<std.json.Value>>()?.is_empty() {
+                return claude_error(mut s, "Invalid message_start")
+            }
+            if msg.opt_field("usage")? is .Some(usage) {
+                s.reply.input = usage.u64_or("input_tokens", 0)?
+                s.reply.output = usage.u64_or("output_tokens", 0)?
+            }
+            s.started = true
+        }
+        "content_block_start" => {
+            if !s.active.is_empty() { return claude_error(mut s, "Overlapping content blocks") }
+            let block = event.field("content_block")?
+            s.active = block.field("type")?.as_str()?
+            match s.active {
+                "text" => {
+                    let text = block.field("text")?.as_str()?
+                    let piece = if s.reply.message.content.is_empty() { text.clone() } else { "\n$text" }
+                    s.reply.message.content.push(piece)
+                    return piece
+                }
+                "tool_use" => {
+                    let input = block.field("input")?.decode<std.json.Value>()?
+                    if !input.is_object() || input.len() > 0 { return claude_error(mut s, "Expected empty tool input") }
+                    s.reply.message.tool_calls.push(Call {
+                        id: block.field("id")?.as_str()?,
+                        function: Invocation { name: block.field("name")?.as_str()?, arguments: "" },
+                    })
+                }
+                "thinking" | "redacted_thinking" => {}
+                _ => return claude_error(mut s, "Unsupported content block")
+            }
+        }
+        "content_block_delta" => {
+            let delta = event.field("delta")?
+            let change = delta.field("type")?.as_str()?
+            if s.active == "text" && change == "text_delta" {
+                let piece = delta.field("text")?.as_str()?
+                s.reply.message.content.push(piece)
+                return piece
+            }
+            if s.active == "thinking" && (change == "thinking_delta" || change == "signature_delta") { return "" }
+            if s.active != "tool_use" || change != "input_json_delta" {
+                return claude_error(mut s, "Unexpected block delta")
+            }
+            let last = s.reply.message.tool_calls.len() - 1
+            s.reply.message.tool_calls[last].function.arguments.push(delta.field("partial_json")?.as_str()?)
+        }
+        "content_block_stop" => {
+            if s.active.is_empty() { return claude_error(mut s, "No active content block") }
+            if s.active == "tool_use" {
+                let last = s.reply.message.tool_calls.len() - 1
+                if s.reply.message.tool_calls[last].function.arguments.is_empty() {
+                    s.reply.message.tool_calls[last].function.arguments = "{}"
+                }
+                let input = std.json.Value.parse(s.reply.message.tool_calls[last].function.arguments)?
+                if !input.is_object() { return claude_error(mut s, "Expected object input") }
+            }
+            s.active = ""
+            s.index += 1
+        }
+        "message_delta" => {
+            if !s.active.is_empty() { return claude_error(mut s, "Unfinished content block") }
+            if event.opt_field("usage")? is .Some(usage) {
+                s.reply.output = usage.u64_or("output_tokens", s.reply.output)?
+            }
+            let stop = event.field("delta")?.field("stop_reason")?.as_str()?
+            if (stop != "end_turn" && stop != "tool_use") || (stop == "end_turn") != s.reply.message.tool_calls.is_empty() {
+                return claude_error(mut s, "Unexpected stop reason $stop")
+            }
+            s.reason = move stop
+        }
+        "message_stop" => {
+            if s.reason.is_empty() { return claude_error(mut s, "Missing stop reason") }
+            s.done = true
+        }
+        _ => return claude_error(mut s, "Unsupported event $kind")
+    }
+    ""
+}

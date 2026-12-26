@@ -42,8 +42,20 @@ async function fixture(t, turns, provider = "openai") {
       const respond = turns.shift();
       assert.ok(respond, "unexpected model turn");
       const reply = await respond(body);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(reply));
+      if (Array.isArray(reply)) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        for (const data of reply) {
+          const line = Buffer.from("data: " + (typeof data === "string" ? data : JSON.stringify(data)) + "\r\n\r\n");
+          const cut = Math.max(1, line.indexOf("🐝") + 1);
+          res.write(line.subarray(0, cut));
+          await new Promise(resolve => setTimeout(resolve, 3));
+          res.write(line.subarray(cut));
+        }
+        res.end();
+      } else {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(reply));
+      }
     } catch (error) {
       failure ??= error;
       res.writeHead(400).end("{}");
@@ -287,5 +299,61 @@ test("project instructions and skills load only with trust, plan cannot mutate",
   writeFileSync(join(cwd, ".ben/skills/plan/SKILL.md"), "my private skill");
   assert.equal(await ben(["--system-prompt", "use this base", "--append-system-prompt", "extra", "-p", "go"]), "skipped");
   assert.equal(await ben(["--trust", "-y", "-p", "/plan go"]), "planned");
+  done();
+});
+
+test("streamed call arguments are assembled before dispatch and UTF-8 fragments survive", async t => {
+  const part = (delta, finish_reason = null) => ({choices: [{index: 0, delta, finish_reason}]});
+  const { ben, cwd, done } = await fixture(t, [
+    body => {
+      assert.equal(body.stream, true);
+      return [
+        part({role: "assistant", tool_calls: [{index: 0, id: "call-read", type: "function",
+          function: {name: "read", arguments: '{"path":'}}]}),
+        part({tool_calls: [{index: 0, function: {arguments: '"a"}'}}]}),
+        part({}, "tool_calls"), "[DONE]"
+      ];
+    },
+    body => {
+      assert.equal(result(body, "read"), "found");
+      return [
+        part({role: "assistant", content: "Hi 🐝"}),
+        part({content: "!"}), part({}, "stop"), "[DONE]"
+      ];
+    },
+  ]);
+  writeFileSync(join(cwd, "a"), "found");
+  const events = (await ben(["--files", "--json", "-p", "go"])).split("\n").map(line => JSON.parse(line));
+  assert.equal(events.at(-1).content, "Hi 🐝!");
+  assert.equal(events.filter(e => e.type === "delta").map(e => e.content).join(""), "Hi 🐝!");
+  done();
+});
+
+test("incomplete streams never execute the pending command", async t => {
+  const { ben, cwd, done } = await fixture(t, [
+    () => [{choices: [{index: 0, delta: {role: "assistant", tool_calls: [{index: 0,
+      id: "pending", type: "function", function: {name: "bash", arguments: '{"command":"touch blocked"}'}}]},
+      finish_reason: "tool_calls"}]}],
+  ]);
+  await assert.rejects(ben(["--yes", "--json", "-p", "go"]), error => error.code > 0);
+  assert.ok(!existsSync(join(cwd, "blocked")));
+  done();
+});
+
+test("Anthropic streams text once in a conversation", async t => {
+  const { ben, done } = await fixture(t, [
+    body => {
+      assert.equal(body.stream, true);
+      return [
+        {type: "message_start", message: {type: "message", role: "assistant", content: [], usage: {input_tokens: 3}}},
+        {type: "content_block_start", index: 0, content_block: {type: "text", text: ""}},
+        {type: "content_block_delta", index: 0, delta: {type: "text_delta", text: "Hello 🐝"}},
+        {type: "content_block_stop", index: 0},
+        {type: "message_delta", delta: {stop_reason: "end_turn"}, usage: {output_tokens: 2}},
+        {type: "message_stop"},
+      ];
+    }
+  ], "anthropic");
+  assert.equal(await ben(["chat"], "hi\n/quit\n"), "Hello 🐝");
   done();
 });

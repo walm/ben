@@ -35,6 +35,7 @@ pub struct Reply {
     error: str = "",
     input: u64 = 0,
     output: u64 = 0,
+    streamed: bool = false,
 }
 
 @derive(std.Json)

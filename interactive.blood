@@ -60,6 +60,7 @@ priv fn recap(session: Session) needs { std.sys.Stdio } {
 }
 
 priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio } {
+    if outcome.ok && outcome.content.is_empty() { return }
     if outcome.ok { event(o, "answer", outcome.content) } else { event(o, "error", outcome.content) }
 }
 

@@ -1,0 +1,62 @@
+namespace ben
+
+priv struct StreamState {
+    reply: Reply = Reply {},
+    done: bool = false,
+    reason: str = "",
+    index: u64 = 0,
+    active: str = "",
+    started: bool = false,
+    received: bool = false,
+}
+
+priv fn chunk(mut state: StreamState, o: Options, raw: [u8]) needs { std.sys.Stdio, std.sys.Env } {
+    if !state.reply.error.is_empty() || !std.bytes.starts_with(raw, "data:") { return }
+    state.received = true
+    if state.done { state.reply.error = "Unexpected data after stream ended."; return }
+    let text = std.text.from_utf8_slice(raw) ?? { state.reply.error = "Invalid stream encoding."; return }
+    let data = text[5..].trim()
+    let piece = try {
+        if o.provider == "anthropic" { claude_delta(mut state, data)? }
+        else { chat_delta(mut state, data)? }
+    } catch {
+        std.json.Bad { .. } => { state.reply.error = "Invalid model stream event."; return }
+    }
+    if !piece.is_empty() {
+        state.reply.streamed = true
+        if o.json { event(o, "delta", piece) } else { send_output(visible(piece)) }
+    }
+}
+
+// Buffer bytes until the next complete line. curl may split even the bytes
+// of one Unicode scalar across different reads. Keep the bounded HTTP body
+// for status checking and for servers that return JSON despite stream=true.
+priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState) -> str
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let start: u64 = 0
+    while true {
+        let before = bytes.len()
+        if child.read_some(mut bytes)? == 0 { break }
+        if bytes.len() > 8_388_616 { fail std.sys.io(.Invalid, "Response too large") }
+        let view = bytes.view_of()
+        for i in before..bytes.len() {
+            if view[i] == 10 {
+                chunk(mut state, o, view[start..i])
+                start = i + 1
+            }
+        }
+    }
+    if state.reply.streamed && !o.json { send_output("\n") }
+    bytes.to_str() ?? fail std.sys.io(.Invalid, "Invalid response text")
+}
+
+priv fn streamed_body(body: str, o: Options) -> str {
+    let out = body[..body.len() - 1].clone()
+    out.push(",\"stream\":true")
+    if o.provider == "openai" && o.base.is_empty() {
+        out.push(",\"stream_options\":{\"include_usage\":true}")
+    }
+    out.push("}")
+    out
+}

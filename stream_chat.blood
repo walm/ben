@@ -1,0 +1,92 @@
+namespace ben
+
+// Parallel function calls can alternate fragments. Their indices are local to
+// this choice, so each call owns its argument buffer until the finish chunk.
+priv fn chat_tool_delta(mut calls: Vec<Call>, item: std.json.Cursor) -> str fails { std.json.Bad } {
+    let i = item.field("index")?.as_u64()?
+    if i > calls.len() || i >= 32 { return "Invalid streamed tool index." }
+    if item.str_or("type", "function")? != "function" { return "Unsupported streamed tool type." }
+    let id = item.str_or("id", "")?
+    if i == calls.len() {
+        if id.is_empty() { return "Missing streamed tool ID." }
+        calls.push(Call { id: id.clone(), function: Invocation { name: "", arguments: "" } })
+    } else if !id.is_empty() && calls[i].id != id {
+        return "Streamed tool ID changed."
+    }
+    if item.opt_field("function")? is .Some(f) {
+        let name = f.str_or("name", "")?
+        if !name.is_empty() {
+            if !calls[i].function.name.is_empty() && calls[i].function.name != name {
+                return "Streamed tool name changed."
+            }
+            calls[i].function.name = move name
+        }
+        calls[i].function.arguments.push(f.str_or("arguments", "")?)
+    }
+    ""
+}
+
+priv fn chat_delta(mut s: StreamState, data: str) -> str fails { std.json.Bad } {
+    if !s.reply.error.is_empty() { return "" }
+    if s.done { s.reply.error = "Unexpected data after [DONE]."; return "" }
+    if data == "[DONE]" {
+        if s.reason.is_empty() { s.reply.error = "Stream ended before finish_reason." }
+        else { s.done = true }
+        return ""
+    }
+    let source = std.json.Cursor.new(data)
+    let .Some(doc) = source.next_doc()? else { s.reply.error = "Empty stream event."; return "" }
+    if !source.at_end() { s.reply.error = "Unexpected data after stream chunk."; return "" }
+    if doc.opt_field("error")? is .Some(err) {
+        s.reply.error = "Provider error: "
+        s.reply.error.push(err.str_or("message", "Stream failed")?)
+        return ""
+    }
+    let usage = doc.opt_field("usage")?
+    if usage is .Some(u) {
+        s.reply.input = u.u64_or("prompt_tokens", 0)?
+        s.reply.output = u.u64_or("completion_tokens", 0)?
+    }
+    let choices = doc.field("choices")?
+    let .Some(choice) = choices.next_elem()? else {
+        // include_usage sends one final chunk with no choices before [DONE].
+        if s.reason.is_empty() || usage.is_none() { s.reply.error = "Unexpected empty choices." }
+        return ""
+    }
+    if !s.reason.is_empty() || choice.u64_or("index", 0)? != 0 || choices.next_elem()?.is_some() {
+        s.reply.error = "Unexpected streamed choice."
+        return ""
+    }
+    let delta = choice.field("delta")?
+    if delta.str_or("role", "assistant")? != "assistant" {
+        s.reply.error = "Expected an assistant message."
+        return ""
+    }
+    if delta.opt_field("tool_calls")? is .Some(parts) {
+        let items = parts
+        while items.next_elem()? is .Some(item) {
+            s.reply.error = chat_tool_delta(mut s.reply.message.tool_calls, item)?
+            if !s.reply.error.is_empty() { return "" }
+        }
+    }
+    if choice.opt_str("finish_reason")? is .Some(reason) {
+        if reason != "stop" && reason != "tool_calls" {
+            s.reply.error = "Incomplete model response ($reason)."
+            return ""
+        }
+        if (reason == "tool_calls") == s.reply.message.tool_calls.is_empty() {
+            s.reply.error = "Tool requests disagree with finish_reason."
+            return ""
+        }
+        for call in s.reply.message.tool_calls {
+            if !(std.json.Value.parse(call.function.arguments)?.is_object()) {
+                s.reply.error = "Expected object arguments for streamed tool."
+                return ""
+            }
+        }
+        s.reason = move reason
+    }
+    let text = delta.str_or("content", "")?
+    s.reply.message.content.push(text)
+    text
+}

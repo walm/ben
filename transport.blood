@@ -2,11 +2,11 @@ namespace ben
 
 // Use the system curl for HTTPS. The request and authorization travel over
 // a private pipe, never in the command line or a temporary file.
-priv fn post(o: Options, key: str, body: str) -> Outcome
-    needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn post(o: Options, key: str, body: str, mut state: StreamState) -> Outcome
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 130_000_000_000
-    cmd.args = ["-q", "--silent", "--show-error", "--globoff", "--max-time", "120",
+    cmd.args = ["-q", "--no-buffer", "--silent", "--show-error", "--globoff", "--max-time", "120",
         "--connect-timeout", "10", "--max-filesize", "8388608", "--proto", "=http,https",
         "--header", "Content-Type: application/json", "--write-out", "\n%{http_code}",
         "--url", api_url(o), "--config", "-"]
@@ -25,11 +25,18 @@ priv fn post(o: Options, key: str, body: str) -> Outcome
         std.sys.PipeChild.abort(move child)
         return problem("Could not send request to curl.")
     }
+    let raw = ""
+    if o.stream {
+        child.close_stdin()
+        raw = receive(mut child, o, mut state) catch {
+            e => { std.sys.PipeChild.abort(move child); fail e }
+        }
+    }
     let result = std.sys.PipeChild.close(move child)?
     if result.status != std.sys.Exit.Code(0) {
         return problem("Request failed. ${clipped(result.stderr.trim(), 600)}")
     }
-    http_body(result.stdout)
+    if o.stream { http_body(raw) } else { http_body(result.stdout) }
 }
 
 priv fn http_body(raw: str) -> Outcome {
@@ -46,7 +53,7 @@ priv fn http_body(raw: str) -> Outcome {
 }
 
 pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>) -> Reply
-    needs { std.sys.Env, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let key = std.sys.Env.var_non_empty(key_name(o)) ?? ""
     if key.is_empty() && o.base.is_empty() {
         return Reply { error: "Set ${key_name(o)} or supply --api-base for a compatible server." }
@@ -55,11 +62,17 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
     let anthropic = o.provider == "anthropic"
     let body = if anthropic { anthropic_request(o.model, system, history, tools) }
         else { chat_request(o.model, system, history, tools) }
-    let response = post(o, key, body) catch {
+    let state = StreamState {}
+    if o.stream { body = streamed_body(body, o) }
+    let response = post(o, key, body, mut state) catch {
         std.sys.IoError { kind, .. } => return Reply { error: "curl failed (${kind.message()}). Run ben doctor." }
     }
     if !response.ok { return Reply { error: response.content } }
-    let reply = if anthropic { anthropic_reply(response.content) } else { chat_reply(response.content) }
+    let reply = if state.received {
+        if !state.reply.error.is_empty() { return state.reply }
+        if !state.done { return Reply { error: "Model stream interrupted. No pending calls were run." } }
+        state.reply
+    } else if anthropic { anthropic_reply(response.content) } else { chat_reply(response.content) }
     if reply.error.is_empty() { reply.error = validate(reply.message) }
     reply
 }
