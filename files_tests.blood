@@ -1,0 +1,94 @@
+namespace ben
+
+test "write creates parents and read preserves line endings and UTF-8" {
+    provide { std.sys.MemFs } {
+        let saved = file_tool("write", r#"{"path":"lib/example.txt","content":"first\r\nβeta\r\nlast"}"#)
+        assert saved.ok
+        let single = file_tool("read", r#"{"path":"./lib/example.txt","offset":2,"limit":1}"#)
+        assert single.ok && single.content == "βeta\r\n"
+        assert file_tool("read", r#"{"path":"lib/example.txt"}"#).content == "first\r\nβeta\r\nlast"
+        assert file_tool("read", r#"{"path":"lib/example.txt","offset":4}"#).content == ""
+        assert !file_tool("read", r#"{"path":"lib/example.txt","offset":0}"#).ok
+        assert !file_tool("read", r#"{"path":"lib/example.txt","limit":0}"#).ok
+    }
+}
+
+test "edit requires one exact match including overlapping occurrences" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a", "foo\nλλλ\n")?
+        assert !file_tool("edit", r#"{"path":"a","oldText":"λλ","newText":"X"}"#).ok
+        assert !file_tool("edit", r#"{"path":"a","oldText":"","newText":"X"}"#).ok
+        assert !file_tool("edit", r#"{"path":"a","oldText":"missing","newText":"X"}"#).ok
+        assert !file_tool("edit", r#"{"path":"a","oldText":"foo"}"#).ok
+        assert std.sys.Fs.read_text("a")? == "foo\nλλλ\n"
+        assert file_tool("edit", r#"{"path":"a","oldText":"foo\n","newText":""}"#).ok
+        assert std.sys.Fs.read_text("a")? == "λλλ\n"
+    }
+}
+
+test "workspace rejects traversal, hidden state, and symlinks to files or directories" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("real")?
+        std.sys.write_text("real/data", "before")?
+        std.sys.Fs.symlink("real", "link")?
+        std.sys.Fs.symlink("real/data", "alias")?
+        std.sys.Fs.symlink("real/gone", "dangling")?
+        for path in ["/outside", "../outside", "real/../../outside", "C:\\outside", ".GiT/config", ".ben/s", ".env.local", "new/.env", "link/data", "alias", "dangling", "bad\0path"] {
+            let args = std.json.encode(FileArgs { path: path.clone(), content: .Some("changed") })
+            assert !file_tool("write", args).ok
+            assert !file_tool("read", args).ok
+        }
+        assert !file_tool("list", r#"{"path":"link"}"#).ok
+        assert !file_tool("search", r#"{"path":"link","query":"before"}"#).ok
+        assert std.sys.Fs.read_text("real/data")? == "before"
+        assert !std.sys.Fs.exists("real/gone")?
+        assert !std.sys.Fs.exists("new")?
+    }
+}
+
+test "list filters protected entries and search matches literal full paths and line numbers" {
+    provide { std.sys.MemFs } {
+        for dir in ["lib", ".ben", ".git", "node_modules"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/unit", "abc\nliteral a.c\r\na.c")?
+        }
+        std.sys.write_text(".env", "a.c")?
+        std.sys.write_text("binary", "a.c\0")?
+        std.sys.Fs.symlink("lib", "linked")?
+        let listed = file_tool("list", "{}")
+        assert listed.ok && listed.content.contains("lib/\n")
+        assert !listed.content.contains(".env") && !listed.content.contains("linked")
+        assert !listed.content.contains(".git") && !listed.content.contains(".ben")
+        assert file_tool("list", r#"{"path":"lib/"}"#).content == "unit\n"
+        let found = file_tool("search", r#"{"query":"a.c"}"#)
+        assert found.ok && found.content == "lib/unit:2:literal a.c\nlib/unit:3:a.c\n"
+        let single = file_tool("search", r#"{"path":"lib/unit","query":"abc"}"#)
+        assert single.ok && single.content == "lib/unit:1:abc\n"
+        assert !file_tool("search", r#"{"query":""}"#).ok
+        assert !file_tool("read", r#"{"path":"binary"}"#).ok
+    }
+}
+
+test "malformed requests never overwrite an existing file" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a", "before")?
+        for input in ["{}", r#"{"path":"a"}"#, r#"{"path":"a","content":null}"#, r#"{"path":"a","content":""}{}"#] {
+            assert !file_tool("write", input).ok
+        }
+        assert std.sys.Fs.read_text("a")? == "before"
+        assert file_tool("write", r#"{"path":"a","content":""}"#).ok
+        assert std.sys.Fs.read_text("a")? == ""
+    }
+}
+
+test "large text clips at a UTF-8 boundary and overlarge files are refused" {
+    provide { std.sys.MemFs } {
+        let text = std.text.repeat("出", 12_000)
+        std.sys.write_text("a", text)?
+        let result = file_tool("read", r#"{"path":"a"}"#)
+        assert result.ok && result.content.contains("truncated")
+        assert result.content.len() < 33_000
+        std.sys.write_text("b", std.text.repeat("x", FILE_BYTES + 1))?
+        assert !file_tool("read", r#"{"path":"b"}"#).ok
+    }
+}
