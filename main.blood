@@ -18,7 +18,7 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty }
     fails { std.sys.IoError, std.Malformed } {
     let o = options()
     let error = parse_options(mut o, std.os.args())
@@ -40,22 +40,29 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(1_048_576)?.to_str()? }
             if o.prompt.trim().is_empty() { return fatal("Empty prompt.") }
             let session = open_session(o)?
-            let result = task(o, "You are Ben, a coding agent.", o.prompt, mut session)?
+            let result = submit(o, o.prompt, mut session)?
             if !result.ok { event(o, "error", result.content); return 1 }
             event(o, "answer", result.content)
         }
-        _ => std.sys.Stdio.write_out("$HELP\n")?
+        _ => return chat(mut o)?
     }
     0
 }
 
-priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
     fails { std.sys.IoError } {
     let curl = std.sys.which("curl", .BinaryOnly) ?? ""
     let bash = std.sys.which("bash", .BinaryOnly) ?? ""
     let key = key_name(o)
     let auth = if std.sys.Env.var_non_empty(key).is_some() { "set" }
         else if o.base != "" { "unset · custom endpoint" } else { "missing" }
-    std.sys.Stdio.write_out("Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth\n  curl      $curl\n  bash      $bash\n")?
-    if curl.is_empty() || bash.is_empty() || auth == "missing" { 1 } else { 0 }
+    let node = std.sys.which("node", .BinaryOnly) ?? ""
+    let bridge = bridge_path()
+    let dir = std.path.parent(bridge) ?? ""
+    let ready = !node.is_empty() && std.sys.Fs.exists(bridge)? && std.sys.Fs.exists("$dir/node_modules/@earendil-works/pi-codemode/package.json")?
+    let code = if ready { "available" } else { "optional · run npm ci --prefix runtime --ignore-scripts with Node 22.19+" }
+    let trust = if o.trust { "enabled" } else { "off" }
+    let out = "Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth\n  curl      $curl\n  bash      $bash\n  tools     ${tool_names(o)}\n  code      $code\n  project   $trust\n  home      ${home()}\n"
+    std.sys.Stdio.write_out(visible(out))?
+    if curl.is_empty() || (bash.is_empty() && !o.read_only) || auth == "missing" || (o.code && !ready) { 1 } else { 0 }
 }

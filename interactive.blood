@@ -1,0 +1,147 @@
+namespace ben
+
+priv const COMMANDS: str = """
+  /model [id]                Show or change the model
+  /tools                     Show active tools
+  /tools enable|disable      Choose files, codemode or subagent
+  /code <JavaScript>         Run a local script using the current tools
+  /prompt [text|reset]       View or replace the system prompt
+  /skills                    List available skills
+  /design /plan /review      Inspect a task in read-only mode
+  /build                     Implement and verify a change
+  /stats                     Show coordinator usage in this chat
+  /transcript                Show the editable history file
+  /sessions /resume [id]     Find or reopen conversations
+  /clear                     Start fresh and leave saved history intact
+  !command                   Run your own local Bash command
+  /quit                      Leave Ben
+"""
+
+pub fn tool_names(o: Options) -> str {
+    let names: Vec<str> = []
+    for tool in available(o) { names.push(tool.name.clone()) }
+    std.text.join(names, ", ")
+}
+
+priv fn toggle(mut o: Options, args: str) -> str {
+    if args.is_empty() { return tool_names(o) }
+    let (verb, name) = split_command(args)
+    if verb != "enable" && verb != "disable" { return "Use /tools enable or /tools disable with files, codemode or subagent." }
+    let enabled = verb == "enable"
+    match name {
+        "codemode" => { o.code = enabled; if enabled { o.files = true } }
+        "files" => {
+            if !enabled && (o.read_only || o.code) { return "File tools are required for code mode and read-only mode." }
+            o.files = enabled
+        }
+        "subagent" => o.workers = enabled
+        _ => return "Choose files, codemode or subagent."
+    }
+    tool_names(o)
+}
+
+priv fn transcript_path(session: Session) -> str {
+    if session.path.is_empty() { return "History is disabled." }
+    session.path.clone()
+}
+
+priv fn recap(session: Session) needs { std.sys.Stdio } {
+    let n = session.messages.len()
+    if n == 0 { return }
+    std.sys.Stdio.eprintln("  Resumed $n messages")
+    for i in 0..n {
+        let msg = session.messages[n - i - 1]
+        if msg.role == "assistant" && !msg.content.is_empty() {
+            std.sys.Stdio.eprintln("\n${visible(clipped(msg.content, 900))}")
+            break
+        }
+    }
+}
+
+priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio } {
+    if outcome.ok { event(o, "answer", outcome.content) } else { event(o, "error", outcome.content) }
+}
+
+priv fn handle(mut o: Options, mut session: Session, text: str)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let (command, rest) = split_command(text)
+    let reply = match command {
+        "/help" => COMMANDS.clone()
+        "/tools" => toggle(mut o, rest)
+        "/skills" => skills(o.trust)
+        "/model" => {
+            if !rest.is_empty() { o.model = rest.clone() }
+            "${o.provider} · ${o.model}"
+        }
+        "/prompt" => {
+            if rest == "reset" { o.system = ""; o.prompt_file = "" }
+            else if !rest.is_empty() { o.system = rest.clone(); o.prompt_file = "" }
+            instructions(o)?
+        }
+        "/stats" => "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages"
+        "/transcript" => transcript_path(session)
+        "/sessions" => sessions()?
+        "/clear" | "/new" | "/resume" => {
+            if command == "/resume" && o.ephemeral { return event(o, "error", "History is disabled.") }
+            o.resume = if command == "/resume" { if rest.is_empty() { "latest" } else { rest.clone() } } else { "" }
+            let next = open_session(o)?
+            let error = refresh(mut next)?
+            if !error.is_empty() { return event(o, "error", error) }
+            session = move next
+            recap(session)
+            transcript_path(session)
+        }
+        "/code" => {
+            if !o.code { return event(o, "error", "Enable with /tools enable codemode.") }
+            return respond(o, code_mode(o, rest, mut session.store))
+        }
+        _ => {
+            if text.starts_with("!") {
+                if o.read_only { return event(o, "error", "Shell disabled in read-only mode.") }
+                if !std.sys.Stdio.is_tty(0) && !o.yes { return event(o, "error", "Piped commands require --yes.") }
+                return respond(o, shell(text[1..].clone()))
+            }
+            if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
+            return respond(o, submit(o, text, mut session)?)
+        }
+    }
+    std.sys.Stdio.eprintln(visible(reply))
+}
+
+pub fn chat(mut o: Options) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty }
+    fails { std.sys.IoError } {
+    let session = open_session(o)?
+    let error = refresh(mut session)?
+    if !error.is_empty() { event(o, "error", error); return 1 }
+    let title = accent("Ben")
+    let mode = if o.read_only { "read only" } else if o.yes { "auto-approve" } else { "ask before changes" }
+    let dir = visible(std.sys.Fs.resolve(".")?)
+    std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(o.model)}   ·   $mode\n  $dir\n  ${tool_names(o)}   ·   /help")
+    if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
+        std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
+    }
+    if o.base.is_empty() && std.sys.Env.var_non_empty(key_name(o)).is_none() {
+        std.sys.Stdio.eprintln("  Set ${key_name(o)} for model requests. Local commands are available.")
+    }
+    recap(session)
+    let prompt = accent("\n❯ ")
+    while line(prompt) is .Some(raw) {
+        let text = raw.trim()
+        if text.is_empty() { continue }
+        if text == "/exit" || text == "/quit" { break }
+        handle(mut o, mut session, text) catch {
+            std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
+        }
+    }
+    0
+}
+
+test "interactive tool switches preserve read-only restrictions" {
+    let o = Options { read_only: true }
+    assert toggle(mut o, "enable codemode").contains("codemode")
+    assert !tool_names(o).contains("bash")
+    assert !toggle(mut o, "enable files").contains("write")
+    assert !toggle(mut o, "disable codemode").contains("codemode")
+}
