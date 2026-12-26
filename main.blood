@@ -3,7 +3,7 @@ namespace ben
 pub const VERSION: str = "0.1.0"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         try {
             start()?
         } catch {
@@ -18,7 +18,7 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed } {
     let o = options()
     let error = parse_options(mut o, std.os.args())
@@ -35,13 +35,14 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
+        "sessions" => std.sys.Stdio.write_out(sessions()?)?
         "run" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(1_048_576)?.to_str()? }
             if o.prompt.trim().is_empty() { return fatal("Empty prompt.") }
-            let msg = Message { role: "user", content: o.prompt.clone() }
-            let answer = request(o, "You are Ben, a coding assistant.", [msg], [])
-            if !answer.error.is_empty() { return fatal(answer.error) }
-            std.sys.Stdio.write_out("${answer.message.content}\n")?
+            let session = open_session(o)?
+            let result = task(o, "You are Ben, a coding agent.", o.prompt, mut session)?
+            if !result.ok { event(o, "error", result.content); return 1 }
+            event(o, "answer", result.content)
         }
         _ => std.sys.Stdio.write_out("$HELP\n")?
     }

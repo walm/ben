@@ -1,0 +1,237 @@
+// Run with node --test tests/provider.mjs after building ./ben and installing runtime/.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const binary = fileURLToPath(new URL("../ben", import.meta.url));
+const run = promisify(execFile);
+
+// Each request consumes one expected turn. Forward assertions in the server
+// back to the test so a wire mismatch reports the original assertion.
+async function fixture(t, turns, provider = "openai") {
+  const root = mkdtempSync(join(tmpdir(), "ben-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  mkdirSync(cwd);
+  const env = {
+    PATH: process.env.PATH, HOME: root, BEN_HOME: join(root, ".ben"),
+    BEN_API_KEY: "local-key", NO_COLOR: "1",
+  };
+  let failure;
+  const server = createServer(async (req, res) => {
+    try {
+      assert.equal(req.method, "POST");
+      if (provider === "anthropic") {
+        assert.equal(req.url, "/v1/messages");
+        assert.equal(req.headers["x-api-key"], env.BEN_API_KEY);
+        assert.equal(req.headers["anthropic-version"], "2023-06-01");
+      } else {
+        assert.equal(req.url, "/v1/chat/completions");
+        assert.equal(req.headers.authorization, "Bearer " + env.BEN_API_KEY);
+      }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const respond = turns.shift();
+      assert.ok(respond, "unexpected model turn");
+      const reply = respond(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(reply));
+    } catch (error) {
+      failure ??= error;
+      res.writeHead(400).end("{}");
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const base = "http://127.0.0.1:" + server.address().port + "/v1";
+  async function ben(args, stdin = "") {
+    const result = run(binary, ["--api-base", base, "--provider", provider, ...args],
+      { cwd, env, timeout: 20_000 });
+    result.child.stdin.end(stdin);
+    try {
+      return (await result).stdout.trim();
+    } finally {
+      if (failure) throw failure;
+    }
+  }
+  return { cwd, ben, done: () => assert.equal(turns.length, 0, "missing model turns") };
+}
+
+function answer(content) {
+  return { choices: [{ finish_reason: "stop", message: { role: "assistant", content } }] };
+}
+
+function call(name, args) {
+  const tool = { id: "call-" + name, type: "function", function: { name, arguments: JSON.stringify(args) } };
+  return { choices: [{
+    finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [tool] },
+  }] };
+}
+
+function result(body, name) {
+  const message = body.messages.at(-1);
+  assert.equal(message.role, "tool");
+  assert.equal(message.tool_call_id, "call-" + name);
+  return message.content;
+}
+
+const toolNames = body => body.tools.map(tool => tool.function.name);
+
+test("stdin, approved write, JSON events and continuation across processes", async t => {
+  const text = 'Hello "Ben"\n🐝\n';
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.equal(body.messages.at(-1).content.trim(), "Write the file");
+      assert.ok(toolNames(body).includes("write"));
+      return call("write", { path: "note.txt", content: text });
+    },
+    body => {
+      assert.match(result(body, "write"), /note\.txt/);
+      assert.equal(readFileSync(join(cwd, "note.txt"), "utf8"), text);
+      return answer("Saved");
+    },
+    body => {
+      assert.equal(body.messages.at(-1).content, "What happened?");
+      assert.equal(body.messages.at(-2).content, "Saved");
+      assert.equal(body.messages.at(-3).tool_call_id, "call-write");
+      return answer("I saved the note.");
+    },
+  ]);
+  const output = await ben(["-p", "-", "--files", "--yes", "--json"], "Write the file\n");
+  const events = output.split("\n").map(line => JSON.parse(line));
+  assert.ok(events.some(event => event.type === "tool" && event.name === "write"));
+  assert.equal(events.at(-1).type, "answer");
+  assert.equal(events.at(-1).content, "Saved");
+  assert.equal(await ben(["-c", "-p", "What happened?"]), "I saved the note.");
+  done();
+});
+
+test("a non-interactive write requires explicit approval", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    () => call("write", { path: "blocked", content: "should never exist" }),
+    body => {
+      assert.match(result(body, "write"), /denied/i);
+      return answer("Skipped");
+    },
+  ]);
+  assert.equal(await ben(["--files", "-p", "Write"]), "Skipped");
+  assert.ok(!existsSync(join(cwd, "blocked")));
+  done();
+});
+
+test("read-only blocks unadvertised shell calls even with automatic approval", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.ok(!toolNames(body).includes("bash"));
+      return call("bash", { command: "echo ran > blocked" });
+    },
+    body => {
+      assert.match(result(body, "bash"), /denied|disabled/i);
+      return answer("Blocked");
+    },
+  ]);
+  await ben(["--read-only", "--yes", "-p", "Inspect"]);
+  assert.ok(!existsSync(join(cwd, "blocked")));
+  done();
+});
+
+test("the default shell runs without the provider key", async t => {
+  const { ben, done } = await fixture(t, [
+    body => {
+      assert.deepEqual(toolNames(body), ["bash"]);
+      return call("bash", { command: 'if [ -z "$BEN_API_KEY" ]; then echo clean; else echo leaked; fi' });
+    },
+    body => {
+      assert.equal(result(body, "bash").trim(), "clean");
+      return answer("Checked");
+    },
+  ]);
+  assert.equal(await ben(["--yes", "-p", "Check"]), "Checked");
+  done();
+});
+
+test("Anthropic receives both file results together and in call order", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.equal(body.tools.find(tool => tool.name === "read").input_schema.type, "object");
+      return {
+        type: "message", role: "assistant", stop_reason: "tool_use",
+        content: ["a", "b"].map(id => ({ type: "tool_use", id, name: "read", input: { path: id } })),
+      };
+    },
+    body => {
+      const last = body.messages.at(-1);
+      assert.equal(last.role, "user");
+      assert.deepEqual(last.content.map(block => [block.type, block.tool_use_id, block.content]),
+        [["tool_result", "a", "first"], ["tool_result", "b", "second"]]);
+      return { type: "message", role: "assistant", stop_reason: "end_turn",
+        content: [{ type: "text", text: "Compared" }] };
+    },
+  ], "anthropic");
+  writeFileSync(join(cwd, "a"), "first");
+  writeFileSync(join(cwd, "b"), "second");
+  assert.equal(await ben(["--read-only", "-p", "Compare"]), "Compared");
+  done();
+});
+
+test("code mode sends only the script's selected output back to the model", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.ok(toolNames(body).includes("codemode"));
+      return call("codemode", { code: 'return (await tools.read({path: "note.txt"})).split("\\n")[1]' });
+    },
+    body => {
+      assert.match(result(body, "codemode"), /selected/);
+      assert.doesNotMatch(JSON.stringify(body.messages), /omitted line/);
+      return answer("Filtered");
+    },
+  ]);
+  writeFileSync(join(cwd, "note.txt"), "omitted line\nselected\n");
+  assert.equal(await ben(["--code-mode", "-p", "Extract"]), "Filtered");
+  done();
+});
+
+test("a worker gets a fresh read-only context and reports its conclusion", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.ok(toolNames(body).includes("subagent"));
+      return call("subagent", { task: "Find the marker" });
+    },
+    body => {
+      const tools = toolNames(body);
+      assert.ok(tools.includes("read") && tools.includes("search"));
+      assert.ok(tools.every(tool => ["list", "read", "search"].includes(tool)));
+      assert.match(body.messages.at(-1).content, /Find the marker/);
+      assert.doesNotMatch(JSON.stringify(body.messages), /coordinator only/);
+      return call("search", { query: "marker" });
+    },
+    body => {
+      assert.match(result(body, "search"), /marker 713/);
+      return answer("Worker found 713");
+    },
+    body => {
+      assert.match(result(body, "subagent"), /Worker found 713/);
+      assert.doesNotMatch(JSON.stringify(body.messages), /call-search/);
+      return answer("Done");
+    },
+  ]);
+  writeFileSync(join(cwd, "note.txt"), "marker 713");
+  assert.equal(await ben(["--subagents", "-p", "coordinator only"]), "Done");
+  done();
+});
+
+test("max turns prevents another model request after a tool call", async t => {
+  const { ben, done } = await fixture(t, [() => call("list", { path: "." })]);
+  await assert.rejects(ben(["--files", "--max-turns", "1", "-p", "Inspect"]), error =>
+    Number.isInteger(error.code) && error.code > 0 && /turn|limit/i.test(error.stderr + error.stdout));
+  done();
+});
