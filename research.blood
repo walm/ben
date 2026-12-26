@@ -14,7 +14,7 @@ priv fn launch(o: Options, args: str) -> std.sys.PipeChild
     if job.task.trim().is_empty() { fail std.sys.io(.Invalid, "Missing research task") }
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     let turns = std.num.min(o.turns, 5)
-    cmd.args = ["-p", "-", "--read-only", "--no-session", "--max-turns", "$turns",
+    cmd.args = ["-p", "-", "--read-only", "--no-config", "--no-session", "--max-turns", "$turns",
         "--provider", o.provider.clone(), "--model", o.model.clone(), "--system-prompt", RESEARCHER.clone()]
     if !o.base.is_empty() { cmd.args.push("--api-base"); cmd.args.push(o.base.clone()) }
     cmd.timeout_ns = 300_000_000_000

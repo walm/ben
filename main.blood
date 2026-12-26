@@ -21,13 +21,16 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
 priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty }
     fails { std.sys.IoError, std.Malformed } {
     let o = options()
-    let error = parse_options(mut o, std.os.args())
+    let error = configure(mut o, std.os.args())?
     if !error.is_empty() { return fatal(error) }
     match o.action {
         "help" => std.sys.Stdio.write_out("$HELP\n")?
         "version" => std.sys.Stdio.write_out("Ben $VERSION\n")?
         "doctor" => return doctor(o)?
-        "model" => std.sys.Stdio.write_out("${o.provider} · ${o.model}\n")?
+        "model" | "set-model" => std.sys.Stdio.write_out("${o.provider} · ${visible(o.model)}\n")?
+        "tools" | "set-tools" => std.sys.Stdio.write_out("${tool_names(o)}\n")?
+        "prompt" => std.sys.Stdio.write_out("${visible(instructions(o)?)}\n")?
+        "skills" => std.sys.Stdio.write_out("${skills(o.trust)}\n")?
         "code" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(262144)?.to_str()? }
             let state = ""

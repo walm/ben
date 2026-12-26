@@ -15,7 +15,7 @@ pub fn instructions(o: Options) -> str needs { std.sys.Fs, std.sys.Env } fails {
     let user = home()
     let text = if !o.system.is_empty() { o.system.clone() }
         else if !o.prompt_file.is_empty() { prompt_text(o.prompt_file)? }
-        else if !user.is_empty() && std.sys.Fs.exists("$user/prompt.md")? { prompt_text("$user/prompt.md")? }
+        else if !o.clean && !user.is_empty() && std.sys.Fs.exists("$user/prompt.md")? { prompt_text("$user/prompt.md")? }
         else { BASE.clone() }
     if !o.append.is_empty() { text.push("\n\n${o.append}") }
     if o.trust && std.sys.Fs.exists("AGENTS.md")? {

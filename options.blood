@@ -19,6 +19,7 @@ pub struct Options {
     read_only: bool = false,
     json: bool = false,
     ephemeral: bool = false,
+    clean: bool = false,
 }
 
 pub const HELP: str = """
@@ -30,7 +31,10 @@ Ben  ·  terminal coding agent
   ben sessions                  List conversations for this directory
   ben resume ID                 Reopen a conversation
   ben doctor                    Check setup without contacting a model
-  ben model                     Show the active provider and model
+  ben model [NAME]              Show the active model or save a default
+  ben tools [enable|disable X]  List tools or save files, codemode, subagent
+  ben prompt                    Print resolved instructions
+  ben skills                    List available skills
   ben code "return ALL_TOOLS"   Run a code mode script locally (- for stdin)
 
   -m, --model NAME              Override BEN_MODEL
@@ -39,6 +43,7 @@ Ben  ·  terminal coding agent
   --max-turns N                 Model calls per task (default 20)
   -c, --continue                Resume latest here
   --no-session                  Do not read or save conversation history
+  --no-config                   Ignore user settings and prompt defaults
   --system-prompt TEXT          Replace the base prompt
   --system-prompt-file FILE     Read the base prompt from a file
   --append-system-prompt TEXT   Append instructions
@@ -75,10 +80,28 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--subagents" => o.workers = true
             "--json" => o.json = true
             "--no-session" => o.ephemeral = true
+            "--no-config" => o.clean = true
             "-y" | "--yes" => o.yes = true
             "--read-only" => o.read_only = true
             "-c" | "--continue" => o.resume = "latest"
-            "chat" | "model" | "doctor" | "sessions" => o.action = arg.clone()
+            "chat" | "doctor" | "sessions" | "prompt" | "skills" => o.action = arg.clone()
+            "tools" => {
+                o.action = "tools"
+                if i < args.len() && !flag(args[i]) {
+                    if i + 1 >= args.len() || flag(args[i + 1]) { return "Missing tool name." }
+                    o.action = "set-tools"
+                    o.prompt = "${args[i]} ${args[i + 1]}"
+                    i += 2
+                }
+            }
+            "model" => {
+                o.action = "model"
+                if i < args.len() && !flag(args[i]) {
+                    o.action = "set-model"
+                    o.model = args[i].clone()
+                    i += 1
+                }
+            }
             "-m" | "--model" | "--api-base" | "--provider" | "--max-turns" |
             "--system-prompt" | "--append-system-prompt" | "--system-prompt-file" |
             "-p" | "--print" | "run" | "resume" | "code" => {
@@ -103,6 +126,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             _ => return "Unknown option or command '$arg'. Try ben --help."
         }
     }
+    if o.clean && (o.action == "set-tools" || o.action == "set-model") { return "Cannot save with --no-config." }
     if o.json && o.action != "run" { return "Use --json with -p or run." }
     if o.ephemeral && o.resume != "" { return "Cannot resume with --no-session." }
     if o.turns == 0 || o.turns > 200 { return "--max-turns must be between 1 and 200." }
