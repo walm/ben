@@ -1,0 +1,53 @@
+namespace ben
+
+@derive(std.Json)
+pub struct Invocation {
+    name: str,
+    arguments: str,
+}
+
+@derive(std.Json)
+pub struct Call {
+    id: str,
+    @std.Json(rename: "type")
+    kind: str = "function",
+    function: Invocation,
+}
+
+@derive(std.Json)
+pub struct Message {
+    role: str,
+    content: str,
+    @std.Json(omit_empty)
+    tool_calls: Vec<Call> = [],
+    @std.Json(omit_empty)
+    tool_call_id: str = "",
+}
+
+pub struct Tool {
+    name: str,
+    description: str,
+    parameters: str,
+}
+
+pub struct Reply {
+    message: Message = Message { role: "assistant", content: "" },
+    error: str = "",
+    input: u64 = 0,
+    output: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct Outcome {
+    ok: bool,
+    content: str,
+}
+
+pub fn problem(reason: str) -> Outcome {
+    Outcome { ok: false, content: reason.clone() }
+}
+
+pub fn clipped(s: str, cap: u64) -> str {
+    if s.len() <= cap { return s.clone() }
+    "${s[..s.floor_char_boundary(cap)]}\n… [truncated]"
+}

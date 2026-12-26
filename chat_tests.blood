@@ -1,0 +1,35 @@
+namespace ben
+
+test "empty history and omitted tool fields serialize cleanly" {
+    let body = chat_request("model", "quote \"", [], [])
+    assert std.json.Cursor.new(body).field("messages")?.index(0)?.field("content")?.as_str()? == "quote \""
+    let user = Message { role: "user", content: "hello" }
+    assert std.json.encode(user) == r#"{"role":"user","content":"hello"}"#
+    assert std.json.decode<Message>(std.json.encode(user))?.tool_calls.is_empty()
+}
+
+test "tool rounds preserve ids and arguments across the wire" {
+    let data = r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}],"usage":{"prompt_tokens":42}}"#
+    let answer = chat_reply(data)
+    assert answer.error == ""
+    assert answer.input == 42
+    assert validate(answer.message) == ""
+    let tools: Vec<Tool> = [Tool { name: "bash", description: "run", parameters: r#"{"type":"object"}"# }]
+    let body = chat_request("model", "system", [answer.message], tools)
+    let doc = std.json.Cursor.new(body)
+    assert doc.field("tools")?.index(0)?.field("function")?.field("parameters")?.field("type")?.as_str()? == "object"
+    let msg = doc.field("messages")?.index(1)?.decode<Message>()?
+    assert msg.tool_calls[0].id == "a"
+    assert msg.tool_calls[0].function.arguments == r#"{"command":"pwd"}"#
+    let duplicate = msg.tool_calls[0].clone()
+    msg.tool_calls.push(move duplicate)
+    assert !validate(msg).is_empty()
+}
+
+test "incomplete, malformed and empty results fail explicitly" {
+    assert chat_reply(r#"{"error":{"message":"slow down"}}"#).error == "slow down"
+    assert !chat_reply(r#"{"choices":[{"finish_reason":"length"}]}"#).error.is_empty()
+    assert !chat_reply("oops").error.is_empty()
+    assert !validate(Message { role: "assistant", content: "" }).is_empty()
+    assert clipped("🐝 hi", 3).starts_with("\n")
+}
