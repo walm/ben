@@ -26,7 +26,9 @@ pub fn chat_reply(body: str) -> Reply {
 }
 
 priv fn parse_chat(body: str) -> Reply fails { std.json.Bad } {
-    let doc = std.json.Cursor.new(body)
+    let source = std.json.Cursor.new(body)
+    let .Some(doc) = source.next_doc()? else { return Reply { error: "Empty response." } }
+    if !source.at_end() { return Reply { error: "Unexpected data after response." } }
     if doc.opt_field("error")? is .Some(err) {
         return Reply { error: err.str_or("message", "Provider error")? }
     }

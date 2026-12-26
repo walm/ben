@@ -1,0 +1,128 @@
+namespace ben
+
+@derive(std.Json)
+priv struct ClaudeTool {
+    name: str,
+    description: str,
+    input_schema: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct ClaudeBlock {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty) text: str = "",
+    @std.Json(omit_empty) id: str = "",
+    @std.Json(omit_empty) name: str = "",
+    @std.Json(omit_empty) input: Option<std.json.Value> = .None,
+    @std.Json(omit_empty) tool_use_id: str = "",
+    @std.Json(omit_empty) content: str = "",
+}
+
+@derive(std.Json)
+priv struct ClaudeMessage {
+    role: str,
+    content: Vec<ClaudeBlock> = [],
+}
+
+@derive(std.Json)
+priv struct ClaudeRequest {
+    model: str,
+    system: str,
+    max_tokens: u64 = 8192,
+    messages: Vec<ClaudeMessage> = [],
+    @std.Json(omit_empty) tools: Vec<ClaudeTool> = [],
+}
+
+pub fn anthropic_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>) -> str {
+    let request = ClaudeRequest { model: model.clone(), system: system.clone() }
+    for tool in tools {
+        request.tools.push(ClaudeTool {
+            name: tool.name.clone(), description: tool.description.clone(),
+            input_schema: std.json.Value.parse(tool.parameters) ?? .Null,
+        })
+    }
+
+    let collecting_results = false
+    for msg in messages {
+        if msg.role == "tool" {
+            // Results for a batch of calls share one user message.
+            if !collecting_results {
+                collecting_results = true
+                request.messages.push(ClaudeMessage { role: "user" })
+            }
+            let last = request.messages.len() - 1
+            request.messages[last].content.push(ClaudeBlock {
+                kind: "tool_result", tool_use_id: msg.tool_call_id.clone(), content: msg.content.clone(),
+            })
+            continue
+        }
+        collecting_results = false
+        let turn = ClaudeMessage { role: msg.role.clone() }
+        if !msg.content.is_empty() {
+            turn.content.push(ClaudeBlock { kind: "text", text: msg.content.clone() })
+        }
+        for call in msg.tool_calls {
+            turn.content.push(ClaudeBlock {
+                kind: "tool_use", id: call.id.clone(), name: call.function.name.clone(),
+                input: .Some(std.json.Value.parse(call.function.arguments) ?? .Null),
+            })
+        }
+        request.messages.push(move turn)
+    }
+    std.json.encode(request)
+}
+
+pub fn anthropic_reply(body: str) -> Reply {
+    parse_anthropic(body) ?? Reply { error: "Invalid Anthropic response" }
+}
+
+priv fn parse_anthropic(body: str) -> Reply fails { std.json.Bad } {
+    let source = std.json.Cursor.new(body)
+    let .Some(doc) = source.next_doc()? else { return Reply { error: "Empty Anthropic response" } }
+    if !source.at_end() { return Reply { error: "Unexpected data after Anthropic response" } }
+    if doc.opt_field("error")? is .Some(err) {
+        let detail = err.field("message")?.as_str()?
+        return Reply { error: "Anthropic error ($detail)." }
+    }
+    if doc.field("type")?.as_str()? != "message" || doc.field("role")?.as_str()? != "assistant" {
+        return Reply { error: "Expected an Anthropic assistant message" }
+    }
+    let stop = doc.field("stop_reason")?.as_str()?
+    if stop != "tool_use" && stop != "end_turn" {
+        return Reply { error: "Anthropic stopped with $stop" }
+    }
+
+    let reply = Reply {}
+    if doc.opt_field("usage")? is .Some(usage) {
+        reply.input = usage.u64_or("input_tokens", 0)?
+        reply.output = usage.u64_or("output_tokens", 0)?
+    }
+    let content = doc.field("content")?
+    while content.next_elem()? is .Some(block) {
+        let kind = block.field("type")?.as_str()?
+        match kind {
+            "text" => {
+                let text = block.field("text")?.as_str()?
+                if !reply.message.content.is_empty() { reply.message.content.push("\n") }
+                reply.message.content.push(text)
+            }
+            "tool_use" => {
+                let input = block.field("input")?.decode<std.json.Value>()?
+                if !input.is_object() { return Reply { error: "Expected object input for Anthropic tool" } }
+                reply.message.tool_calls.push(Call {
+                    id: block.field("id")?.as_str()?,
+                    function: Invocation { name: block.field("name")?.as_str()?, arguments: input.encode() },
+                })
+            }
+            "thinking" | "redacted_thinking" => {}
+            _ => return Reply { error: "Unsupported Anthropic content block $kind" }
+        }
+    }
+    if (stop == "end_turn") != reply.message.tool_calls.is_empty() {
+        return Reply { error: "Anthropic tool calls disagree with stop reason $stop" }
+    }
+    if stop == "end_turn" && reply.message.content.trim().is_empty() {
+        return Reply { error: "No text in Anthropic assistant message" }
+    }
+    reply
+}

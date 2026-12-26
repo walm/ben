@@ -1,0 +1,156 @@
+namespace ben
+
+pub struct Options {
+    action: str = "chat",
+    model: str = "",
+    provider: str = "openai",
+    base: str = "",
+    prompt: str = "",
+    system: str = "",
+    prompt_file: str = "",
+    append: str = "",
+    resume: str = "",
+    turns: u64 = 20,
+    files: bool = false,
+    code: bool = false,
+    workers: bool = false,
+    trust: bool = false,
+    yes: bool = false,
+    read_only: bool = false,
+    json: bool = false,
+    ephemeral: bool = false,
+}
+
+pub const HELP: str = """
+Ben  ·  terminal coding agent
+
+  ben                           Start a conversation in this directory
+  ben -p "task"                 Print one answer (- reads standard input)
+  ben run "task"                Same as -p
+  ben sessions                  List conversations for this directory
+  ben resume ID                 Reopen a conversation
+  ben doctor                    Check setup without contacting a model
+  ben model                     Show the active provider and model
+  ben code "return ALL_TOOLS"   Run a code mode script locally (- for stdin)
+
+  -m, --model NAME              Override BEN_MODEL
+  --provider NAME               openai, anthropic or openrouter
+  --api-base URL                API root including /v1, uses BEN_API_KEY
+  --max-turns N                 Model calls per task (default 20)
+  -c, --continue                Resume latest here
+  --no-session                  Do not read or save conversation history
+  --system-prompt TEXT          Replace the base prompt
+  --system-prompt-file FILE     Read the base prompt from a file
+  --append-system-prompt TEXT   Append instructions
+  --trust                       Load project instructions and skills
+  --files                       Enable list, read, search, write and edit
+  --read-only                   Only allow file inspection
+  --subagents                   Enable read-only research workers
+  --code-mode                   Enable JavaScript over the tool set
+  -y, --yes                     Approve shell commands and writes automatically
+  --json                        Stream JSON lines with -p or run
+  -h, --help                    Show this page
+  -v, --version                 Print the version
+"""
+
+pub fn options() -> Options needs { std.sys.Env } {
+    Options {
+        provider: std.sys.Env.var_non_empty("BEN_PROVIDER") ?? "openai",
+        model: std.sys.Env.var("BEN_MODEL") ?? "",
+        base: std.sys.Env.var("BEN_API_BASE") ?? "",
+    }
+}
+
+pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        match arg {
+            "-h" | "--help" | "help" => { o.action = "help"; return "" }
+            "-v" | "--version" => { o.action = "version"; return "" }
+            "--files" => o.files = true
+            "--trust" => o.trust = true
+            "--code-mode" => o.code = true
+            "--subagents" => o.workers = true
+            "--json" => o.json = true
+            "--no-session" => o.ephemeral = true
+            "-y" | "--yes" => o.yes = true
+            "--read-only" => o.read_only = true
+            "-c" | "--continue" => o.resume = "latest"
+            "chat" | "model" | "doctor" | "sessions" => o.action = arg.clone()
+            "-m" | "--model" | "--api-base" | "--provider" | "--max-turns" |
+            "--system-prompt" | "--append-system-prompt" | "--system-prompt-file" |
+            "-p" | "--print" | "run" | "resume" | "code" => {
+                if i == args.len() || args[i].trim().is_empty() { return "Missing value for $arg." }
+                let s = args[i].clone()
+                i += 1
+                match arg {
+                    "--model" | "-m" => o.model = move s
+                    "--provider" => o.provider = move s
+                    "--api-base" => o.base = move s
+                    "--max-turns" => o.turns = std.num.parse_u64(s) ?? 0
+                    "--system-prompt" => o.system = move s
+                    "--append-system-prompt" => o.append = move s
+                    "--system-prompt-file" => o.prompt_file = move s
+                    "resume" => o.resume = move s
+                    "code" => { o.action = "code"; o.code = true; o.prompt = move s }
+                    _ => { o.action = "run"; o.prompt = move s }
+                }
+            }
+            _ => return "Unknown option or command '$arg'. Try ben --help."
+        }
+    }
+    if o.json && o.action != "run" { return "Use --json with -p or run." }
+    if o.ephemeral && o.resume != "" { return "Cannot resume with --no-session." }
+    if o.turns == 0 || o.turns > 200 { return "--max-turns must be between 1 and 200." }
+    if o.system != "" && o.prompt_file != "" { return "Choose one base prompt." }
+    if o.code || o.read_only { o.files = true }
+    let default_model = match o.provider {
+        "openai" => "gpt-4.1",
+        "anthropic" => "claude-sonnet-4-6",
+        "openrouter" => "openai/gpt-4.1",
+        _ => return "Unsupported provider. Use openai, anthropic or openrouter.",
+    }
+    if o.model.is_empty() { o.model = move default_model }
+    while o.base.ends_with("/") { o.base = o.base[..o.base.len() - 1].clone() }
+    if !o.base.is_empty() && !o.base.starts_with("https://") && !o.base.starts_with("http://") {
+        return "Use an HTTP(S) API base URL."
+    }
+    ""
+}
+
+pub fn key_name(o: Options) -> str {
+    if !o.base.is_empty() { return "BEN_API_KEY" }
+    match o.provider {
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
+        _ => "OPENAI_API_KEY",
+    }
+}
+
+pub fn api_url(o: Options) -> str {
+    let base = if !o.base.is_empty() { o.base.clone() } else {
+        match o.provider {
+            "anthropic" => "https://api.anthropic.com/v1",
+            "openrouter" => "https://openrouter.ai/api/v1",
+            _ => "https://api.openai.com/v1",
+        }
+    }
+    if o.provider == "anthropic" { "$base/messages" } else { "$base/chat/completions" }
+}
+
+test "flags work on either side of the prompt and scope keys by endpoint" {
+    let o = Options {}
+    assert parse_options(mut o, ["--code-mode", "run", "go", "--api-base", "http://localhost/v1/", "-c"]) == ""
+    assert o.action == "run" && o.code && o.files && o.resume == "latest"
+    assert key_name(o) == "BEN_API_KEY"
+    assert api_url(o) == "http://localhost/v1/chat/completions"
+}
+
+test "malformed calls are rejected before the first turn" {
+    let o = Options {}
+    assert !parse_options(mut o, ["--max-turns", "0"]).is_empty()
+    assert !parse_options(mut o, ["-m"]).is_empty()
+    assert !parse_options(mut o, ["--unknown"]).is_empty()
+}

@@ -1,0 +1,73 @@
+namespace ben
+
+test "Anthropic round trip keeps tool inputs and batches their results in one user message" {
+    let reply = anthropic_reply(r#"{
+        "type":"message", "role":"assistant", "stop_reason":"tool_use",
+        "content":[
+            {"type":"text","text":"Checking"},
+            {"type":"tool_use","id":"a","name":"read","input":{"path":"a.txt"}},
+            {"type":"tool_use","id":"b","name":"read","input":{"path":"b.txt"}}
+        ]
+    }"#)
+    assert reply.error.is_empty()
+    assert reply.message.tool_calls.len() == 2
+    assert reply.message.tool_calls[0].function.name == "read"
+    assert reply.message.tool_calls[1].id == "b"
+
+    let request = anthropic_request("claude", "You are Ben", [
+        Message { role: "user", content: "Compare files" },
+        reply.message,
+        Message { role: "tool", content: "first", tool_call_id: "a" },
+        Message { role: "tool", content: "second", tool_call_id: "b" },
+    ], [ Tool { name: "read", description: "Read a file", parameters: r#"{"type":"object"}"# } ])
+
+    let root = std.json.Cursor.new(request)
+    assert root.field("system")?.as_str()? == "You are Ben"
+    assert root.field("max_tokens")?.as_u64()? == 8192
+    let tool = root.field("tools")?.index(0)?
+    assert tool.field("input_schema")?.field("type")?.as_str()? == "object"
+    let turns = root.field("messages")?
+    assert turns.decode<Vec<ClaudeMessage>>()?.len() == 3
+    let assistant = turns.index(1)?.field("content")?
+    assert assistant.index(0)?.field("text")?.as_str()? == "Checking"
+    assert assistant.index(1)?.field("type")?.as_str()? == "tool_use"
+    assert assistant.index(2)?.field("input")?.field("path")?.as_str()? == "b.txt"
+    assert turns.index(2)?.field("role")?.as_str()? == "user"
+    let results = turns.index(2)?.field("content")?
+    assert results.index(0)?.field("type")?.as_str()? == "tool_result"
+    assert results.index(0)?.field("tool_use_id")?.as_str()? == "a"
+    assert results.index(1)?.field("tool_use_id")?.as_str()? == "b"
+    assert results.index(1)?.field("content")?.as_str()? == "second"
+}
+
+test "Anthropic text and token counts" {
+    let reply = anthropic_reply(r#"{
+        "type":"message", "role":"assistant", "stop_reason":"end_turn",
+        "content":[{"type":"text","text":"Hello"},{"type":"text","text":"World"}],
+        "usage":{"input_tokens":42,"output_tokens":4}
+    }"#)
+    assert reply.error.is_empty()
+    assert reply.message.content == "Hello\nWorld"
+    assert reply.input == 42
+    assert reply.output == 4
+}
+
+test "Anthropic rejects truncated, mismatched and malformed responses without returning actions" {
+    let response = r#"{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]}"#
+    for body in [
+        response.replace("tool_use","max_tokens"),
+        response.replace(r#""stop_reason":"tool_use""#, r#""stop_reason":"end_turn""#),
+        response.replace("{}", "null"),
+        response.replace("assistant", "user"),
+        response.replace(r#""id":"a","#, ""),
+        "$response{}",
+        r#"{"type":"message","role":"assistant","stop_reason":"tool_use","content":[]}"#,
+        "oops",
+    ] {
+        let reply = anthropic_reply(body)
+        assert !reply.error.is_empty()
+        assert reply.message.tool_calls.is_empty()
+    }
+    let failure = anthropic_reply(r#"{"type":"error","error":{"message":"quota exceeded"}}"#)
+    assert failure.error.contains("quota exceeded")
+}
