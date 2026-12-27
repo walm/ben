@@ -124,6 +124,10 @@ pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools:
             request.input.push(result_item(msg))
             continue
         }
+        if msg.role == "user" && !msg.images.is_empty() {
+            request.input.push(image_message(msg, true))
+            continue
+        }
         if replay(msg, mut request.input) { continue }
         if !msg.content.is_empty() { request.input.push(message_item(msg.role, msg.content)) }
         for call in msg.tool_calls { request.input.push(call_item(call)) }

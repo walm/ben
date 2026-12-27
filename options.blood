@@ -21,6 +21,7 @@ pub struct Options {
     max_cost: u64 = 0,
     all_sessions: bool = false,
     image_paths: Vec<str> = [],
+    images: Vec<Attachment> = [],
     menu_models: Vec<str> = [],
     action: str = "chat",
     target: str = "",

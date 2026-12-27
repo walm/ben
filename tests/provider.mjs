@@ -419,3 +419,47 @@ test("sessions are editable and rejected history cannot dispatch a tool", async 
   assert.ok(!existsSync(join(cwd, "blocked")));
   done();
 });
+
+test("images are inline snapshots and are never reread from a saved path", async t => {
+  const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+  const expected = [
+    { type: "text", text: "describe" },
+    { type: "image_url", image_url: { url: "data:image/gif;base64," + gif } },
+  ];
+  const { ben, cwd, done } = await fixture(t, [
+    body => {
+      assert.deepEqual(body.messages.at(-1).content, expected);
+      assert.equal(body.reasoning_effort, "high");
+      return answer("a pixel");
+    },
+    body => {
+      assert.deepEqual(body.messages[1].content, expected);
+      assert.equal(body.messages.at(-1).content, "again");
+      return answer("still a pixel");
+    },
+  ]);
+  writeFileSync(join(cwd, "image.gif"), Buffer.from(gif, "base64"));
+  assert.equal(await ben(["--image", "image.gif", "--effort", "high", "-p", "describe"]), "a pixel");
+  writeFileSync(join(cwd, "image.gif"), "private");
+  assert.equal(await ben(["-c", "-p", "again"]), "still a pixel");
+  await assert.rejects(ben(["--image", "image.gif", "-p", "no"]), /PNG/);
+  done();
+});
+
+test("Gemini replays provider signatures with the original tool call", async t => {
+  const extra = { google: { thought_signature: "opaque" } };
+  const { ben, done } = await fixture(t, [
+    body => {
+      assert.equal(body.reasoning_effort, "low");
+      const reply = call("list", {});
+      reply.choices[0].message.tool_calls[0].extra_content = extra;
+      return reply;
+    },
+    body => {
+      assert.deepEqual(body.messages.at(-2).tool_calls[0].extra_content, extra);
+      return answer("done");
+    },
+  ], "gemini");
+  assert.equal(await ben(["--read-only", "--effort", "low", "-p", "list"]), "done");
+  done();
+});

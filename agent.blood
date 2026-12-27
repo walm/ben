@@ -98,7 +98,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
     if !stopped.is_empty() { return problem(stopped) }
     let tools = available(o)
     let remaining: u64 = 4
-    session.messages.push(Message { role: "user", content: prompt.clone() })
+    session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone() })
     for turn in 0..o.turns {
         let timer = std.time.Timer.start()
         let reply = request(o, system, session.messages, tools)

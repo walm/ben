@@ -13,6 +13,10 @@ priv fn chat_tool_delta(mut calls: Vec<Call>, item: std.json.Cursor) -> str fail
     } else if !id.is_empty() && calls[i].id != id {
         return "Streamed tool ID changed."
     }
+    if item.opt_field("extra_content")? is .Some(extra) {
+        let metadata = extra.decode<CallMetadata>()?
+        if !metadata.google.thought_signature.is_empty() { calls[i].extra_content = .Some(metadata) }
+    }
     if item.opt_field("function")? is .Some(f) {
         let name = f.str_or("name", "")?
         if !name.is_empty() {

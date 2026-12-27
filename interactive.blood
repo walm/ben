@@ -35,6 +35,7 @@ priv fn recap(o: Options, session: Session) needs { std.sys.Stdio, std.sys.Env }
     for msg in session.messages {
         if msg.role == "user" {
             std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}")
+            if !msg.images.is_empty() { std.sys.Stdio.eprintln("  ${msg.images.len()} image(s)") }
         } else if msg.role == "assistant" && !msg.content.is_empty() {
             std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}")
         }
@@ -79,6 +80,11 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             }
             return respond(o, outcome)
         }
+        "/image" => {
+            if rest == "clear" { o.images.clear() }
+            else if !rest.is_empty() { attach(mut o, rest)? }
+            "${o.images.len()} image(s) queued for your next message."
+        }
         "/stats" => session_stats(o, session)
         "/context" => context_info(o, session)
         "/transcript" => transcript_path(session)
@@ -93,7 +99,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             let next = open_session(o)?
             let error = refresh(mut next)?
             if !error.is_empty() { return event(o, "error", error) }
-            o.image_paths.clear()
+            o.images.clear()
             session = move next
             recap(o, session)
             transcript_path(session)
@@ -111,7 +117,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
             let result = if o.markdown_width > 0 { run_live(o, text, mut session, mut pending)? }
                 else { submit(o, text, mut session)? }
-            o.image_paths.clear()
+            o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
                 return send_output("${model_display(o, result.content)}\n")
             }

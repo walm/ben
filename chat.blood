@@ -2,15 +2,21 @@ namespace ben
 
 // The transcript uses Chat Completions messages. Only the system instructions
 // are transient so a resumed session honors the current trust settings.
-pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "") -> str {
+pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "", gemini: bool = false) -> str {
     let turns: Vec<str> = []
     for msg in messages {
-        if msg.response_items.is_empty() { turns.push(std.json.encode(msg)) }
-        else {
-            turns.push(std.json.encode(Message {
+        if msg.role == "user" && !msg.images.is_empty() { turns.push(image_message(msg, false).encode()) }
+        else if msg.response_items.is_empty() && (gemini || msg.tool_calls.is_empty()) {
+            turns.push(std.json.encode(msg))
+        } else {
+            let item = Message {
                 role: msg.role.clone(), content: msg.content.clone(),
                 tool_calls: msg.tool_calls.clone(), tool_call_id: msg.tool_call_id.clone(),
-            }))
+            }
+            if !gemini {
+                for i in 0..item.tool_calls.len() { item.tool_calls[i].extra_content = .None }
+            }
+            turns.push(std.json.encode(item))
         }
     }
     let first = std.json.encode(Message { role: "system", content: system.clone() })

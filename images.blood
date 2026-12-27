@@ -1,0 +1,91 @@
+namespace ben
+
+// Attach immutable bytes, never a path for a future turn to open. Only
+// explicit CLI and chat input can select files. Transcripts contain data.
+@derive(std.Json)
+pub struct Attachment {
+    mime: str,
+    data: str,
+}
+
+priv fn image_type(b: [u8]) -> str {
+    if b.len < 12 { return "" }
+    if b[0] == 137 && std.bytes.starts_with(b[1..], "PNG\r\n\x1a\n") { return "image/png" }
+    if b[0] == 255 && b[1] == 216 && b[2] == 255 { return "image/jpeg" }
+    if std.bytes.starts_with(b, "GIF89a") || std.bytes.starts_with(b, "GIF87a") { return "image/gif" }
+    if std.bytes.starts_with(b, "RIFF") && std.bytes.starts_with(b[8..], "WEBP") { return "image/webp" }
+    ""
+}
+
+priv fn attach(mut o: Options, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for image in o.images { n += image.data.len() }
+    if o.images.len() >= 4 { fail std.sys.io(.Invalid, "Attach up to four images per message") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304)?
+    let mime = image_type(bytes.view_of())
+    if mime.is_empty() { fail std.sys.io(.Invalid, "Expected a PNG, JPEG, GIF or WebP file") }
+    if n + std.enc.base64_encoded_len(bytes.len(), .Standard) > 5_592_424 {
+        fail std.sys.io(.Invalid, "Images exceed 4 MiB combined")
+    }
+    o.images.push(Attachment { mime, data: std.enc.base64_str(bytes.view_of(), .Standard) })
+}
+
+priv fn valid_images(msg: Message) -> bool {
+    if msg.images.is_empty() { return true }
+    if msg.role != "user" || msg.images.len() > 4 { return false }
+    let total: u64 = 0
+    for img in msg.images {
+        total += img.data.len()
+        if total > 5_592_424 || img.mime.is_empty() { return false }
+        let bytes = std.enc.base64_decode_vec(img.data, .Standard) ?? return false
+        if image_type(bytes.view_of()) != img.mime { return false }
+    }
+    true
+}
+
+priv fn image_message(msg: Message, plan: bool) -> std.json.Value {
+    let blocks = std.buf.new<std.json.Value>()
+    let text = std.json.object()
+    text.push("type", .Str(if plan { "input_text" } else { "text" }))
+    text.push("text", .Str(msg.content.clone()))
+    blocks.push(std.json.ObjectBuilder.finish(move text))
+    for image in msg.images {
+        let block = std.json.object()
+        let url = "data:${image.mime};base64,${image.data}"
+        if plan {
+            block.push("type", .Str("input_image"))
+            block.push("image_url", .Str(url))
+        } else {
+            let item = std.json.object()
+            item.push("url", .Str(url))
+            block.push("type", .Str("image_url"))
+            block.push("image_url", std.json.ObjectBuilder.finish(move item))
+        }
+        blocks.push(std.json.ObjectBuilder.finish(move block))
+    }
+    let message = std.json.object()
+    if plan { message.push("type", .Str("message")) }
+    message.push("role", .Str("user"))
+    message.push("content", .List(blocks))
+    std.json.ObjectBuilder.finish(move message)
+}
+
+test "attachments stay inline on each provider and transcripts cannot reference files" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.gif", "GIF89a1234567")?
+        let o = Options {}
+        attach(mut o, "demo.gif")?
+        let msg = Message { role: "user", content: "describe", images: o.images }
+        assert valid_images(msg)
+        let history: Vec<Message> = [msg.clone()]
+        let url = "data:image/gif;base64,${msg.images[0].data}"
+        let plan = responses_request("m", "", history, [])
+        assert std.json.Cursor.new(plan).field("input")?.index(0)?.field("content")?.index(1)?.field("image_url")?.as_str()? == url
+        let chat = chat_request("m", "", history, [])
+        assert std.json.Cursor.new(chat).field("messages")?.index(1)?.field("content")?.index(1)?.field("image_url")?.field("url")?.as_str()? == url
+        let claude = anthropic_request("m", "", history, [])
+        assert std.json.Cursor.new(claude).field("messages")?.index(0)?.field("content")?.index(1)?.field("source")?.field("media_type")?.as_str()? == "image/gif"
+        msg.images[0].data = "file:///tmp/other"
+        assert !valid_images(msg)
+    }
+}

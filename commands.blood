@@ -33,6 +33,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/verbose", args: "[on|off]", hint: "Expand or collapse tool previews" },
         Suggestion { value: "/sandbox", args: "[on|off]", hint: "Restrict Bash writes to this workspace" },
         Suggestion { value: "/mcp", args: "servers|tools|call", hint: "Discover or call external tools" },
+        Suggestion { value: "/image", alias: "/view", args: "[path|clear]", hint: "Attach an image to the next message" },
         Suggestion { value: "/design", args: "<task>", hint: "Compare designs in read-only mode" },
         Suggestion { value: "/plan", args: "<task>", hint: "Plan a change in read-only mode" },
         Suggestion { value: "/review", args: "<task>", hint: "Review code in read-only mode" },

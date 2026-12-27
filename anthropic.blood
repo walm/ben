@@ -8,7 +8,15 @@ priv struct ClaudeTool {
 }
 
 @derive(std.Json)
+priv struct ClaudeImage {
+    @std.Json(rename: "type") kind: str = "base64",
+    media_type: str,
+    data: str,
+}
+
+@derive(std.Json)
 priv struct ClaudeBlock {
+    @std.Json(omit_empty) source: Option<ClaudeImage> = .None,
     @std.Json(rename: "type") kind: str,
     @std.Json(omit_empty) text: str = "",
     @std.Json(omit_empty) id: str = "",
@@ -60,6 +68,10 @@ pub fn anthropic_request(model: str, system: str, messages: Vec<Message>, tools:
         let turn = ClaudeMessage { role: msg.role.clone() }
         if !msg.content.is_empty() {
             turn.content.push(ClaudeBlock { kind: "text", text: msg.content.clone() })
+        }
+        for image in msg.images {
+            let source = ClaudeImage { media_type: image.mime.clone(), data: image.data.clone() }
+            turn.content.push(ClaudeBlock { kind: "image", source: .Some(source) })
         }
         for call in msg.tool_calls {
             turn.content.push(ClaudeBlock {

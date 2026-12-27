@@ -24,6 +24,9 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     let o = options()
     let error = configure(mut o, std.os.args())?
     if !error.is_empty() { return fatal(error) }
+    let images = o.image_paths.clone()
+    for path in images { attach(mut o, path)? }
+    o.image_paths.clear()
     if prepare_workspace(mut o)? { return 0 }
     if o.action == "acp" || o.action == "chat" || o.action == "doctor" || o.action == "run" || o.action == "model" {
         resolve_model(mut o)?

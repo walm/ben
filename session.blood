@@ -127,6 +127,7 @@ pub fn open_session(o: Options) -> Session
 priv fn history_ok(messages: Vec<Message>) -> bool {
     let pending: Vec<str> = []
     for msg in messages {
+        if !valid_images(msg) { return false }
         if msg.role == "tool" {
             if msg.tool_call_id.is_empty() || !msg.tool_calls.is_empty() { return false }
             let id = pending.pop() ?? return false

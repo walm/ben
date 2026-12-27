@@ -128,7 +128,7 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
     let anthropic = o.provider == "anthropic"
     let body = if plan { responses_request(o.model, system, history, tools, o.effort) }
         else if anthropic { anthropic_request(o.model, system, history, tools, o.effort) }
-        else { chat_request(o.model, system, history, tools, o.effort) }
+        else { chat_request(o.model, system, history, tools, o.effort, o.provider == "gemini") }
     let state = StreamState {}
     if o.stream && !plan { body = streamed_body(body, o) }
     let response = problem("No response.")

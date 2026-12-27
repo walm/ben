@@ -6,8 +6,21 @@ pub struct Invocation {
     arguments: str,
 }
 
+// Some Gemini models require the original opaque thought signature when
+// replaying function calls. Keep the provider envelope out of other APIs.
+@derive(std.Json)
+pub struct GoogleSignature {
+    thought_signature: str = "",
+}
+
+@derive(std.Json)
+pub struct CallMetadata {
+    google: GoogleSignature = GoogleSignature {},
+}
+
 @derive(std.Json)
 pub struct Call {
+    @std.Json(omit_empty) extra_content: Option<CallMetadata> = .None,
     id: str,
     @std.Json(rename: "type")
     kind: str = "function",
@@ -22,6 +35,8 @@ pub struct Message {
     tool_calls: Vec<Call> = [],
     @std.Json(omit_empty)
     tool_call_id: str = "",
+    @std.Json(omit_empty)
+    images: Vec<Attachment> = [],
     // Stateless Responses history can include encrypted reasoning items.
     @std.Json(omit_empty)
     response_items: Vec<std.json.Value> = [],
