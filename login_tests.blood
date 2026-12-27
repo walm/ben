@@ -1,0 +1,43 @@
+namespace ben
+
+test "login defaults to browser authorization and rejects ambiguous options" {
+    let o = Options {}
+    assert parse_options(mut o, ["login", "--no-browser"]) == ""
+    assert o.action == "login" && o.target == "chatgpt" && o.no_browser
+    let cases: Vec<Vec<str>> = [["login", "--new-account", "--account", "1"], ["logout", "--no-browser"],
+        ["login", "anthropic", "--account", "1"], ["login", "--account", "0"],
+        ["--provider", "chatgpt", "--api-base", "http://localhost/v1", "-p", "hi"]]
+    for args in cases {
+        let invalid = Options {}
+        assert !parse_options(mut invalid, args).is_empty()
+    }
+    assert api_url(Options { provider: "chatgpt", base: "http://localhost" }) == "https://api.openai.com/v1/responses"
+}
+
+test "first sign-in keeps the issued client, returning sign-in cannot replace it" {
+    let data = Credentials { host_id: "host" }
+    let start = Attempt { account: Account { client_id: "" }, host: "host", state: "state", nonce: "nonce", verifier: "proof" }
+    let grant = Grant { client_id: "", code: "code", redirect_uri: "http://127.0.0.1:8000/auth/callback" }
+    assert register(mut data, start, grant) == 0
+    grant.client_id = DYNAMIC
+    assert register(mut data, start, grant) == 0
+    grant.client_id = "issued"
+    assert register(mut data, start, grant) == 1
+    assert data.active == 1 && data.accounts.len() == 1
+    assert register(mut data, start, grant) == 0
+    grant.client_id = "second"
+    assert register(mut data, start, grant) == 2 && data.active == 1
+    start.account = data.accounts[0].clone()
+    assert register(mut data, start, grant) == 0
+    grant.client_id = ""
+    assert register(mut data, start, grant) == 1
+    start.host = "other"
+    assert register(mut data, start, grant) == 0
+    assert data.accounts.len() == 2 && data.accounts[0].client_id == "issued"
+}
+
+test "visible model selection follows the account catalog order" {
+    let models = visible_models(r#"{"models":[{"slug":"dev","visibility":"hide"},{"slug":"b","visibility":"list","display_name":"B"},{"slug":"a","visibility":"list"}]}"#)
+    assert models.len() == 2 && models[0].slug == "b" && models[1].slug == "a"
+    assert visible_models(r#"{"data":[]}"#).is_empty()
+}

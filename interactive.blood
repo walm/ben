@@ -1,6 +1,9 @@
 namespace ben
 
 priv const COMMANDS: str = """
+  /login [provider|status]   Sign in with ChatGPT, save a key or see accounts
+  /logout [provider]         Sign out or remove a saved key
+  /model --list              Show available ChatGPT models
   /model [id]                Show or change the model
   /tools                     Show active tools
   /tools enable|disable      Choose files, codemode or subagent
@@ -65,7 +68,7 @@ priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio
 }
 
 priv fn handle(mut o: Options, mut session: Session, text: str)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
     let reply = match command {
@@ -73,7 +76,23 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
         "/tools" => toggle(mut o, rest)
         "/skills" => skills(o.trust, o.clean)
         "/plugins" => plugin_names(o.trust)
+        "/login" | "/logout" => {
+            if !std.sys.Stdio.is_tty(0) { return event(o, "error", "Use ben login or ben logout outside chat.") }
+            let auth = o.clone()
+            auth.action = command[1..].clone()
+            auth.target = if rest.is_empty() { "chatgpt" } else { rest.clone() }
+            let outcome = authenticate(auth)?
+            if outcome.ok && command == "/login" && auth.target != "status" {
+                o.provider = auth.target.clone()
+                o.model = ""
+                let error = parse_options(mut o, [])
+                if !error.is_empty() { return event(o, "error", error) }
+                resolve_model(mut o)?
+            }
+            return respond(o, outcome)
+        }
         "/model" => {
+            if rest == "--list" { return respond(o, plan_models()?) }
             if !rest.is_empty() { o.model = rest.clone() }
             "${o.provider} · ${o.model}"
         }
@@ -82,7 +101,10 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             else if !rest.is_empty() { o.system = rest.clone(); o.prompt_file = "" }
             instructions(o)?
         }
-        "/stats" => "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages"
+        "/stats" => {
+            let plan = if o.provider == "chatgpt" { "\nChatGPT usage · $USAGE" } else { "" }
+            "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages$plan"
+        }
         "/transcript" | "/context" => transcript_path(session)
         "/sessions" => sessions()?
         "/clear" | "/new" | "/resume" => {
@@ -113,7 +135,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
 }
 
 pub fn chat(mut o: Options) -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random }
     fails { std.sys.IoError } {
     let session = open_session(o)?
     let error = refresh(mut session)?
@@ -125,8 +147,10 @@ pub fn chat(mut o: Options) -> u8
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
         std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
     }
-    if o.base.is_empty() && provider_key(o)?.is_empty() {
-        std.sys.Stdio.eprintln("  Set ${key_name(o)} for model requests. Local commands are available.")
+    if o.provider == "chatgpt" {
+        std.sys.Stdio.eprintln("  ChatGPT ${plan_status()?} · $USAGE")
+    } else if o.base.is_empty() && provider_key(o)?.is_empty() {
+        std.sys.Stdio.eprintln("  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
     }
     recap(session)
     let prompt = accent("❯ ")

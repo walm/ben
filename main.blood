@@ -18,21 +18,20 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty }
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random }
     fails { std.sys.IoError, std.Malformed } {
     let o = options()
     let error = configure(mut o, std.os.args())?
     if !error.is_empty() { return fatal(error) }
+    if o.action == "chat" || o.action == "doctor" || o.action == "run" || o.action == "model" {
+        resolve_model(mut o)?
+    }
     match o.action {
         "help" => std.sys.Stdio.write_out("$HELP\n")?
         "version" => std.sys.Stdio.write_out("Ben $VERSION\n")?
         "doctor" => return doctor(o)?
-        "login" | "logout" => {
-            if o.target == "status" && o.action == "login" {
-                std.sys.Stdio.write_out("${visible(login_status()?)}\n")?
-                return 0
-            }
-            let result = key_login(o.target, o.action == "logout")?
+        "login" | "logout" | "list-models" => {
+            let result = if o.action == "list-models" { plan_models()? } else { authenticate(o)? }
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
@@ -66,8 +65,11 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     fails { std.sys.IoError } {
     let curl = std.sys.which("curl", .BinaryOnly) ?? ""
     let bash = std.sys.which("bash", .BinaryOnly) ?? ""
-    let key = key_name(o)
-    let auth = if std.sys.Env.var_non_empty(key).is_some() { "set" }
+    let plan = o.provider == "chatgpt"
+    let openssl = std.sys.which("openssl", .BinaryOnly) ?? ""
+    let key = if plan { "ChatGPT" } else { key_name(o) }
+    let auth = if plan { plan_status()? }
+        else if std.sys.Env.var_non_empty(key).is_some() { "set" }
         else if o.base != "" { "unset · custom endpoint" }
         else if !provider_key(o)?.is_empty() { "saved" } else { "missing" }
     let node = std.sys.which("node", .BinaryOnly) ?? ""
@@ -76,7 +78,9 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     let ready = !node.is_empty() && std.sys.Fs.exists(bridge)? && std.sys.Fs.exists("$dir/node_modules/@earendil-works/pi-codemode/package.json")?
     let code = if ready { "available" } else { "optional · run npm ci --prefix runtime --ignore-scripts with Node 22.19+" }
     let trust = if o.trust { "enabled" } else { "off" }
-    let out = "Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth\n  curl      $curl\n  bash      $bash\n  tools     ${tool_names(o)}\n  code      $code\n  project   $trust\n  home      ${home()}\n"
+    let extra = if plan { "\n  openssl   $openssl\n  usage     $USAGE" } else { "" }
+    let out = "Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth$extra\n  curl      $curl\n  bash      $bash\n  tools     ${tool_names(o)}\n  code      $code\n  project   $trust\n  home      ${home()}\n"
     std.sys.Stdio.write_out(visible(out))?
+    if plan && (openssl.is_empty() || auth != "plan enabled" || o.model == "auto") { return 1 }
     if curl.is_empty() || (bash.is_empty() && !o.read_only) || auth == "missing" || (o.code && !ready) { 1 } else { 0 }
 }

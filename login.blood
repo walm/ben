@@ -1,0 +1,187 @@
+namespace ben
+
+// Hold the store lock only while reading or updating a registration. The
+// browser might stay open for minutes while a worker needs to refresh.
+priv fn begin_login(o: Options) -> Attempt
+    needs { std.sys.Random, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let number = if o.new_account { 0 } else if o.account != 0 { o.account } else { data.active }
+    if number > data.accounts.len() { fail std.sys.io(.Invalid, "Unknown account. Run ben login status") }
+    if data.host_id.is_empty() {
+        let id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "Could not generate host ID")
+        data.host_id = "urn:uuid:${id.text()}"
+        save_credentials(data)?
+    }
+    let account = if number == 0 { Account { client_id: "" } } else { data.accounts[number - 1].clone() }
+    Attempt { host: data.host_id, account, verifier: random_text()?, nonce: random_text()?, state: random_text()? }
+}
+
+priv fn register(mut data: Credentials, attempt: Attempt, grant: Grant) -> u64 {
+    if data.host_id != attempt.host { return 0 }
+    let prior = attempt.account.client_id
+    if !prior.is_empty() {
+        if !grant.client_id.is_empty() && grant.client_id != prior { return 0 }
+        for i in 0..data.accounts.len() {
+            if data.accounts[i].client_id == prior { return i + 1 }
+        }
+        return 0
+    }
+    if grant.client_id == DYNAMIC || !valid_secret(grant.client_id) { return 0 }
+    for account in data.accounts {
+        if account.client_id == grant.client_id { return 0 }
+    }
+    data.accounts.push(Account { client_id: grant.client_id.clone() })
+    if data.active == 0 { data.active = data.accounts.len() }
+    data.accounts.len()
+}
+
+@derive(std.Json)
+priv struct PlanModel {
+    slug: str,
+    display_name: str = "",
+    visibility: str = "",
+}
+
+@derive(std.Json)
+priv struct Catalog { models: Vec<PlanModel> }
+
+priv fn visible_models(body: str) -> Vec<PlanModel> {
+    let catalog = std.json.decode<Catalog>(body) ?? return []
+    let models: Vec<PlanModel> = []
+    for model in catalog.models {
+        if model.visibility == "list" && valid_secret(model.slug) { models.push(model.clone()) }
+    }
+    models
+}
+
+priv fn plan_models() -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let access = plan_access()?
+    if !access.ok { return access }
+    let reply = oauth_http(CATALOG, "", access.content)?
+    if reply.status != 200 { return problem("Could not list ChatGPT models (HTTP ${reply.status}).") }
+    let models = visible_models(reply.body)
+    if models.is_empty() { return problem("No visible ChatGPT models for this account.") }
+    let lines: Vec<str> = []
+    for m in models { lines.push("${m.slug}  ${m.display_name}") }
+    Outcome { ok: true, content: std.text.join(lines, "\n") }
+}
+
+priv fn select_provider(provider: str, clean: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if clean { return }
+    let saved = settings()?
+    if saved.provider != provider || provider == "chatgpt" { saved.model = "" }
+    saved.provider = provider.clone()
+    save_settings(saved)?
+}
+
+priv fn finish_login(o: Options, attempt: Attempt, grant: Grant) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let n = register(mut data, attempt, grant)
+    if n == 0 { return problem("Missing or mismatched ChatGPT registration. Run ben login again.") }
+    // A code is single-use. Keep the issued client ID even if the exchange
+    // fails so the next sign-in can reuse the registration.
+    if attempt.account.client_id.is_empty() { save_credentials(data)? }
+    let a = data.accounts[n - 1].clone()
+    let form = grant_form(grant, a.client_id, attempt.verifier)
+    let retry = "Retry with ben login --account $n."
+    let reply = oauth_http(TOKEN, form) ?? return problem("ChatGPT exchange failed. $retry")
+    if reply.status != 200 {
+        return problem("ChatGPT exchange failed (HTTP ${reply.status} · ${token_error(reply.body)}). $retry")
+    }
+    let error = apply_tokens(mut a, reply.body, attempt.nonce)
+    if !error.is_empty() { return problem("$error $retry") }
+    a.model = ""
+    data.accounts[n - 1] = a.clone()
+    if !a.scope.split(" ").contains(PLAN_SCOPE) {
+        save_credentials(data)?
+        return problem("Signed in to account $n, but ChatGPT plan usage is disabled. $retry")
+    }
+    data.active = n
+    save_credentials(data)?
+    select_provider("chatgpt", o.clean)?
+    let name = if a.email.is_empty() { "account $n" } else { a.email.clone() }
+    let message = "Signed in with ChatGPT as $name. Ben will use your ChatGPT plan.\nManage usage at $USAGE"
+    let catalog = oauth_http(CATALOG, "", a.access_token) ?? Http { body: "", status: 0 }
+    let models = if catalog.status == 200 { visible_models(catalog.body) } else { [] }
+    if models.is_empty() {
+        message.push("\nCould not choose a default model. Run ben model --list and ben model NAME.")
+    } else {
+        data.accounts[n - 1].model = models[0].slug.clone()
+        save_credentials(data)?
+        message.push("\nModel · ${models[0].slug}")
+    }
+    Outcome { ok: true, content: message }
+}
+
+priv fn revoke(a: Account) -> bool needs { std.sys.Process, std.sys.Clock } {
+    if a.refresh_token.is_empty() { return true }
+    let form = "token_type_hint=refresh_token"
+    param(mut form, "client_id", a.client_id)
+    param(mut form, "token", a.refresh_token)
+    for i in 0..2 {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(350)) }
+        let response = oauth_http(REVOKE, form) ?? continue
+        if response.status == 200 { return true }
+        if response.status < 500 { return false }
+    }
+    false
+}
+
+priv fn sign_out(o: Options) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let n = if o.account == 0 { data.active } else { o.account }
+    if n == 0 || n > data.accounts.len() { return problem("No such ChatGPT account. Run ben login status.") }
+    let confirmed = revoke(data.accounts[n - 1])
+    clear_tokens(mut data.accounts[n - 1])
+    save_credentials(data)?
+    if !confirmed {
+        return problem("Signed out locally. Could not confirm revocation. Disconnect Ben in ChatGPT Settings.")
+    }
+    Outcome { ok: true, content: "Signed out of ChatGPT account $n." }
+}
+
+priv fn authenticate(o: Options) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Tty, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if o.target == "status" && o.action == "login" { return Outcome { ok: true, content: login_status()? } }
+    if o.target != "chatgpt" {
+        let result = key_login(o.target, o.action == "logout")?
+        if result.ok && o.action == "login" { select_provider(o.target, o.clean)? }
+        return result
+    }
+    if o.action == "logout" { return sign_out(o)? }
+    if !o.base.is_empty() { return problem("Unset BEN_API_BASE and omit --api-base to sign in with ChatGPT.") }
+    if std.sys.which("openssl", .BinaryOnly).is_none() || std.sys.which("curl", .BinaryOnly).is_none() {
+        return problem("Install curl and OpenSSL before signing in to ChatGPT.")
+    }
+    let attempt = begin_login(o)?
+    let result = authorize(start_url(attempt), attempt.state, o.no_browser)
+    if !result.ok { return result }
+    let grant = std.json.decode<Grant>(result.content) ?? return problem("Invalid ChatGPT callback.")
+    finish_login(o, attempt, grant)?
+}
+
+priv fn resolve_model(mut o: Options) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if o.provider != "chatgpt" || o.model != "auto" { return }
+    let data = credentials()?
+    if data.active > 0 && !data.accounts[data.active - 1].model.is_empty() {
+        o.model = data.accounts[data.active - 1].model.clone()
+    }
+}
+
+priv fn plan_status() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let data = credentials()?
+    if data.active == 0 { return "missing · run ben login" }
+    let a = data.accounts[data.active - 1]
+    if a.access_token.is_empty() || !a.scope.split(" ").contains(PLAN_SCOPE) { return "${account_status(a)} · run ben login" }
+    "plan enabled"
+}
