@@ -96,7 +96,7 @@ pub fn split_command(text: str) -> (str, str) {
 }
 
 pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock }
     fails { std.sys.IoError } {
     let active = o.clone()
     let prompt = text.clone()

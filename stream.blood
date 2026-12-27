@@ -17,14 +17,27 @@ priv fn chunk(mut state: StreamState, o: Options, raw: [u8]) needs { std.sys.Std
     let text = std.text.from_utf8_slice(raw) ?? { state.reply.error = "Invalid stream encoding."; return }
     let data = text[5..].trim()
     let piece = try {
-        if o.provider == "anthropic" { claude_delta(mut state, data)? }
+        if o.provider == "chatgpt" { responses_delta(mut state, data)? }
+        else if o.provider == "anthropic" { claude_delta(mut state, data)? }
         else { chat_delta(mut state, data)? }
     } catch {
         std.json.Bad { .. } => { state.reply.error = "Invalid model stream event."; return }
     }
-    if !piece.is_empty() {
+    if o.stream && !piece.is_empty() {
         state.reply.streamed = true
         if o.json { event(o, "delta", piece) } else { send_output(visible(piece)) }
+    }
+}
+
+test "ChatGPT SSE is consumed without printing deltas in buffered output mode" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty } {
+        let o = Options { provider: "chatgpt", stream: false }
+        let s = StreamState {}
+        chunk(mut s, o, r#"data: {"type":"response.output_text.delta","delta":"Hi"}"#)
+        assert s.received && !s.done && !s.reply.streamed
+        chunk(mut s, o, r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}}"#)
+        assert s.done && !s.reply.streamed && s.reply.message.content == "Hi"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }
 

@@ -86,7 +86,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
 }
 
 pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock }
     fails { std.sys.IoError } {
     let error = refresh(mut session)?
     if !error.is_empty() { return problem(error) }

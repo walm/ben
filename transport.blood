@@ -26,7 +26,9 @@ priv fn post(o: Options, key: str, body: str, mut state: StreamState) -> Outcome
         return problem("Could not send request to curl.")
     }
     let raw = ""
-    if o.stream {
+    // ChatGPT plan requests require SSE even for non-streaming CLI output.
+    let sse = o.stream || o.provider == "chatgpt"
+    if sse {
         child.close_stdin()
         raw = receive(mut child, o, mut state) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }
@@ -36,39 +38,58 @@ priv fn post(o: Options, key: str, body: str, mut state: StreamState) -> Outcome
     if result.status != std.sys.Exit.Code(0) {
         return problem("Request failed. ${clipped(result.stderr.trim(), 600)}")
     }
-    if o.stream { http_body(raw) } else { http_body(result.stdout) }
+    if sse { http_body(raw, o.provider == "chatgpt") } else { http_body(result.stdout) }
 }
 
-priv fn http_body(raw: str) -> Outcome {
+priv fn http_body(raw: str, plan: bool = false) -> Outcome {
     let i = raw.rfind("\n") ?? return problem("Missing HTTP status.")
     let code = raw[i + 1..]
     let body = raw[..i]
     if !code.starts_with("2") {
-        let message = try { std.json.Cursor.new(body).field("error")?.field("message")?.as_str()? } catch {
-            std.json.Bad { .. } => "Request rejected"
-        }
-        return problem("HTTP $code · ${clipped(message, 600)}")
+        let message = try {
+            let root = std.json.Cursor.new(body)
+            if plan {
+                if root.opt_field("error")? is .Some(err) { response_error(err)? }
+                else { root.str_or("detail", "Request rejected")? }
+            } else { root.field("error")?.field("message")?.as_str()? }
+        } catch { std.json.Bad { .. } => "Request rejected" }
+        let detail = "HTTP $code · ${clipped(message, 600)}"
+        if plan && code == "429" && !detail.contains(USAGE) { detail.push(" Manage usage at $USAGE") }
+        if plan && code == "401" { detail.push(" Sign in again with ben login.") }
+        return problem(detail)
     }
     Outcome { ok: true, content: body.clone() }
 }
 
 pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>) -> Reply
-    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
-    let key = provider_key(o) ?? return Reply { error: "Cannot read credentials. Run ben doctor." }
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let plan = o.provider == "chatgpt"
+    let key = if plan {
+        if !o.base.is_empty() { return Reply { error: "ChatGPT plan credentials cannot be used with a custom API base." } }
+        let access = plan_access() catch {
+            std.sys.IoError { kind, .. } => return Reply { error: "ChatGPT sign-in failed (${kind.message()}). Run ben doctor." }
+        }
+        if !access.ok { return Reply { error: access.content } }
+        if o.model == "auto" { return Reply { error: "No default ChatGPT model. Run ben model --list and ben model NAME." } }
+        if !valid_secret(access.content) { return Reply { error: "Invalid ChatGPT credentials. Run ben login." } }
+        access.content
+    } else { provider_key(o) ?? return Reply { error: "Cannot read credentials. Run ben doctor." } }
+    defer std.text.zeroize(mut key)
     if key.is_empty() && o.base.is_empty() {
-        return Reply { error: "Run ben login ${o.provider}, set ${key_name(o)} or supply --api-base." }
+        return Reply { error: "Use ben login for ChatGPT, run ben login ${o.provider}, set ${key_name(o)} or supply --api-base." }
     }
     if !key.is_empty() && !valid_secret(key) { return Reply { error: "Invalid API key." } }
     let anthropic = o.provider == "anthropic"
-    let body = if anthropic { anthropic_request(o.model, system, history, tools) }
+    let body = if plan { responses_request(o.model, system, history, tools) }
+        else if anthropic { anthropic_request(o.model, system, history, tools) }
         else { chat_request(o.model, system, history, tools) }
     let state = StreamState {}
-    if o.stream { body = streamed_body(body, o) }
+    if o.stream && !plan { body = streamed_body(body, o) }
     let response = post(o, key, body, mut state) catch {
         std.sys.IoError { kind, .. } => return Reply { error: "curl failed (${kind.message()}). Run ben doctor." }
     }
     if !response.ok { return Reply { error: response.content } }
-    let reply = if state.received {
+    let reply = if state.received || plan {
         if !state.reply.error.is_empty() { return state.reply }
         if !state.done { return Reply { error: "Model stream interrupted. No pending calls were run." } }
         state.reply
@@ -81,4 +102,20 @@ test "HTTP status is separated from multiline responses" {
     assert http_body("first\nlast\n200").content == "first\nlast"
     assert http_body("{\"error\":{\"message\":\"retry\"}}\n429").content == "HTTP 429 · retry"
     assert !http_body("<html>\n502").ok
+}
+
+test "ChatGPT plan HTTP errors give actionable recovery without changing API key errors" {
+    assert http_body("{\"detail\":\"plan unavailable\"}\n403", true).content == "HTTP 403 · plan unavailable"
+    assert http_body("denied\n429", true).content.contains(USAGE)
+    assert !http_body("denied\n429").content.contains(USAGE)
+    assert http_body("denied\n401", true).content.contains("ben login")
+    let body = "{\"error\":{\"code\":\"invalid_request\",\"message\":\"unsupported\",\"param\":\"tools\"}}\n400"
+    assert http_body(body, true).content == "HTTP 400 · invalid_request · unsupported (tools)"
+}
+
+test "ChatGPT plan refuses custom API bases before loading credentials" {
+    provide { std.sys.Host } {
+        let o = Options { provider: "chatgpt", base: "https://example.invalid" }
+        assert request(o, "", [], []).error.contains("custom API base")
+    }
 }
