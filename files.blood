@@ -75,7 +75,7 @@ priv fn allowed_component(part: str) -> bool {
     }
     let lower = std.text.ascii_lower_str(part)
     match lower {
-        ".git" | ".ben" | ".env" | ".envrc" | ".ssh" | ".aws" | ".netrc" | ".npmrc" => false,
+        ".git" | ".ben" | "auth.json" | ".env" | ".envrc" | ".ssh" | ".aws" | ".netrc" | ".npmrc" => false,
         _ => !lower.starts_with(".env.") && !lower.ends_with(".env"),
     }
 }

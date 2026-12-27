@@ -33,7 +33,7 @@ test "workspace rejects traversal, hidden state, and symlinks to files or direct
         std.sys.Fs.symlink("real", "link")?
         std.sys.Fs.symlink("real/data", "alias")?
         std.sys.Fs.symlink("real/gone", "dangling")?
-        for path in ["/outside", "../outside", "real/../../outside", "C:\\outside", ".GiT/config", ".ben/s", ".env.local", "new/.env", "link/data", "alias", "dangling", "bad\0path"] {
+        for path in ["/outside", "../outside", "real/../../outside", "C:\\outside", ".GiT/config", ".ben/s", "config/auth.json", "Auth.JSON", ".env.local", "new/.env", "link/data", "alias", "dangling", "bad\0path"] {
             let args = std.json.encode(FileArgs { path: path.clone(), content: .Some("changed") })
             assert !file_tool("write", args).ok
             assert !file_tool("read", args).ok

@@ -106,7 +106,7 @@ priv fn finish_login(o: Options, attempt: Attempt, grant: Grant) -> Outcome
     save_credentials(data)?
     select_provider("chatgpt", o.clean)?
     let name = if a.email.is_empty() { "account $n" } else { a.email.clone() }
-    let message = "Signed in with ChatGPT as $name. Ben will use your ChatGPT plan.\nManage usage at $USAGE"
+    let message = "Signed in with ChatGPT as $name. Plan usage enabled.\nManage usage at $USAGE"
     let catalog = oauth_http(CATALOG, "", a.access_token) ?? Http { body: "", status: 0 }
     let models = if catalog.status == 200 { visible_models(catalog.body) } else { [] }
     if models.is_empty() {
@@ -155,8 +155,12 @@ priv fn authenticate(o: Options) -> Outcome
     if o.target == "status" && o.action == "login" { return Outcome { ok: true, content: login_status()? } }
     if o.target != "chatgpt" {
         let result = key_login(o.target, o.action == "logout")?
-        if result.ok && o.action == "login" { select_provider(o.target, o.clean)? }
-        return result
+        if !result.ok || o.action == "logout" { return result }
+        select_provider(o.target, o.clean)?
+        let variable = key_name(Options { provider: o.target.clone() })
+        if std.sys.Env.var_non_empty(variable).is_some() { result.content.push(" $variable overrides this key.") }
+        if !o.base.is_empty() { result.content.push(" Custom endpoints only use BEN_API_KEY.") }
+        return login_message(o, result)
     }
     if o.action == "logout" { return sign_out(o)? }
     if !o.base.is_empty() { return problem("Unset BEN_API_BASE and omit --api-base to sign in with ChatGPT.") }
@@ -167,7 +171,19 @@ priv fn authenticate(o: Options) -> Outcome
     let result = authorize(start_url(attempt), attempt.state, o.no_browser)
     if !result.ok { return result }
     let grant = std.json.decode<Grant>(result.content) ?? return problem("Invalid ChatGPT callback.")
-    finish_login(o, attempt, grant)?
+    login_message(o, finish_login(o, attempt, grant)?)
+}
+
+priv fn login_message(o: Options, outcome: Outcome) -> Outcome needs { std.sys.Env } {
+    if !outcome.ok { return outcome.clone() }
+    let text = outcome.content.clone()
+    if o.clean { text.push("\nUse --provider ${o.target} to select this connection.") }
+    else { text.push("\nSaved provider · ${o.target}") }
+    if std.sys.Env.var_non_empty("BEN_PROVIDER") is .Some(provider) && provider != o.target {
+        text.push("\nBEN_PROVIDER overrides this choice. Use --provider ${o.target} or unset BEN_PROVIDER.")
+    }
+    if std.sys.Env.var_non_empty("BEN_MODEL").is_some() { text.push("\nBEN_MODEL overrides the default model.") }
+    Outcome { ok: true, content: text }
 }
 
 priv fn resolve_model(mut o: Options) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
