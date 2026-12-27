@@ -8,6 +8,7 @@ pub struct Session {
     turns: u64 = 0,
     input: u64 = 0,
     output: u64 = 0,
+    metrics: Metrics = Metrics {},
 }
 
 pub fn home() -> str needs { std.sys.Env } {
@@ -110,6 +111,7 @@ pub fn refresh(mut session: Session) -> str needs { std.sys.Fs } fails { std.sys
     session.messages = move messages
     session.snapshot = move raw
     session.store = ""
+    session.metrics = Metrics {}
     ""
 }
 
@@ -129,12 +131,16 @@ pub fn checkpoint(mut session: Session) needs { std.sys.Fs } fails { std.sys.IoE
 test "external edits are adopted between tasks and conflicts are preserved" {
     provide { std.sys.MemFs } {
         let session = Session { path: "/history/test/transcript.json" }
+        session.record(Reply { input: 15, output: 5 }, 500)
         session.messages.push(Message { role: "user", content: "first" })
         checkpoint(mut session)?
+        assert refresh(mut session)? == "" && session.metrics.context == 20
         std.sys.write_text(session.path, r#"[{"role":"user","content":"revised"}]"#)?
         assert (try checkpoint(mut session)).is_err()
         assert refresh(mut session)? == ""
         assert session.messages[0].content == "revised"
+        assert session.metrics.context == 0 && session.metrics.speed.is_empty()
+        assert session.turns == 1
         std.sys.write_text(session.path, r#"[{"role":"tool","content":"orphan","tool_call_id":"bad"}]"#)?
         assert refresh(mut session)? != ""
         assert session.messages[0].content == "revised"

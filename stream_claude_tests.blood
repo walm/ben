@@ -20,6 +20,15 @@ test "Anthropic stream emits each piece once and uses cumulative output counts" 
     assert s.reply.input == 12 && s.reply.output == 7
 }
 
+test "Anthropic stream carries cached input forward across output-only updates" {
+    let s = StreamState {}
+    let start = r#"{"type":"message_start","message":{"type":"message","role":"assistant","content":[],"usage":{"input_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":1}}}"#
+    let _ = claude_delta(mut s, start)?
+    let _ = claude_delta(mut s, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}"#)?
+    let _ = claude_delta(mut s, r#"{"type":"message_stop"}"#)?
+    assert s.done && s.reply.input == 127 && s.reply.output == 9
+}
+
 test "Anthropic stream assembles split JSON and handles a second call with no arguments" {
     let s = StreamState {}
     for data in [

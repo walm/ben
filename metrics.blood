@@ -1,0 +1,43 @@
+namespace ben
+
+// Latest completed model request, not the sum of re-sent conversation history.
+// The provider may omit usage. Zero context and an empty rate mean unknown.
+pub struct Metrics {
+    context: u64 = 0,
+    speed: str = "",
+}
+
+pub fn Session.record(mut session: Session, reply: Reply, elapsed_ms: u64) {
+    let input = std.num.min(reply.input, 1_000_000_000)
+    let output = std.num.min(reply.output, 1_000_000_000)
+    session.turns += 1
+    session.input += input
+    session.output += output
+    let last = Metrics {}
+    if input > 0 { last.context = input + output }
+    if elapsed_ms > 0 && output > 0 {
+        // Include time to first token. Never charge tool time to this rate.
+        let tenths = (output * 10_000 + elapsed_ms / 2) / elapsed_ms
+        last.speed = "${tenths / 10}.${tenths % 10}"
+    }
+    session.metrics = move last
+}
+
+test "context and output speed describe only the latest request while stats accumulate" {
+    let s = Session {}
+    s.record(Reply { input: 100, output: 37 }, 2000)
+    assert s.metrics.context == 137 && s.metrics.speed == "18.5"
+    s.record(Reply { input: 148, output: 17 }, 1500)
+    assert s.metrics.context == 165 && s.metrics.speed == "11.3"
+    assert s.turns == 2 && s.input == 248 && s.output == 54
+}
+
+test "missing usage and zero duration never carry over stale metrics" {
+    let s = Session {}
+    s.record(Reply { output: 2 }, 75)
+    assert s.metrics.context == 0 && s.metrics.speed == "26.7"
+    s.record(Reply { input: 123, output: 11 }, 0)
+    assert s.metrics.context == 134 && s.metrics.speed.is_empty()
+    s.record(Reply {}, 100)
+    assert s.metrics.context == 0 && s.metrics.speed.is_empty()
+}

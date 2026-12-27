@@ -76,6 +76,17 @@ pub fn anthropic_reply(body: str) -> Reply {
     parse_anthropic(body) ?? Reply { error: "Invalid Anthropic response" }
 }
 
+// Anthropic reports uncached input, cache reads and cache writes separately.
+// Stream usage is cumulative and the final delta can omit the input fields.
+priv fn claude_usage(mut reply: Reply, usage: std.json.Cursor) fails { std.json.Bad } {
+    if usage.opt_u64("input_tokens")? is .Some(input) {
+        let read = usage.u64_or("cache_read_input_tokens", 0)?
+        let written = usage.u64_or("cache_creation_input_tokens", 0)?
+        reply.input = input.saturating_add(read).saturating_add(written)
+    }
+    reply.output = usage.u64_or("output_tokens", reply.output)?
+}
+
 priv fn parse_anthropic(body: str) -> Reply fails { std.json.Bad } {
     let source = std.json.Cursor.new(body)
     let .Some(doc) = source.next_doc()? else { return Reply { error: "Empty Anthropic response" } }
@@ -94,8 +105,7 @@ priv fn parse_anthropic(body: str) -> Reply fails { std.json.Bad } {
 
     let reply = Reply {}
     if doc.opt_field("usage")? is .Some(usage) {
-        reply.input = usage.u64_or("input_tokens", 0)?
-        reply.output = usage.u64_or("output_tokens", 0)?
+        claude_usage(mut reply, usage)?
     }
     let content = doc.field("content")?
     while content.next_elem()? is .Some(block) {

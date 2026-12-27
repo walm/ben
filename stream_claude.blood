@@ -43,8 +43,7 @@ priv fn claude_event(mut s: StreamState, data: str) -> str fails { std.json.Bad 
                 return claude_error(mut s, "Invalid message_start")
             }
             if msg.opt_field("usage")? is .Some(usage) {
-                s.reply.input = usage.u64_or("input_tokens", 0)?
-                s.reply.output = usage.u64_or("output_tokens", 0)?
+                claude_usage(mut s.reply, usage)?
             }
             s.started = true
         }
@@ -102,7 +101,7 @@ priv fn claude_event(mut s: StreamState, data: str) -> str fails { std.json.Bad 
         "message_delta" => {
             if !s.active.is_empty() { return claude_error(mut s, "Unfinished content block") }
             if event.opt_field("usage")? is .Some(usage) {
-                s.reply.output = usage.u64_or("output_tokens", s.reply.output)?
+                claude_usage(mut s.reply, usage)?
             }
             let stop = event.field("delta")?.field("stop_reason")?.as_str()?
             if (stop != "end_turn" && stop != "tool_use") || (stop == "end_turn") != s.reply.message.tool_calls.is_empty() {

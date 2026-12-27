@@ -94,14 +94,13 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
     let remaining: u64 = 4
     session.messages.push(Message { role: "user", content: prompt.clone() })
     for turn in 0..o.turns {
+        let timer = std.time.Timer.start()
         let reply = request(o, system, session.messages, tools)
         if !reply.error.is_empty() {
             if turn == 0 { let _ = session.messages.pop() ?? return problem(reply.error) }
             return problem(reply.error)
         }
-        session.turns += 1
-        session.input += std.num.min(reply.input, 1_000_000_000)
-        session.output += std.num.min(reply.output, 1_000_000_000)
+        session.record(reply, timer.elapsed_ms())
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {
             checkpoint(mut session)?
