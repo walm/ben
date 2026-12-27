@@ -106,7 +106,9 @@ priv fn approval_input(width: u64, consent: str, color: bool, mode: ApprovalMode
         if width < std.text.str_width(keys) { "" } else { tint(keys, "2", color) }
     }
     if mode is .Auto {
-        let (label, room) = mode_suffix(mode, width, color)
+        let (badge, free) = mode_badge(mode, width, color)
+        let (label, room) = if free < 8 { ("${std.text.repeat(" ", free)}$badge", 0u64) }
+            else { (" $badge ", free - 2) }
         let note = if room >= 14 { "Next actions ·" } else if room >= 6 { "Next ·" } else { "" }
         let gap = room - std.text.str_width(note)
         if gap >= cursor + 2 {

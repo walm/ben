@@ -93,19 +93,27 @@ priv fn count_label(n: u64) -> str {
     text
 }
 
-// Reserve the right edge before fitting any optional fields. Measure only
-// plain text so changing the warning color cannot change the layout.
-priv fn mode_suffix(mode: ApprovalMode, width: u64, color: bool) -> (str, u64) {
+// Measure before adding color so the warning never changes the layout.
+priv fn mode_badge(mode: ApprovalMode, width: u64, color: bool) -> (str, u64) {
     if width == 0 { return ("", 0) }
     let text = fit_row(mode_label(mode), width)
     let free = width - std.text.str_width(text)
     let label = tint(text, if mode is .Auto { "31" } else { "2" }, color)
-    if free < 8 { return ("${std.text.repeat(" ", free)}$label", 0) }
-    (" $label ", free - 2)
+    (label, free)
+}
+
+// Keep the mode in the same position while typing and during a turn.
+priv fn status_prefix(mode: ApprovalMode, width: u64, color: bool) -> (str, u64) {
+    let (label, free) = mode_badge(mode, width, color)
+    if free < 8 {
+        let indent = std.num.min(2, free)
+        return ("${std.text.repeat(" ", indent)}$label${std.text.repeat(" ", free - indent)}", 0)
+    }
+    ("  $label${tint(" · ", "2", color)}", free - 5)
 }
 
 priv fn status_line(ui: EditorUi, cols: u64) -> str {
-    let (mode, width) = mode_suffix(ui.mode, cols, ui.color)
+    let (mode, width) = status_prefix(ui.mode, cols, ui.color)
     if width == 0 { return mode }
     let count = count_label(ui.metrics.context)
     if ui.metrics.context > 0 && ui.metrics.window > 0 {
@@ -116,22 +124,22 @@ priv fn status_line(ui: EditorUi, cols: u64) -> str {
     if ui.metrics.elapsed_ms > 0 {
         let extra = "  ·  ${ui.metrics.elapsed_ms} ms"
         if !ui.metrics.cost.is_empty() { extra.push("  ·  ${ui.metrics.cost}") }
-        if std.text.str_width(details) + std.text.str_width(extra) + std.text.str_width(ui.model) + 2 <= width {
+        if std.text.str_width(details) + std.text.str_width(extra) + std.text.str_width(ui.model) <= width {
             details.push(extra)
         }
     }
-    let preferred = std.num.min(20, std.text.str_width(ui.model) + 2)
+    let preferred = std.num.min(18, std.text.str_width(ui.model))
     if width < std.text.str_width(details) + preferred { details = " · ctx $count · $rate tok/s" }
     if width < std.text.str_width(details) + preferred { details = " · ctx $count" }
     if width < std.text.str_width(details) + preferred { details = "" }
-    let model = fit_row("  ${ui.model}", width - std.text.str_width(details))
+    let model = fit_row(ui.model, width - std.text.str_width(details))
     let room = width - std.text.str_width(model)
-    let tags = if ui.tags.is_empty() { "" } else { "${ui.tags} ·" }
+    let tags = if ui.tags.is_empty() { "" } else { "${ui.tags} " }
     let rest = aligned(details, tags, room)
     let padding = std.text.repeat(" ", room - std.text.str_width(rest))
     let label = tint(model, "1;36", ui.color)
     let suffix = tint(rest, "2", ui.color)
-    "$label$suffix$padding$mode"
+    "$mode$label$suffix$padding"
 }
 
 @derive(Copy)

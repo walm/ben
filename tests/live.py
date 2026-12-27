@@ -92,9 +92,11 @@ class LiveTest(unittest.TestCase):
 
     def test_shift_tab_switches_back_to_ask_before_a_live_write(self):
         self.send(b"pro\x1b[Z", b"auto-approve")
-        self.send(b"pose\r", b"Esc stop")
+        active = self.send(b"pose\r", b"Esc stop")
+        self.assertRegex(active.decode(), r"\r\n  auto-approve +· +Working")
         self.wait_for("waiting")
-        self.send(b"\x1b[Z", b"ask before changes")
+        switched = self.send(b"\x1b[Z", b"ask before changes")
+        self.assertRegex(switched.decode(), r"\r\n  ask before changes +· +Working")
         (self.root / "release").touch()
         self.send(b"", b"Allow once?")
         self.send(b"\r", b"ask before changes", new_prompt=True)

@@ -102,13 +102,12 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let activity = if p.tool.is_empty() { "Working" } else { p.tool.clone() }
     let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
-        else if f.files.open { "  $activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
-        else { "  $activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
+        else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
+        else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
         else {
-            let (mode, room) = mode_suffix(p.mode, width, p.state.markdown.color)
-            let left = fit_row(info, room)
-            "$left${std.text.repeat(" ", room - std.text.str_width(left))}$mode"
+            let (mode, room) = status_prefix(p.mode, width, p.state.markdown.color)
+            "$mode${fit_row(info, room)}"
         }
     let panel = "\r\n$status\r\n"
     if !p.stopped {

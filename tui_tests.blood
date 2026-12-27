@@ -28,8 +28,8 @@ test "status shows model, last request numbers, mode and no untrusted controls" 
         assert !ui.model.contains("\x1b") && !ui.model.contains("\n")
         ui.color = false
         let line = status_line(ui, 90)
-        assert !line.contains("\x1b") && line.contains("model")
-        assert line.contains("ctx 12,345") && line.contains("25.6 tok/s") && line.contains("code mode · read only")
+        assert !line.contains("\x1b") && line.starts_with("  read only · model")
+        assert line.contains("ctx 12,345") && line.contains("25.6 tok/s") && line.trim_end().ends_with("code mode")
         assert count_label(2_000_000_000) == "2,000,000,000"
     }
 }
@@ -48,7 +48,7 @@ test "small panels fit the available cells without cutting a grapheme" {
     assert menu_panel(ui, c, Picker {}, 40, 1).len() == 1
 }
 
-test "approval stays at the right edge before optional labels and statistics" {
+test "approval comes first even when the status bar has to drop metrics" {
     let ui = EditorUi {
         model: "model", tags: "sandbox · code mode · workers",
         metrics: Metrics { context: 12345, speed: "25.6", elapsed_ms: 432, cost: "0.01" },
@@ -59,8 +59,9 @@ test "approval stays at the right edge before optional labels and statistics" {
         for width in 0..128 {
             let line = status_line(ui, width)
             assert std.text.str_width(line) == width
-            if width >= label.len() { assert line.trim_end().ends_with(label) }
-            if width >= 32 { assert line.contains("model") }
+            if width >= label.len() { assert line.trim().starts_with(label) }
+            if width >= 32 { assert line.starts_with("  $label · model") }
+            if width < label.len() + 8 { assert !line.contains("·") }
         }
     }
 }
@@ -73,7 +74,7 @@ test "red applies only to auto-approve, and read-only skills take precedence" {
         assert approval_mode(o, task) is .ReadOnly
     }
     let ui = EditorUi { model: "model", mode: approval_mode(o), color: true }
-    assert status_line(ui, 60).ends_with("\x1b[31mauto-approve\x1b[0m ")
+    assert status_line(ui, 60).starts_with("  \x1b[31mauto-approve\x1b[0m")
     ui.color = false
     assert !status_line(ui, 60).contains("\x1b")
     ui.color = true

@@ -80,7 +80,7 @@ class TerminalTest(unittest.TestCase):
                         # editor paints an input row immediately afterwards.
                         # Ignore transient status rows erased between chunks.
                         output = re.sub(
-                            rb"(?:\x1b\[\?2004h)?\r\n  Working [^\r]+\r\n[^\r]*"
+                            rb"(?:\x1b\[\?2004h)?\r\n  [^\r\n]*Working [^\r]+\r\n[^\r]*"
                             rb"\r\x1b\[A\x1b\[J\x1b\[A(?:\x1b\[\d+C)?", b"", output)
                         prefix, boundary, turn = output.partition(RESTORED)
                         output = prefix + boundary + turn.replace(RESTORED, b"")
@@ -128,9 +128,9 @@ class TerminalTest(unittest.TestCase):
 
         # A narrow terminal keeps the approval mode visible ahead of optional metrics.
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 35, 0, 0))
-        small = send(b"/t enable c", b"read only")
+        small = send(b"/t enable c", b"changed")
         self.assertIn(b"/t enable codemode", small)
-        self.assertIn(b"changed", small)
+        self.assertRegex(small.decode(), r"\r\n  read only +· +changed")
         send(b"\x03", b"changed", new_prompt=True)
 
         quit_chat()
@@ -149,25 +149,25 @@ class TerminalTest(unittest.TestCase):
                 send, quit_chat, slave = self.terminal(fixture)
                 banner, _, prompt = self.startup.partition(EDITING)
                 self.assertNotRegex(banner, labels)
-                status = prompt.partition(b"fixture-model")[2]
-                self.assertEqual(re.findall(labels, status), [mode])
                 self.assertEqual(b"Shift+Tab" in prompt, mode != b"read only")
                 other = {b"ask before changes": b"auto-approve",
                          b"auto-approve": b"ask before changes",
                          b"read only": b"read only"}[mode]
-                for expected in [other, mode]:
-                    frame = send(b"\x1b[Z", expected)
-                    self.assertEqual(re.findall(labels, frame), [expected])
+                for keys, expected in [(b"", mode), (b"\x1b[Z", other), (b"\x1b[Z", mode)]:
+                    frame = send(keys, b"fixture-model") if keys else prompt
+                    status = frame.rpartition(b"\r\n")[2]
+                    plain = re.sub(rb"\x1b\[[0-9;]+m", b"", status)
+                    self.assertRegex(plain.decode(), rf"^  {expected.decode()} +· +fixture-model")
+                    self.assertEqual(re.findall(labels, status), [expected])
                     if color and expected == b"auto-approve":
-                        self.assertRegex(frame, red)
+                        self.assertRegex(status, red)
                     else:
-                        self.assertNotRegex(frame, red)
+                        self.assertNotRegex(status, red)
+                    if not color:
+                        self.assertEqual(status, plain)
                 if mode == b"auto-approve" and color:
-                    self.assertRegex(status, red)
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 35, 0, 0))
                     self.assertRegex(send(b"\x03", mode, new_prompt=True), red)
-                elif not color:
-                    self.assertNotRegex(status, rb"\x1b\[[0-9;]+m")
                 quit_chat()
 
     def test_markdown_chat(self):

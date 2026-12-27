@@ -166,7 +166,7 @@ Only the selected paths go into your prompt. Ben can inspect the files through i
 
 Press **Shift+Tab** at the prompt or while Ben works to switch between **ask before changes** and **auto-approve**, even if you started with `--yes`. The new mode applies to future requests until you switch again or exit Ben. Any question already on screen still needs your answer. Read-only sessions and read-only skills stay locked.
 
-The right edge of the status bar shows the current mode, with **auto-approve** in red. On narrow terminals the approval mode takes priority over optional metrics.
+The status bar starts with the current approval mode, with **auto-approve** in red. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.
 
 Below the prompt, **ctx** shows the last completed model request’s input and output tokens combined. **tok/s** is the number of output tokens divided by the request duration, including time to first token and excluding local tool execution. A dash means no measurement is available. Set `NO_COLOR=1` to turn off color or `TERM=dumb` to use a plain prompt with the approval mode in the startup banner.
 
