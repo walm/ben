@@ -28,14 +28,14 @@ priv fn transcript_path(session: Session) -> str {
     session.path.clone()
 }
 
-priv fn recap(session: Session) needs { std.sys.Stdio } {
+priv fn recap(o: Options, session: Session) needs { std.sys.Stdio, std.sys.Env } {
     let n = session.messages.len()
     if n == 0 { return }
     std.sys.Stdio.eprintln("  Resumed $n messages")
     for i in 0..n {
         let msg = session.messages[n - i - 1]
         if msg.role == "assistant" && !msg.content.is_empty() {
-            std.sys.Stdio.eprintln("\n${visible(clipped(msg.content, 900))}")
+            std.sys.Stdio.eprintln("\n${model_display(o, clipped(msg.content, 900))}")
             break
         }
     }
@@ -104,7 +104,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             let error = refresh(mut next)?
             if !error.is_empty() { return event(o, "error", error) }
             session = move next
-            recap(session)
+            recap(o, session)
             transcript_path(session)
         }
         "/code" => {
@@ -118,10 +118,21 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
                 return respond(o, shell(text[1..].clone()))
             }
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
-            return respond(o, submit(o, text, mut session)?)
+            let result = submit(o, text, mut session)?
+            if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
+                return send_output("${model_display(o, result.content)}\n")
+            }
+            return respond(o, result)
         }
     }
     std.sys.Stdio.eprintln(visible(reply))
+}
+
+priv fn answer_width() -> u64 needs { std.sys.Tty } {
+    let output = std.os.from_raw(1)
+    defer { let _ = std.os.into_raw(move output) }
+    let size = std.sys.Tty.winsize(output) ?? return 79
+    if size.cols > 1 { size.cols.to_u64() - 1 } else { 79 }
 }
 
 pub fn chat(mut o: Options) -> u8
@@ -138,6 +149,7 @@ pub fn chat(mut o: Options) -> u8
     }
     let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
+    if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = answer_width() }
     let info = if rich { "/h help   /q quit" } else { visible(o.model) }
     std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $mode   ·   $info")
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
@@ -149,7 +161,7 @@ pub fn chat(mut o: Options) -> u8
     } else if o.base.is_empty() && provider_key(o)?.is_empty() {
         std.sys.Stdio.eprintln("  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
     }
-    recap(session)
+    recap(o, session)
     let prompt = accent("❯ ")
     let history: Vec<str> = []
     loop {
@@ -159,6 +171,7 @@ pub fn chat(mut o: Options) -> u8
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
+        if o.markdown_width > 0 { o.markdown_width = answer_width() }
         handle(mut o, mut session, text) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
         }

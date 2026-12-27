@@ -48,6 +48,8 @@ pub fn event(o: Options, kind: str, content: str, name: str = "")
     if o.json {
         let record = Event { kind: kind.clone(), content: content.clone(), name: name.clone() }
         send_output("${std.json.encode(record)}\n")
+    } else if kind == "progress" && o.markdown_width > 0 {
+        std.sys.Stdio.eprintln(model_display(o, content))
     } else if kind == "answer" {
         let text = if std.sys.Stdio.is_tty(1) { visible(content) } else { content.clone() }
         send_output("$text\n")

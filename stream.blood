@@ -2,6 +2,7 @@ namespace ben
 
 priv struct StreamState {
     reply: Reply = Reply {},
+    markdown: Markdown = Markdown {},
     done: bool = false,
     reason: str = "",
     index: u64 = 0,
@@ -25,7 +26,11 @@ priv fn chunk(mut state: StreamState, o: Options, raw: [u8]) needs { std.sys.Std
     }
     if o.stream && !piece.is_empty() {
         state.reply.streamed = true
-        if o.json { event(o, "delta", piece) } else { send_output(visible(piece)) }
+        if o.json { event(o, "delta", piece) }
+        else if state.markdown.width > 0 {
+            let rendered = md_feed(mut state.markdown, piece)
+            if !rendered.is_empty() { send_output(rendered) }
+        } else { send_output(visible(piece)) }
     }
 }
 
@@ -46,6 +51,13 @@ test "ChatGPT SSE is consumed without printing deltas in buffered output mode" {
 // for status checking and for servers that return JSON despite stream=true.
 priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState) -> str
     needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    if o.stream && !o.json && o.markdown_width > 0 { state.markdown = markdown_for(o) }
+    defer {
+        if state.reply.streamed && !o.json {
+            if state.markdown.width > 0 { send_output(md_finish(mut state.markdown)) }
+            else { send_output("\n") }
+        }
+    }
     let bytes = std.bytes.Bytes.new()
     let start: u64 = 0
     while true {
@@ -60,7 +72,6 @@ priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState
             }
         }
     }
-    if state.reply.streamed && !o.json { send_output("\n") }
     bytes.to_str() ?? fail std.sys.io(.Invalid, "Invalid response text")
 }
 

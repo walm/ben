@@ -1,9 +1,12 @@
 """Run with python3 tests/terminal.py after building ./ben. No network required."""
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
+import re
+import shlex
 import select
 import struct
 import subprocess
@@ -17,40 +20,45 @@ BEN = Path(__file__).resolve().parents[1] / "ben"
 EDITING = b"\x1b[?2004h"
 RESTORED = b"\x1b[?2004l"
 
-# The only executable on the child's PATH. Consume curl's config pipe and
-# return a short, timed SSE response with known input and output token counts.
-CURL = """#!/bin/sh
-while IFS= read -r line; do :; done
-/bin/sleep 0.03
-printf '%s' 'data: {"choices":[{"delta":{"content":"fixture reply"},"finish_reason":"stop"}]}
-
-data: {"choices":[],"usage":{"prompt_tokens":220,"completion_tokens":14}}
-
-data: [DONE]
-
-200'
-"""
+# Delimiter boundaries intentionally fall inside separate SSE events.
+PARTS = ("## Rel", "ease\n\nSome *", "*important** text\n\n``",
+         "`sh\n**literal**\n`", "``\n\nLast line")
+MARKDOWN = "".join(PARTS)
 
 
 class TerminalTest(unittest.TestCase):
-    def test_interactive_chat(self):
+    def fixture(self, *args, parts=PARTS, color=False):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
+        env = dict(HOME=home.name, PATH=home.name, TERM="xterm-256color", OPENAI_API_KEY="fixture")
+        if not color:
+            env["NO_COLOR"] = "1"
+
+        # curl is the only executable on the child's PATH. Drain the config
+        # pipe and return a timed reply with fixed counts, without a network.
+        usage = dict(prompt_tokens=220, completion_tokens=14)
+        if "--no-stream" in args or ("-p" in args and "--json" not in args):
+            msg = dict(role="assistant", content="".join(parts))
+            reply = json.dumps(dict(choices=[dict(message=msg, finish_reason="stop")], usage=usage))
+        else:
+            chunks = [dict(choices=[dict(delta=dict(content=p))]) for p in parts]
+            chunks[-1]["choices"][0]["finish_reason"] = "stop"
+            chunks.append(dict(choices=[], usage=usage))
+            reply = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n"
         curl = Path(home.name) / "curl"
-        curl.write_text(CURL)
+        curl.write_text("#!/bin/sh\nwhile IFS= read -r line; do :; done\n/bin/sleep 0.03\n"
+                        "printf '%s' " + shlex.quote(reply + "\n200") + "\n")
         curl.chmod(0o700)
+        cmd = [BEN, "--no-config", "--read-only", "--provider", "openai", "-m", "fixture-model", *args]
+        return dict(args=cmd, cwd=home.name, env=env)
+
+    def terminal(self, fixture):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         original = termios.tcgetattr(slave)
-        proc = subprocess.Popen(
-            [BEN, "--no-config", "--no-session", "--read-only", "--provider", "openai",
-             "-m", "fixture-model"],
-            stdin=slave, stdout=slave, stderr=slave, cwd=home.name,
-            env=dict(HOME=home.name, PATH=home.name, TERM="xterm-256color",
-                     NO_COLOR="1", OPENAI_API_KEY="fixture"),
-        )
+        proc = subprocess.Popen(**fixture, stdin=slave, stdout=slave, stderr=slave)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
 
@@ -71,6 +79,17 @@ class TerminalTest(unittest.TestCase):
                 output += os.read(master, 16384)
 
         send(b"", b"fixture-model", new_prompt=True)
+
+        def quit_chat():
+            send(b"/q\r", RESTORED)
+            self.assertEqual(proc.wait(timeout=3), 0)
+            self.assertEqual(termios.tcgetattr(slave), original)
+
+        return send, quit_chat, slave
+
+    def test_interactive_chat(self):
+        fixture = self.fixture("--no-session", parts=("fixture reply",))
+        send, quit_chat, slave = self.terminal(fixture)
         menu = send(b"/", b"fixture-model")
         self.assertIn("› /help".encode(), menu)
         self.assertNotIn(b"\x1b[1;36m", menu)
@@ -103,9 +122,41 @@ class TerminalTest(unittest.TestCase):
         self.assertNotIn(b"read only", small)
         send(b"\x03", b"changed", new_prompt=True)
 
-        send(b"/q\r", RESTORED)
-        self.assertEqual(proc.wait(timeout=3), 0)
-        self.assertEqual(termios.tcgetattr(slave), original)
+        quit_chat()
+
+    def test_markdown_chat(self):
+        for args, color in [((), True), (("--no-stream",), False)]:
+            with self.subTest(args=args, color=color):
+                fixture = self.fixture(*args, color=color)
+                send, quit_chat, _ = self.terminal(fixture)
+                turn = send(b"hello\r", b"fixture-model", new_prompt=True)
+                reply = turn.partition(RESTORED)[2].partition(EDITING)[0].decode()
+                if color:
+                    self.assertRegex(reply, r"\x1b\[[0-9;]+m[^\n]*(Release|important)")
+                else:
+                    self.assertNotIn("\x1b[", reply)
+                plain = re.sub(r"\x1b\[[0-9;]+m", "", reply)
+                for text in ("Release", "Some important text", "**literal**", "Last line"):
+                    self.assertEqual(plain.count(text), 1, reply)
+                self.assertNotIn("## Release", plain)
+                self.assertNotIn("```", plain)
+                quit_chat()
+
+                path, = Path(fixture["cwd"]).rglob("transcript.json")
+                self.assertEqual(json.loads(path.read_text())[-1]["content"], MARKDOWN)
+
+    def test_markdown_source_in_pipes(self):
+        for args in [(), ("-p", "hello"), ("--json", "-p", "hello")]:
+            with self.subTest(args=args):
+                fixture = self.fixture("--no-session", *args, color=True)
+                result = subprocess.run(**fixture, input="hello\n/q\n", capture_output=True,
+                                        text=True, timeout=5, check=True)
+                if "--json" in args:
+                    events = [json.loads(line) for line in result.stdout.splitlines()]
+                    self.assertEqual([e["content"] for e in events if e["type"] == "delta"], list(PARTS))
+                    self.assertEqual(events[-1]["content"], MARKDOWN)
+                else:
+                    self.assertEqual(result.stdout, MARKDOWN + "\n")
 
 
 if __name__ == "__main__":
