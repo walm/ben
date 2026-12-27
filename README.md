@@ -87,6 +87,8 @@ Ben uses curl for transport. It sends credentials and request bodies over stdin.
 | `--trust` | Include project instructions, skills and enabled project plugins for this invocation. |
 | `--yes` | Pre-approve shell commands and file mutations for this invocation. |
 
+Ben shows the command or proposed file contents before asking for approval. A `↪` marks a wrapped line. Edits show removed lines with `-` and added lines with `+`. Type **y** and press **Enter** to allow one action. Press **Enter** with an empty answer to deny it. In chat, **Esc** stops the turn.
+
 Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben`, `auth.json` and `.env`. These checks do not provide OS isolation. **By default an approved Bash command has your account’s filesystem and network access.** The write sandbox still permits reads and network access. Its environment contains a small allowlist of shell variables. Use `--yes` only with tasks and projects you trust. Without a terminal, writes and shell calls are denied unless you specify `--yes`.
 
 Independent reads and worker assignments run in batches of two by default. Change the batch size with `--parallelism 1` through `--parallelism 4`. Coordinator writes run serially. Each worker receives its assignment in a separate process with up to five model calls. The coordinator receives its conclusion. Ben allows four workers per user task and defaults to 20 coordinator calls, adjustable with `--max-turns`.

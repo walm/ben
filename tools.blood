@@ -45,14 +45,16 @@ pub fn offered(tools: Vec<Tool>, name: str) -> bool {
 }
 
 // Never take an approval from piped input, a JSON client or the model.
-priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Stdio } {
+priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Stdio, std.sys.Env } {
     if o.yes { return true }
     if o.interactive { return turn_approval(name, details) }
     if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
-    let preview = visible(details)
-    let reply = line("  $name  $preview\n  Allow once? [y/N] ") ?? return false
+    let color = std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
+    let preview = approval_preview(name, details, 0, color)
+    let (question, _) = approval_question(80, "", color)
+    let reply = line("$preview\n$question") ?? return false
     let answer = std.text.ascii_lower_str(reply.trim())
-    answer == "y" || answer == "yes"
+    approval_yes(answer)
 }
 
 pub fn local_call(o: Options, call: Invocation) -> Outcome

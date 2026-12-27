@@ -6,6 +6,7 @@ priv struct LivePane {
     state: StreamState = StreamState {},
     mode: str,
     painted: bool = false,
+    asking: bool = false,
     paging: bool = false,
     paste: bool = false,
     streamed: bool = false,
@@ -17,6 +18,11 @@ priv struct LivePane {
 }
 
 priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
+    if p.asking {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J") ?? return
+        p.asking = false
+        return
+    }
     if !p.painted { return }
     let col = std.text.str_width(p.state.preview)
     let back = if col > 0 { "\x1b[${col}C" } else { "" }
@@ -79,7 +85,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
     let size = std.sys.Tty.winsize(stdin) ?? return
     let width = size.cols.to_u64().saturating_sub(1)
-    if size.rows < 3 || width < 4 { return }
+    if (size.rows < 3 && !f.approval) || width < 4 { return }
     if !p.paste {
         std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")?
         p.paste = true
@@ -87,21 +93,25 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     if f.scroll > 0 { return display_page(mut p, mut f, width + 1, size.rows.to_u64())? }
     leave_page(mut p)
     clear_panel(mut p)
+    if f.approval {
+        let question = approval_input(width, f.consent, p.state.markdown.color)
+        std.sys.Stdio.write_err_bytes_no_sigpipe(question)?
+        p.asking = true
+        return
+    }
     let activity = if p.tool.is_empty() { "Working" } else { p.tool.clone() }
-    let info = if f.approval { "  Allow once? [y/N] ${visible(f.consent)}" }
-        else if p.stopped { "  Interrupting…" }
+    let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "  $activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
         else { "  $activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
-    // Keep approval questions and notices at full width.
-    let status = if f.approval || p.stopped || !f.notice.is_empty() { fit_row(info, width) }
+    let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
         else {
             let (mode, room) = mode_suffix(p.mode, width, p.state.markdown.color)
             let left = fit_row(info, room)
             "$left${std.text.repeat(" ", room - std.text.str_width(left))}$mode"
         }
     let panel = "\r\n$status\r\n"
-    if !f.approval && !p.stopped {
+    if !p.stopped {
         let (draft, cursor) = draft_row(f, width + 1)
         panel.push(draft)
         let lines = file_panel(f.files, width, size.rows.to_u64() - 3, p.state.markdown.color)
@@ -150,12 +160,12 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
             f.scroll = 0
             f.consent = ""
             f.approval = true
-            "  $name  $content"
+            approval_preview(name, msg.content, o.markdown_width, p.state.markdown.color)
         }
         "tool" => {
             p.answer_seen = false
             p.tool = name.clone()
-            if o.verbose { "  › $name  $content" } else { return }
+            if o.verbose && !has_approval_preview(o, name) { "  › $name  $content" } else { return }
         }
         "result" => {
             p.tool = ""
@@ -195,6 +205,10 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
         if p.stopped && now >= deadline { fail std.sys.io(.TimedOut, "Interrupted turn") }
         if !p.stopped && (f.pending.len() > 0 || input_ready(0)?) {
             let action = poll_keys(mut f)?
+            if p.asking && !action.is_empty() {
+                let decision = approval_decision(action, p.state.markdown.color)
+                render_live(mut p, decision)
+            }
             if action == "cancel" {
                 child.close_stdin()
                 p.stopped = true

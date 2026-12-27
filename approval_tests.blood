@@ -1,0 +1,46 @@
+namespace ben
+
+test "command approval preserves literal lines, indentation and wrapped tails" {
+    let source = "echo **literal**\n  printf '👩‍💻猫' && echo last"
+    let preview = approval_preview("bash", source, 24, false)
+    assert preview.contains("Bash command")
+    assert preview.contains("│ $ echo **literal**")
+    assert preview.contains("│     printf '👩‍💻猫'")
+    assert preview.contains("│ ↪ ") && preview.ends_with("last")
+    assert !preview.contains("\x1b") && !preview.contains("…")
+    for width in 8..80 {
+        for row in approval_preview("bash", source, width, false).split("\n") {
+            assert std.text.str_width(row) <= width
+        }
+    }
+}
+
+test "file approval decodes exact replacement blocks and sanitizes their controls" {
+    let args = FileArgs {
+        path: "src/an example", old_text: .Some("first\nold"),
+        new_text: .Some("first\n\x1b[2Jnew"),
+    }
+    let raw = std.json.encode(args)
+    let preview = approval_preview("edit", raw, 65, false)
+    assert preview.contains("Edit file") && preview.contains("src/an example")
+    assert preview.ends_with("│ - first\n  │ - old\n  │ + first\n  │ + �[2Jnew")
+    assert !preview.contains("\x1b") && !preview.contains("newText")
+    let colored = approval_preview("edit", raw, 65, true)
+    assert colored.contains("\x1b[31m-") && colored.contains("\x1b[32m+")
+    assert !colored.contains("\x1b[2J")
+    let empty = std.json.encode(FileArgs { path: "blank", content: .Some("") })
+    assert approval_preview("write", empty, 70, false).contains("(empty file)")
+}
+
+test "approval shortcuts describe what Enter will do and return to the answer" {
+    let initial = approval_input(79, "", false)
+    assert initial.contains("Allow once? [y/N]") && initial.contains("Enter  Deny")
+    let typed = approval_input(79, "y", false)
+    assert typed.contains("Enter  Allow") && !typed.contains("Enter  Deny")
+    assert typed.ends_with("\x1b[A\r\x1b[24C")
+    assert approval_input(79, "yes", true).contains("\x1b[1;33m")
+    assert approval_input(79, "ye", false).contains("Enter  Deny")
+    assert approval_input(30, "yes", false).contains("Enter to allow")
+    assert !approval_input(12, "", false).contains("\n")
+    assert approval_decision("deny", false).contains("Denied")
+}

@@ -368,7 +368,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
     if key == "cancel" || key == "esc" { return "cancel" }
     if f.approval {
         if key == "return" {
-            let yes = f.consent == "y" || f.consent == "yes"
+            let yes = approval_yes(f.consent)
             f.consent = ""
             f.approval = false
             return if yes { "allow" } else { "deny" }

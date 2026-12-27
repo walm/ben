@@ -1,0 +1,119 @@
+namespace ben
+
+priv fn approval_yes(answer: str) -> bool {
+    answer == "y" || answer == "yes"
+}
+
+// These actions get a full preview when Ben asks for permission. Avoid
+// printing a second, truncated JSON representation directly above it.
+priv fn has_approval_preview(o: Options, name: str) -> bool {
+    if o.yes || o.read_only { return false }
+    match name {
+        "bash" | "write" | "edit" | "code → bash" | "code → write" | "code → edit" => true
+        _ => false
+    }
+}
+
+// Render the exact request as literal text. Never send a proposed command
+// through the Markdown renderer or clip away the end of a long command.
+priv fn approval_body(mut out: str, raw: str, mark: str, style: str, width: u64, color: bool) {
+    let text = visible(raw).replace("\t", "⇥   ")
+    let compact = width > 0 && width < 8
+    let gutter = if compact { "" } else { tint("  │ ", "2", color) }
+    let prefix = tint(mark, style, color)
+    let newline = if mark == "$" { " " } else { prefix.clone() }
+    let wrap = tint("↪", "2", color)
+    let room = width.saturating_sub(if compact { 2 } else { 6 })
+    out.push("\n$gutter$prefix ")
+    let cells: u64 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let next = text.next_grapheme(i)
+        let size = std.text.grapheme_width(text[i..next])
+        if text.byte(i) == 10 {
+            out.push(text[start..i])
+            out.push("\n$gutter$newline ")
+            start = next
+            cells = 0
+        } else {
+            if room > 0 && cells > 0 && cells + size > room {
+                out.push(text[start..i])
+                out.push("\n$gutter$wrap ")
+                start = i
+                cells = 0
+            }
+            cells += size
+        }
+        i = next
+    }
+    out.push(text[start..])
+}
+
+priv fn approval_preview(name: str, details: str, width: u64, color: bool) -> str {
+    let title = match name {
+        "bash" => "Bash command"
+        "write" => "Write file"
+        "edit" => "Edit file"
+        _ => "Tool request"
+    }
+    let rule = std.text.repeat("─", std.num.min(72, width).saturating_sub(title.len() + 6))
+    let out = if width > 0 && width < 8 { "" } else { tint("  ╭─ ", "2", color) }
+    let space = if width == 0 { title.len() } else if width < 8 { width } else { width - 5 }
+    out.push(tint(fit_row(title, space), "1;33", color))
+    if !rule.is_empty() { out.push(tint(" $rule", "2", color)) }
+    if name == "bash" {
+        approval_body(mut out, details, "$", "1;36", width, color)
+    } else if (try std.json.decode<FileArgs>(details)) is .Ok(file) {
+        approval_body(mut out, file.path, "›", "1;36", width, color)
+        if name == "write" && file.content is .Some(body) {
+            if body.is_empty() { approval_body(mut out, "(empty file)", " ", "2", width, color) }
+            else { approval_body(mut out, body, " ", "2", width, color) }
+        } else if name == "edit" && file.old_text is .Some(old) && file.new_text is .Some(new) {
+            approval_body(mut out, old, "-", "31", width, color)
+            approval_body(mut out, new, "+", "32", width, color)
+        } else { approval_body(mut out, details, " ", "2", width, color) }
+    } else { approval_body(mut out, details, " ", "2", width, color) }
+    out
+}
+
+priv fn approval_question(width: u64, consent: str, color: bool) -> (str, u64) {
+    let prompt = if width >= 26 { "  ╰─ Allow once? [y/N] " }
+        else if width >= 17 { "Allow? [y/N] " } else { "[y/N] " }
+    let row = fit_row("$prompt${visible(consent)}", width)
+    (tint(row, "1;33", color), std.text.str_width(row))
+}
+
+// The cursor belongs on the question even though the shortcuts are drawn
+// below it. A redraw can erase both rows from that same anchor.
+priv fn approval_input(width: u64, consent: str, color: bool) -> str {
+    let (row, cursor) = approval_question(width, consent, color)
+    let yes = approval_yes(consent)
+    let hint = if width >= 52 {
+        let keys = if consent.is_empty() {
+            [("y + Enter", "Allow"), ("Enter", "Deny"), ("Esc", "Stop")]
+        } else {
+            [("Enter", if yes { "Allow" } else { "Deny" }), ("Backspace", "Clear"), ("Esc", "Stop")]
+        }
+        let text = " "
+        for (key, action) in keys {
+            text.push("    ${tint(key, "1", color)}${tint("  $action", "2", color)}")
+        }
+        text
+    } else {
+        let keys = if width >= 33 && consent.is_empty() { "  y ↵ Allow   ↵ Deny   Esc Stop" }
+            else if yes { "  Enter to allow" } else { "  Enter to deny" }
+        if width < std.text.str_width(keys) { return row }
+        tint(keys, "2", color)
+    }
+    "$row\r\n$hint\x1b[A\r\x1b[${cursor}C"
+}
+
+priv fn approval_decision(action: str, color: bool) -> str {
+    let text = match action {
+        "allow" => tint("Allowed once", "32", color)
+        "deny" => tint("Denied", "31", color)
+        _ => tint("Cancelled", "2", color)
+    }
+    "${tint("  ╰─ ", "2", color)}$text\n"
+}

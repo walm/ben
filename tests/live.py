@@ -52,6 +52,8 @@ else:
         msg = call("read", path=json.loads(prompt[len("Read @"):]))
     elif prompt == "long task":
         msg = call("bash", command="echo $$ > running; /bin/sleep 10")
+    elif prompt == "preview":
+        msg = call("bash", command="echo first\n# \x1b[95mcheck this\necho last > greeting.txt")
     else:
         msg = answer("Received " + prompt + ".")
 
@@ -153,6 +155,26 @@ class LiveTest(unittest.TestCase):
             os.kill(shell_pid, 0)  # Check that Bash was reaped without sending a signal.
         self.quit_chat()
 
+    def test_command_preview_preserves_lines_and_enter_denies(self):
+        frame = self.send(b"preview\r", b"[y/N]")
+        preview = frame.partition(b"Bash command")[2]
+        self.assertRegex(preview, rb"echo first.*\n.*check this.*\n.*echo last > greeting\.txt")
+        self.assertNotIn(b"\x1b[95m", frame)
+        self.assertIn(b"Allow once?", preview)
+        self.send(b"\r", b"fixture-model", new_prompt=True)
+        self.assertIn("Permission denied", self.requests()[1]["content"])
+        self.assertFalse((self.root / "greeting.txt").exists())
+        self.quit_chat()
+
+    def test_write_preview_separates_path_and_contents(self):
+        frame = self.send(b"allow\r", b"Allow once?")
+        preview = frame.partition(b"Write file")[2]
+        self.assertRegex(preview, rb"result\.txt[^\n]*\n[\s\S]*changed")
+        self.assertNotIn(b'"content":', frame)
+        self.send(b"n\r", b"fixture-model", new_prompt=True)
+        self.assertFalse((self.root / "result.txt").exists())
+        self.quit_chat()
+
     def test_queued_y_and_bracketed_paste_cannot_grant_approval(self):
         self.send(b"propose\r", b"Esc stop")
         self.wait_for("waiting")
@@ -167,7 +189,8 @@ class LiveTest(unittest.TestCase):
 
     def test_explicit_approval_applies_once(self):
         self.send(b"allow\r", b"Allow once?")
-        self.send(b"yes\r", b"fixture-model")
+        self.send(b"yes", b"Enter  Allow")
+        self.assertIn(b"Allowed once", self.send(b"\r", b"fixture-model", new_prompt=True))
         self.assertEqual((self.root / "result.txt").read_text(), "changed")
         self.send(b"allow\r", b"Allow once?")
         self.send(b"n\r", b"fixture-model")
