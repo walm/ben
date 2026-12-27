@@ -33,3 +33,10 @@ test "incomplete, malformed and empty results fail explicitly" {
     assert !validate(Message { role: "assistant", content: "" }).is_empty()
     assert clipped("🐝 hi", 3).starts_with("\n")
 }
+
+test "provider-specific reasoning does not go to Chat Completions" {
+    let msg = Message { role: "assistant", content: "ok", response_items: [std.json.Value.parse(r#"{"type":"reasoning","encrypted_content":"opaque"}"#)?] }
+    let body = chat_request("model", "system", [msg], [])
+    assert !body.contains("opaque") && !body.contains("response_items")
+    assert std.json.Cursor.new(body).field("messages")?.index(1)?.field("content")?.as_str()? == "ok"
+}

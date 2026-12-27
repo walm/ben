@@ -3,7 +3,16 @@ namespace ben
 // The transcript uses Chat Completions messages. Only the system instructions
 // are transient so a resumed session honors the current trust settings.
 pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>) -> str {
-    let history = std.json.encode(messages)
+    let turns: Vec<str> = []
+    for msg in messages {
+        if msg.response_items.is_empty() { turns.push(std.json.encode(msg)) }
+        else {
+            turns.push(std.json.encode(Message {
+                role: msg.role.clone(), content: msg.content.clone(),
+                tool_calls: msg.tool_calls.clone(), tool_call_id: msg.tool_call_id.clone(),
+            }))
+        }
+    }
     let first = std.json.encode(Message { role: "system", content: system.clone() })
     let defs: Vec<str> = []
     for tool in tools {
@@ -12,7 +21,8 @@ pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<
         defs.push("{\"type\":\"function\",\"function\":{\"name\":$name,\"description\":$desc,\"parameters\":${tool.parameters}}}")
     }
     let body = "{\"model\":${std.json.encode(model)},\"messages\":[$first"
-    if !messages.is_empty() { body.push(",${history[1..]}") } else { body.push("]") }
+    for turn in turns { body.push(","); body.push(turn) }
+    body.push("]")
     if !defs.is_empty() {
         let joined = std.text.join(defs, ",")
         body.push(",\"tools\":[$joined]")

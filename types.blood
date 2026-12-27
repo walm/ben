@@ -22,6 +22,9 @@ pub struct Message {
     tool_calls: Vec<Call> = [],
     @std.Json(omit_empty)
     tool_call_id: str = "",
+    // Stateless Responses history can include encrypted reasoning items.
+    @std.Json(omit_empty)
+    response_items: Vec<std.json.Value> = [],
 }
 
 pub struct Tool {
