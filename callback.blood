@@ -1,0 +1,126 @@
+namespace ben
+
+@derive(std.Json)
+pub struct Grant {
+    code: str,
+    client_id: str,
+    redirect_uri: str,
+}
+
+priv const SIGN_IN_TIMEOUT_MS: u64 = 300_000
+priv const CALLBACK_LIMIT: u64 = 16_384
+
+// Only a callback with the correct state finishes the attempt. Ignore unrelated local
+// traffic, including browser preconnects and redirects from older attempts.
+priv fn parse_callback(request: str, host: str, state: str) -> Option<Outcome> {
+    let end = request.find("\r\n\r\n") ?? return .None
+    if end == 0 || end > CALLBACK_LIMIT || state.is_empty() { return .None }
+    let headers = request[..end].clone().split("\r\n")
+    let parts = headers[0].split(" ")
+    if parts.len() != 3 || parts[0] != "GET" || parts[2] != "HTTP/1.1" { return .None }
+    let prefix = "/auth/callback?"
+    if !parts[1].starts_with(prefix) { return .None }
+    let seen_host = false
+    for i in 1..headers.len() {
+        let header = headers[i]
+        if std.text.ascii_lower_str(header).starts_with("host:") {
+            if seen_host || header[5..].trim() != host { return .None }
+            seen_host = true
+        }
+    }
+    if !seen_host { return .None }
+
+    let fields: Map<str, str> = Map.new()
+    for pair in parts[1][prefix.len()..].clone().split("&") {
+        let i = pair.find("=") ?? return .None
+        let key = ""
+        let value = ""
+        std.enc.push_percent_decode_form(mut key, pair[..i]) ?? return .None
+        if key != "state" && key != "code" && key != "client_id" && key != "error" { continue }
+        if fields.contains(key) { return .None }
+        std.enc.push_percent_decode_form(mut value, pair[i + 1..]) ?? return .None
+        for c in value.chars() { if c < 32 || c == 127 { return .None } }
+        fields.insert(move key, move value)
+    }
+    if (fields.get("state") ?? "") != state { return .None }
+    if fields.lookup("error") is .Some(err) {
+        if err == "access_denied" {
+            return .Some(problem("ChatGPT sign-in was declined."))
+        }
+        return .Some(problem("ChatGPT could not authorize Ben. Run ben login to try again."))
+    }
+    let code = fields.get("code") ?? ""
+    let id = fields.lookup("client_id")
+    if code.is_empty() || id == .Some("") {
+        return .Some(problem("Incomplete ChatGPT callback. Run ben login to try again."))
+    }
+    let grant = Grant { code, client_id: id ?? "", redirect_uri: "http://$host/auth/callback" }
+    .Some(Outcome { ok: true, content: std.json.encode(grant) })
+}
+
+priv fn handle_callback(socket: std.os.Fd, host: str, state: str, timer: std.time.Timer) -> Option<Outcome>
+    needs { std.sys.Net, std.sys.Clock } {
+    let started = timer.elapsed_ms()
+    let limit = std.num.min(started + 2000, SIGN_IN_TIMEOUT_MS)
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < CALLBACK_LIMIT && timer.elapsed_ms() < limit {
+        let n = std.sys.Net.recv_upto(socket, mut bytes, 2048) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(10))
+                continue
+            }
+            std.sys.IoError { .. } => return .None
+        }
+        if n == 0 { return .None }
+        if !std.bytes.ends_with(bytes.view_of(), "\r\n\r\n") { continue }
+        let text = bytes.to_str() ?? return .None
+        let result = parse_callback(text, host, state)
+        let (status, body) = match result {
+            .Some(value) if value.ok => ("200 OK", "Authorization received. Return to Ben in your terminal to finish signing in."),
+            .Some(_) => ("400 Bad Request", "Sign-in did not complete. Return to your terminal."),
+            .None => ("400 Bad Request", "This request does not match the current sign-in attempt."),
+        }
+        let response = "HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+        // Closing the browser tab should not discard a valid grant.
+        std.sys.Net.send(socket, response) ?? return result
+        return result
+    }
+    .None
+}
+
+priv fn open_sign_in(url: str) needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" })
+    cmd.args = [url.clone()]
+    cmd.timeout_ns = 5_000_000_000
+    let opened: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if opened.is_none() {
+        std.sys.Stdio.eprintln("Open the URL above in a browser on this machine.")
+    }
+}
+
+pub fn authorize(start_url: str, state: str, no_browser: bool) -> Outcome
+    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ reuse_addr: false })
+        ?? return problem("Could not start the ChatGPT sign-in listener on 127.0.0.1.")
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? return problem("Could not get the sign-in port.")
+    std.sys.Net.set_nonblocking(listener, true) ?? return problem("Could not set up the sign-in listener.")
+    let host = "127.0.0.1:$port"
+    let url = "$start_url&redirect_uri="
+    std.enc.push_percent(mut url, "http://$host/auth/callback", .Component)
+    std.sys.Stdio.eprintln("Continue with ChatGPT in your browser\n$url\n\nWaiting for sign-in for up to five minutes…")
+    let timer = std.time.Timer.start()
+    if !no_browser { open_sign_in(url) }
+    while timer.elapsed_ms() < SIGN_IN_TIMEOUT_MS {
+        let socket = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(40))
+                continue
+            }
+            std.sys.IoError { .. } => return problem("The ChatGPT sign-in listener failed.")
+        }
+        defer std.sys.Net.close_quiet(move socket)
+        if handle_callback(socket, host, state, timer) is .Some(result) { return result }
+    }
+    problem("ChatGPT sign-in timed out. Run ben login to try again.")
+}

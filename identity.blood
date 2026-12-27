@@ -1,0 +1,162 @@
+namespace ben
+
+@derive(std.Json)
+pub struct Identity {
+    subject: str,
+    email: str,
+}
+
+@derive(std.Json)
+priv struct IdHeader {
+    alg: str,
+    kid: str,
+    crit: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct IdClaims {
+    iss: str,
+    sub: str,
+    aud: std.json.Value,
+    exp: u64,
+    iat: u64,
+    nbf: u64 = 0,
+    nonce: str = "",
+    email: str = "",
+    azp: str = "",
+}
+
+@derive(std.Json)
+priv struct SigningKey {
+    kid: str = "",
+    kty: str,
+    alg: str = "RS256",
+    @std.Json(rename: "use") purpose: str = "sig",
+    key_ops: Vec<str> = ["verify"],
+    n: str = "",
+    e: str = "",
+}
+
+@derive(std.Json)
+priv struct KeySet { keys: Vec<SigningKey> }
+
+// OIDC permits an audience string or array. With multiple audiences, require
+// the authorized party to name our client too.
+priv fn audience_ok(c: IdClaims, client: str) -> bool {
+    if client.is_empty() || (!c.azp.is_empty() && c.azp != client) { return false }
+    if c.aud is .Str(aud) { return aud == client }
+    if !c.aud.is_array() { return false }
+    let ids = std.json.decode<Vec<str>>(c.aud.encode()) ?? return false
+    ids.contains(client) && (ids.len() == 1 || c.azp == client)
+}
+
+priv fn identity_claims(c: IdClaims, client: str, nonce: str, now: u64) -> Outcome {
+    if c.iss != "https://auth.openai.com" || c.sub.trim().is_empty() || !audience_ok(c, client) {
+        return problem("Unexpected ChatGPT identity or audience.")
+    }
+    if c.exp <= now || c.exp <= c.iat || c.nbf > now || c.iat > now.saturating_add(5) {
+        return problem("ChatGPT ID token is expired or not yet valid. Check your clock.")
+    }
+    if !nonce.is_empty() && !std.crypto.ct_eq(c.nonce, nonce) {
+        return problem("ChatGPT sign-in nonce did not match.")
+    }
+    let info = Identity { subject: c.sub.clone(), email: c.email.clone() }
+    Outcome { ok: true, content: std.json.encode(info) }
+}
+
+// DER is only for converting the public JWK to SubjectPublicKeyInfo.
+// The 2048–8192 bit modulus bounds every component to under 65536 bytes.
+priv fn der_field(mut out: std.bytes.Bytes, tag: u8, data: [u8]) {
+    let sign_pad = tag == 2 && data.len() > 0 && data[0] >= 128
+    let size = if sign_pad { data.len() + 1 } else { data.len() }
+    out.push_byte(tag)
+    if size < 128 { out.push_byte(size.to_u8()) }
+    else if size < 256 { out.push_byte(0x81); out.push_byte(size.to_u8()) }
+    else { out.push_byte(0x82); out.push_u16_be(size.to_u16()) }
+    if sign_pad { out.push_byte(0) }
+    out.push_bytes(data)
+}
+
+priv fn rsa_spki(modulus: [u8], exponent: [u8]) -> Vec<u8> {
+    let ints = std.bytes.Bytes.new()
+    der_field(mut ints, 2, modulus)
+    der_field(mut ints, 2, exponent)
+    let bits = std.bytes.Bytes.new()
+    bits.push_byte(0)
+    der_field(mut bits, 0x30, ints.view_of())
+    let body = std.bytes.Bytes.new()
+    // AlgorithmIdentifier for rsaEncryption with NULL parameters.
+    body.push_bytes(b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00")
+    der_field(mut body, 3, bits.view_of())
+    let out = std.bytes.Bytes.new()
+    der_field(mut out, 0x30, body.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn signing_key(set: KeySet, kid: str, signature_size: u64) -> Option<Vec<u8>> {
+    let found: Option<Vec<u8>> = .None
+    for key in set.keys {
+        if key.kid != kid { continue }
+        if found.is_some() || key.kty != "RSA" || key.alg != "RS256" || key.purpose != "sig"
+            || !key.key_ops.contains("verify") { return .None }
+        let n = std.enc.base64_decode_vec(key.n, .UrlNoPad) ?? return .None
+        let e = std.enc.base64_decode_vec(key.e, .UrlNoPad) ?? return .None
+        if n.len() != signature_size || n.len() < 256 || n.len() > 1024 || n[0] == 0
+            || (n.len() == 256 && n[0] < 128) || e.is_empty() || e.len() > 4 || e[0] == 0 {
+            return .None
+        }
+        let value: u64 = 0
+        for b in e { value = value * 256 + b.to_u64() }
+        if value < 3 || value > 2147483647 || value % 2 == 0 { return .None }
+        found = .Some(rsa_spki(n, e))
+    }
+    found
+}
+
+// Only the public key and signature enter a private temporary directory.
+// The signed header and payload reach OpenSSL through stdin, never argv.
+priv fn verify_rs256(input: str, key: Vec<u8>, signature: Vec<u8>) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("ben-id")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let file = dir.join("public.der")?
+    let sig = dir.join("signature")?
+    std.sys.Fs.write(file, key)?
+    std.sys.Fs.write(sig, signature)?
+    let exe = std.sys.which("openssl", .BinaryOnly) ?? fail std.sys.io(.NotFound, "openssl")
+    let cmd = std.sys.command(exe)
+    cmd.args = ["dgst", "-sha256", "-keyform", "DER", "-verify", file, "-signature", sig]
+    cmd.env = .Some([])
+    cmd.timeout_ns = 10_000_000_000
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(input) catch {
+        err => { std.sys.PipeChild.abort(move child); fail err }
+    }
+    std.sys.PipeChild.close(move child)?.status == std.sys.Exit.Code(0)
+}
+
+// Pass the original nonce for an authorization code exchange. An empty nonce
+// is reserved for validating a replacement ID token during refresh.
+pub fn verify_identity(token: str, jwks: str, client_id: str, nonce: str, now: u64) -> Outcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let invalid = "Invalid ChatGPT ID token."
+    if token.len() > 65_536 || jwks.len() > 1_048_576 { return problem(invalid) }
+    let parts = token.split(".")
+    if parts.len() != 3 { return problem(invalid) }
+    let header_bytes = std.enc.base64_decode_vec(parts[0], .UrlNoPad) ?? return problem(invalid)
+    let header = std.json.decode_bytes<IdHeader>(header_bytes) ?? return problem(invalid)
+    if header.alg != "RS256" || header.kid.trim().is_empty() || !header.crit.is_empty() {
+        return problem(invalid)
+    }
+    let set = std.json.decode<KeySet>(jwks) ?? return problem("Invalid ChatGPT signing key set.")
+    let sig = std.enc.base64_decode_vec(parts[2], .UrlNoPad) ?? return problem(invalid)
+    let .Some(key) = signing_key(set, header.kid, sig.len()) else {
+        return problem("Missing or ambiguous ChatGPT signing key.")
+    }
+    let input = "${parts[0]}.${parts[1]}"
+    let ok = verify_rs256(input, key, sig) ?? return problem("Could not run OpenSSL to verify ChatGPT sign-in.")
+    if !ok { return problem("Invalid ChatGPT ID token signature.") }
+    let raw = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? return problem(invalid)
+    let claims = std.json.decode_bytes<IdClaims>(raw) ?? return problem(invalid)
+    identity_claims(claims, client_id, nonce, now)
+}

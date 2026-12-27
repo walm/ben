@@ -1,0 +1,44 @@
+namespace ben
+
+priv fn simulate_return(query: str) -> Option<Outcome> {
+    let host = "127.0.0.1:50000"
+    parse_callback("GET /auth/callback?$query HTTP/1.1\r\nhOsT: $host\r\n\r\n", host, "sample")
+}
+
+test "ChatGPT callback decodes fields and preserves the exact redirect URI" {
+    let .Some(reply) = simulate_return("code=a%2Bb%3D&state=sa%6Dple&client_id=oaiapp_123&scope=openid+profile") else { assert false; return }
+    assert reply.ok
+    let grant = std.json.decode<Grant>(reply.content)?
+    assert grant.code == "a+b="
+    assert grant.client_id == "oaiapp_123"
+    assert grant.redirect_uri == "http://127.0.0.1:50000/auth/callback"
+
+    let .Some(again) = simulate_return("code=x&state=sample") else { assert false; return }
+    assert again.ok
+    assert std.json.decode<Grant>(again.content)?.client_id.is_empty()
+}
+
+test "ChatGPT callback rejects missing, stale, duplicate and malformed parameters" {
+    for query in ["code=x", "state=stale&code=x", "state=stale&error=access_denied",
+        "state=sample&state=sample&code=x", "state=sample&code=x&%63ode=y",
+        "state=sample&code=%zz", "state=sample&code=x%00"] {
+        assert simulate_return(query).is_none()
+    }
+    for query in ["state=sample", "state=sample&code=", "state=sample&client_id=&code=x",
+        "state=sample&code=x&error=access_denied", "state=sample&error=unknown"] {
+        let .Some(reply) = simulate_return(query) else { assert false; return }
+        assert !reply.ok
+    }
+}
+
+test "ChatGPT callback requires GET, correct path and a single exact local Host" {
+    let host = "127.0.0.1:50000"
+    let path = "/auth/callback?state=sample&code=ok"
+    for line in ["GET / HTTP/1.1", "POST $path HTTP/1.1", "GET /other$path HTTP/1.1"] {
+        assert parse_callback("$line\r\nHost: $host\r\n\r\n", host, "sample").is_none()
+    }
+    for header in ["Host: localhost:50000", "Host: $host\r\nHost: $host", "Host: 127.0.0.1:1", "Foo: $host"] {
+        assert parse_callback("GET $path HTTP/1.1\r\n$header\r\n\r\n", host, "sample").is_none()
+    }
+    assert parse_callback("\r\n\r\n", host, "sample").is_none()
+}

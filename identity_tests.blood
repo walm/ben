@@ -1,0 +1,47 @@
+namespace ben
+
+// Synthetic fixture signed by a disposable key. Only its public JWK is retained.
+priv const SAMPLE_ID: str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiIsImtpZCI6ImV4YW1wbGUifQ.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6InRlc3Qtc3ViamVjdCIsImF1ZCI6InRlc3QtY2xpZW50IiwiaWF0Ijo5MDAsImV4cCI6MjAwMCwibm9uY2UiOiJ0ZXN0LW5vbmNlIiwiZW1haWwiOiJ0ZXN0QGV4YW1wbGUuaW52YWxpZCJ9.eklUFOp2t9rHvewbGBGhyaKsml_hvuDuJJrVAoeSBSmlO-2JVdoA4i86kNXYHPztDG8fkafI829aLro8Y0PPQJYNx8kh4g-YAmH9IMKRGOjw90ae1v6s1pfopDTTcbHvwALRf36H5Gc0PQz3b6oM_u9xYnSxF_U9SOPJUYCEykyuxx6BSiMDnqMVVa8ENehOjWLlh8lZXKWYPZD_0DRM-8kxG6MiU0S7Abn7BwpONrsQ5ghN5RuV9ExEzRVVERK7RZYHgGj98yt6cGegR5QXeCdhsUuZduFYJaR6i-szxe7hPqs0qnrBxidRMJq554YlFuLLJFiZ0TJbNw58NmOfmA"
+priv const SAMPLE_JWKS: str = r#"{"keys":[{"kty":"RSA","n":"ng_0xgPrYDEeF8OYzcBdrIf-9zAbnjh0nz8J6Zmcz2LR0Q1sHkRE8MYxvqfQFRBTdqD9lSL4hAOMvKdHhMB7w0a8KcQly8yGOllhjkyF0cGf3Y2clapcyG_jY6gIBe1MRv7ydPY0B0NrOfodR_s-LyZsP3D54t4kFig8mgZ5oRaSa4yIYuZoYd2cIJJvUmFnZP0spr5lFGQ6eV6enYsqVVBJuBdHFC2qNbfrh3IGbYlxJGPsiWOCdwHRKmYTXss5xpQLDDW2o5oAiA8WZn9_pUx5B9W7L3DCylYVx8v4UkrIELmCelSxtw7X28b3a4N8-mdqyPBRYeeMIkhP0bE0xQ","e":"AQAB","kid":"example","alg":"RS256","use":"sig"}]}"#
+
+test "verified ChatGPT identity uses the issued client, nonce and token lifetime" {
+    provide { std.sys.Host } {
+        let ok = verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "test-nonce", 1000)
+        assert ok.ok
+        let info = std.json.decode<Identity>(ok.content)?
+        assert info.subject == "test-subject" && info.email == "test@example.invalid"
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "other-client", "test-nonce", 1000).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "other-nonce", 1000).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "test-nonce", 2000).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "test-nonce", 100).ok
+        assert verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "", 1000).ok
+    }
+}
+
+test "wrong signatures, unknown or ambiguous keys and invalid algorithms are rejected" {
+    provide { std.sys.Host } {
+        let parts = SAMPLE_ID.split(".")
+        let signed = "${parts[0]}.${parts[1]}"
+        let tampered = "$signed.XXX${parts[2][3..]}"
+        assert !verify_identity(tampered, SAMPLE_JWKS, "test-client", "test-nonce", 1000).ok
+        assert !verify_identity("a.b.c", SAMPLE_JWKS, "test-client", "", 1000).ok
+        let wrong = SAMPLE_JWKS.replace("example", "other")
+        assert !verify_identity(SAMPLE_ID, wrong, "test-client", "", 1000).ok
+        let set = std.json.decode<KeySet>(SAMPLE_JWKS)?
+        let key = set.keys[0].clone()
+        set.keys.push(move key)
+        assert !verify_identity(SAMPLE_ID, std.json.encode(set), "test-client", "", 1000).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS.replace("RS256", "HS256"), "test-client", "", 1000).ok
+        let header = std.enc.base64_str(r#"{"alg":"none","kid":"example"}"#, .UrlNoPad)
+        assert !verify_identity("$header.${parts[1]}.", SAMPLE_JWKS, "test-client", "", 1000).ok
+    }
+}
+
+test "the issuer and authorized party must match for multiple audiences" {
+    let c = std.json.decode<IdClaims>(r#"{"sub":"user","iss":"https://auth.openai.com","iat":900,"exp":2000,"aud":["client","another"]}"#)?
+    assert !identity_claims(c, "client", "", 1000).ok
+    c.azp = "client"
+    assert identity_claims(c, "client", "", 1000).ok
+    c.iss = "https://example.invalid"
+    assert !identity_claims(c, "client", "", 1000).ok
+}
