@@ -17,7 +17,7 @@ import unittest
 
 
 BEN = Path(__file__).resolve().parents[1] / "ben"
-EDITING = b"\x1b[?2004h"
+EDITING = b"\x1b[?2004h\r\x1b[J"
 RESTORED = b"\x1b[?2004l"
 
 # Delimiter boundaries intentionally fall inside separate SSE events.
@@ -72,6 +72,15 @@ class TerminalTest(unittest.TestCase):
             while True:
                 frame = output.partition(EDITING)[2] if new_prompt else output
                 if marker in frame:
+                    if new_prompt:
+                        # Busy turns also enable bracketed paste. Only the
+                        # editor paints an input row immediately afterwards.
+                        # Ignore transient status rows erased between chunks.
+                        output = re.sub(
+                            rb"(?:\x1b\[\?2004h)?\r\n  Working [^\r]+\r\n[^\r]*"
+                            rb"\r\x1b\[A\x1b\[J\x1b\[A(?:\x1b\[\d+C)?", b"", output)
+                        prefix, boundary, turn = output.partition(RESTORED)
+                        output = prefix + boundary + turn.replace(RESTORED, b"")
                     return output
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
@@ -151,6 +160,42 @@ class TerminalTest(unittest.TestCase):
 
                 path, = Path(fixture["cwd"]).rglob("transcript.json")
                 self.assertEqual(json.loads(path.read_text())[-1]["content"], MARKDOWN)
+
+    def test_history_full_resume_and_clear(self):
+        fixture = self.fixture(parts=("sample reply",))
+        send, quit_chat, _ = self.terminal(fixture)
+        send(b"first prompt\r", b"fixture-model", new_prompt=True)
+        send(b"second prompt\r", b"fixture-model", new_prompt=True)
+        quit_chat()
+        send, quit_chat, _ = self.terminal(fixture)
+        recalled = send(b"\x1b[A", b"fixture-model")
+        self.assertIn(b"second prompt", recalled)
+        send(b"\x03", b"fixture-model", new_prompt=True)
+        resumed = send(b"/resume\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"first prompt", resumed)
+        self.assertIn(b"second prompt", resumed)
+        self.assertEqual(resumed.count(b"sample reply"), 2)
+        send(b"/clear\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"4 messages", send(b"/context\r", b"fixture-model", new_prompt=True))
+        send(b"/new\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"0 messages", send(b"/context\r", b"fixture-model", new_prompt=True))
+        quit_chat()
+
+    def test_live_settings_multiline_and_warning(self):
+        fixture = self.fixture("--context-window", "250", "--no-session", parts=("single reply",))
+        send, quit_chat, _ = self.terminal(fixture)
+        send(b"/e hi", b"/e high")
+        send(b"\t\r", b"fixture-model", new_prompt=True)
+        listed = send(b"/m --list\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"1  openai:fixture-model", listed)
+        send(b"/m 1\r", b"fixture-model", new_prompt=True)
+        send(b"first\x1b\rsecond", "│ second".encode())
+        answer = send(b"\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"Context 93%", answer)
+        self.assertEqual(answer.count(b"single reply"), 1)
+        self.assertIn(b"234 (93%)", answer)
+        quit_chat()
+        self.assertFalse(list(Path(fixture["cwd"]).rglob("history.json")))
 
     def test_markdown_source_in_pipes(self):
         for args in [(), ("-p", "hello"), ("--json", "-p", "hello")]:

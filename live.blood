@@ -48,7 +48,24 @@ priv fn display_page(mut p: LivePane, mut f: Followups, cols: u64, rows: u64)
     }
     let width = cols.saturating_sub(1)
     let size = std.num.max(1, rows.saturating_sub(2))
-    let lines = visible(p.scrollback).replace("\t", "  ").split("\n")
+    let lines: Vec<str> = []
+    for line in visible(p.scrollback).replace("\t", "  ").split("\n") {
+        let start: u64 = 0
+        let cells: u64 = 0
+        let pos: u64 = 0
+        while pos < line.len() {
+            let next = line.next_grapheme(pos)
+            let n = std.text.grapheme_width(line[pos..next])
+            if cells + n > width && pos > start {
+                lines.push(line[start..pos].clone())
+                start = pos
+                cells = 0
+            }
+            cells += n
+            pos = next
+        }
+        lines.push(line[start..].clone())
+    }
     f.scroll = std.num.min(f.scroll, 1 + lines.len() / size)
     let end = std.num.max(std.num.min(size, lines.len()), lines.len().saturating_sub(f.scroll * size))
     let out = "\x1b[H\x1b[2J"
@@ -197,8 +214,25 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
                 return result.outcome
             }
             if !p.stopped {
+                // A prompt may arrive while read_within is waiting on the
+                // child. Consume type-ahead as a draft before *showing* the
+                // confirmation. Only subsequent keystrokes can approve it.
+                if msg.kind == "approval" {
+                    while input_ready(0)? {
+                        if poll_keys(mut f)? == "cancel" {
+                            child.close_stdin()
+                            p.stopped = true
+                            f.queue.clear()
+                            deadline = now + 2500
+                            break
+                        }
+                    }
+                    if p.stopped { continue }
+                    f.pending.clear()
+                }
                 live_event(mut p, mut f, msg, o)
-                if f.approval || p.paste { paint = 0 }
+                if f.approval { draw_panel(mut p, mut f, stdin, now)?; paint = now + 250 }
+                else if p.paste { paint = 0 }
             }
         }
         if start == bytes.len() { bytes.clear(); start = 0 }

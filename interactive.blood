@@ -51,6 +51,12 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
+    if !std.sys.Stdio.is_tty(0) && !o.yes {
+        let (verb, _) = split_command(rest)
+        if command == "/sandbox" || (command == "/prompt" && verb == "file") || command == "/image" {
+            return event(o, "error", "Piped file and sandbox controls require --yes.")
+        }
+    }
     let reply = match command {
         "/help" | "/" => command_help()
         "/tools" | "/prompt" | "/effort" | "/model" | "/sandbox" | "/verbose" => preference(mut o, mut session, command, rest)?
