@@ -4,4 +4,5 @@ Package {
     toolchain: "0.0.24"
     entry: "ben.main"
     ffi: Ffi { symbols: ["chdir"] }
+    deps: [Dep { name: "bloodjs", source: .Git { url: "https://github.com/bona-sh/bloodjs.git", tag: "v0.5.1" }, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }]
 }

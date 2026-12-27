@@ -1,4 +1,4 @@
-// Run with node --test tests/provider.mjs after building ./ben and installing runtime/.
+// Run with node --test tests/provider.mjs after building ./ben.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";

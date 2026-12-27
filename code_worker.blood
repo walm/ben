@@ -1,0 +1,163 @@
+namespace ben
+
+// The worker has no access to the parent's session or tools. Its only host
+// operations are JSON requests on the pipe, checked by Ben before dispatch.
+priv const CODE_STATE: u64 = 32_768
+priv const CODE_OUTPUT: u64 = 16_384
+priv const CODE_ARGS: u64 = 65_536
+
+@derive(Copy)
+priv struct CodeLimits {
+    timeout: u64 = 30_000,
+    output: u64 = CODE_OUTPUT,
+}
+
+priv fn code_limits(code: str) -> CodeLimits fails { bloodjs.JsError } {
+    if code.len() > 262_144 { fail bloodjs.js_runtime_err("Script exceeds 256 KiB") }
+    if code.trim().is_empty() { fail bloodjs.js_runtime_err("Expected JavaScript source") }
+    let limits = CodeLimits {}
+    let prefix = "// @options:"
+    let first = true
+    for line in code.lines() {
+        let s = line.trim_start()
+        if s.starts_with(prefix) {
+            if !first { fail bloodjs.js_runtime_err("@options must appear on the first line") }
+            let options = std.json.decode<Map<str, u64>>(s[prefix.len()..]) ?? fail bloodjs.js_runtime_err("Invalid @options")
+            if options.remove("timeout_ms") is .Some(ms) {
+                if ms == 0 || ms > 2_147_483_647 { fail bloodjs.js_runtime_err("Invalid timeout_ms") }
+                limits.timeout = std.num.min(ms, limits.timeout)
+            }
+            if options.remove("max_output_tokens") is .Some(n) {
+                limits.output = std.num.min(n, CODE_OUTPUT / 4) * 4
+            }
+            if options.len() != 0 { fail bloodjs.js_runtime_err("Unknown @options field") }
+            if code[line.len()..].trim().is_empty() { fail bloodjs.js_runtime_err("Expected JavaScript after @options") }
+        }
+        first = false
+    }
+    limits
+}
+
+priv fn code_clip(value: str, limit: u64) -> str {
+    if value.len() <= limit { return value.clone() }
+    let marker = "\n[truncated]"
+    if limit <= marker.len() { return "" }
+    "${value[..value.floor_char_boundary(limit - marker.len())]}$marker"
+}
+
+priv fn worker_input(mut lines: RpcLines) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        if rpc_line(mut lines, 2_097_152)? is .Some(raw) { return raw.clone() }
+        if std.sys.Stdio.read_in_max(mut lines.data, 65_536)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "code mode input")
+        }
+    }
+}
+
+// Install the convenience functions separately from the user's script. Both
+// the tool list and saved values enter the VM as data, never as source text.
+priv const CODE_GLOBALS: str = """
+(() => {
+    const values = globalThis.__benState;
+    delete globalThis.__benState;
+    globalThis.store = (key, value) => {
+        if (typeof key !== "string") throw new TypeError("Expected a string key");
+        if (value === undefined) delete values[key];
+        else Object.defineProperty(values, key, {
+            value, enumerable: true, writable: true, configurable: true
+        });
+    };
+    globalThis.load = key => Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
+    const log = console.log;
+    const render = value => typeof value === "string" ? value : JSON.stringify(value);
+    globalThis.text = value => log(render(value));
+    console.log = (...values) => log(values.map(render).join(" "));
+})();
+"""
+
+priv fn script_call(mut host: bloodjs.SandboxHost, call: bloodjs.PendingHostCall, mut lines: RpcLines)
+    needs { std.sys.Stdio } fails { std.sys.IoError, bloodjs.JsError } {
+    let args = if call.args.is_empty() { "{}" } else { host.to_json(call.args[0])? }
+    if args.len() > CODE_ARGS || !(std.json.Value.parse(args) ?? .Null).is_object() {
+        host.reject_call(call.promise_id, "Expected tool arguments as an object up to 64 KiB")?
+        return
+    }
+    let frame = Frame { kind: "call", name: call.fn_name.clone(), arguments: args }
+    std.sys.Stdio.write_out("${std.json.encode(frame)}\n")?
+    let reply = std.json.decode<Outcome>(worker_input(mut lines)?) ?? fail bloodjs.js_runtime_err("Invalid tool reply")
+    if reply.ok {
+        let value = host.make_str(reply.content)?
+        host.resolve_call(call.promise_id, value)?
+    } else { host.reject_call(call.promise_id, reply.content)? }
+}
+
+priv fn run_script(script: Script, mut lines: RpcLines) -> Frame
+    needs { std.sys.Stdio } fails { std.sys.IoError, bloodjs.JsError } {
+    let limits = code_limits(script.code)?
+    let opts = bloodjs.SandboxOptions.default()
+    opts.deadline_ms = limits.timeout
+    opts.memory_limit = 64 * 1024 * 1024
+    let host = bloodjs.SandboxHost.new(opts)
+    let ns = host.make_namespace("tools")?
+    let id: u32 = 1
+    for tool in script.tools {
+        host.register_ns_async_fn(ns, tool.name, id)?
+        id += 1
+    }
+    host.set_global_json("ALL_TOOLS", std.json.encode(script.tools))?
+    let state = host.from_json(if script.state.is_empty() { "{}" } else { script.state.clone() })?
+    if !bloodjs.is_obj(state) { fail bloodjs.js_runtime_err("Expected an object for code mode state") }
+    // Keep the handle alive even if the script replaces store and load.
+    host.vm.pin_root(state)
+    host.set_global("__benState", state)?
+    let _ = host.eval_sync("ben.js", CODE_GLOBALS)?
+    let _ = host.start_async("code.js", script.code)?
+    let count: u64 = 0
+    loop {
+        // Promise.all can suspend several calls together. Resolve each in
+        // order before pumping microtasks so replies cannot cross streams.
+        for call in host.take_pending_calls() {
+            if count >= 32 { fail bloodjs.js_runtime_err("Limit of 32 tool calls exceeded") }
+            if std.perf.now_ns() >= host.vm.deadline_ns {
+                fail bloodjs.JsError.TimeoutExceeded { limit_ms: limits.timeout }
+            }
+            count += 1
+            script_call(mut host, call, mut lines)?
+        }
+        let result = host.pump()?
+        if result is .Some(.Err(reason)) {
+            let output: Vec<str> = ["Script failed: ${host.classify_thrown_value(reason).formatted}"]
+            for line in move host.vm.take_console() { output.push(move line) }
+            let content = code_clip(std.text.join(output, "\n"), CODE_OUTPUT)
+            return Frame { kind: "done", content, state: script.state.clone() }
+        }
+        if result is .Some(.Ok(value)) {
+            let output = host.vm.take_console()
+            if bloodjs.is_str(value) { output.push(host.val_to_str(value)) }
+            else if host.to_json_opt(value)? is .Some(json) { output.push(json.clone()) }
+            let saved = host.to_json(state)?
+            if saved.len() > CODE_STATE { fail bloodjs.js_runtime_err("Code mode state exceeds 32 KiB") }
+            if !(std.json.Value.parse(saved) ?? .Null).is_object() { fail bloodjs.js_runtime_err("Invalid code mode state") }
+            let content = code_clip(std.text.join(output, "\n"), limits.output)
+            return Frame { kind: "done", ok: true, content, state: saved }
+        }
+        if host.is_stalled() { fail bloodjs.js_runtime_err("Script stalled on an unresolved promise") }
+    }
+}
+
+priv fn code_worker() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { return 1 }
+    let lines = RpcLines {}
+    let script = std.json.decode<Script>(worker_input(mut lines)?) ?? return 1
+    if script.state.len() > CODE_STATE || script.tools.len() > 32 { return 1 }
+    let result = run_script(script, mut lines) catch {
+        std.sys.IoError { .. } => return 1
+        e => {
+            let info = bloodjs.classify_js_error(e)
+            let content = code_clip("Script failed: ${info.formatted}", CODE_OUTPUT)
+            Frame { kind: "done", content, state: script.state.clone() }
+        }
+    }
+    std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    0
+}

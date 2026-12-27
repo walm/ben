@@ -1,0 +1,46 @@
+namespace ben
+
+test "code mode options can lower limits and must be on the first line" {
+    let limits = code_limits("// @options: {\"timeout_ms\":50,\"max_output_tokens\":9}\nreturn 1")?
+    assert limits.timeout == 50 && limits.output == 36
+    let capped = code_limits("// @options: {\"timeout_ms\":60000,\"max_output_tokens\":99999}\nreturn 1")?
+    assert capped.timeout == 30000 && capped.output == CODE_OUTPUT
+    for script in [
+        "", "// @options: {}", "text(1)\n// @options: {}",
+        "// @options: {\"timeout_ms\":0}\nreturn 1", "// @options: {\"extra\":1}\nreturn 1",
+    ] {
+        assert (try code_limits(script)).is_err()
+    }
+    assert code_clip("猫猫猫猫猫猫猫", 16) == "猫\n[truncated]"
+}
+
+test "the native worker exposes values as data and retains selected output on failure" {
+    provide { std.sys.Stdio.Capture } {
+        let input = RpcLines {}
+        let script = Script {
+            state: "{\"note\":\"a\\\"b\"}",
+            code: """
+            console.log("loaded", load("note"));
+            text({ok:true});
+            store("n", 42);
+            throw new Error("failed");
+            """,
+        }
+        let result = run_script(script, mut input)?
+        assert !result.ok && result.state == script.state
+        assert result.content.contains("failed") && result.content.ends_with("loaded a\"b\n{\"ok\":true}")
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "code mode rejects malformed inputs and stalled promises without dispatching tools" {
+    provide { std.sys.Stdio.Capture } {
+        let lines = RpcLines {}
+        for (code, state) in [("return 1", "[]"), ("const = 1", ""), ("return new Promise(() => {})", "")] {
+            let script = Script { code: code.clone(), state: state.clone() }
+            let result: Option<Frame> = try run_script(script, mut lines)
+            assert result.is_none()
+        }
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}

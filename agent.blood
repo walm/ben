@@ -3,7 +3,7 @@ namespace ben
 pub fn available(o: Options) -> Vec<Tool> {
     let tools = local_tools(o)
     if o.code {
-        tools.push(spec("codemode", "Run {code}, an async JavaScript body in QuickJS. Use await tools.read({path}), tools.list({}), etc. Each resolves to text or throws. Emit only selected data via text(value) or return. ALL_TOOLS lists methods. store(key,value) and load(key) share small JSON values within this process. No Node, network or filesystem globals. 32 calls, 30 seconds.", ["code"], ["code"]))
+        tools.push(spec("codemode", "Run {code}, an async JavaScript body in BloodJS. Use await tools.read({path}), tools.list({}), etc. Each resolves to text or throws. Emit only selected data via text(value) or return. ALL_TOOLS lists methods. store(key,value) and load(key) share small JSON values within this process. No Node, network or filesystem globals. 32 calls, 30 seconds.", ["code"], ["code"]))
     }
     if can_delegate(o) {
         let mode = if writable_worker(o) { "a file editor in a fresh detached Git worktree at HEAD. Review the returned path before integrating changes" }

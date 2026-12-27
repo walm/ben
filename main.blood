@@ -20,6 +20,7 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll, Workspace }
     fails { std.sys.IoError, std.Malformed } {
+    if std.os.args() == ["--code-worker"] { return code_worker()? }
     if std.os.args() == ["--turn-pipe"] { return supervised_turn()? }
     let o = options()
     let error = configure(mut o, std.os.args())?
@@ -72,7 +73,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     0
 }
 
-priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     let curl = std.sys.which("curl", .BinaryOnly) ?? ""
     let bash = std.sys.which("bash", .BinaryOnly) ?? ""
@@ -83,15 +84,10 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         else if std.sys.Env.var_non_empty(key).is_some() { "set" }
         else if o.base != "" { "unset · custom endpoint" }
         else if !provider_key(o)?.is_empty() { "saved" } else { "missing" }
-    let node = std.sys.which("node", .BinaryOnly) ?? ""
-    let bridge = bridge_path()
-    let dir = std.path.parent(bridge) ?? ""
-    let ready = !node.is_empty() && std.sys.Fs.exists(bridge)? && std.sys.Fs.exists("$dir/node_modules/@earendil-works/pi-codemode/package.json")?
-    let code = if ready { "available" } else { "optional · run npm ci --prefix runtime --ignore-scripts with Node 22.19+" }
     let trust = if o.trust { "enabled" } else { "off" }
     let extra = if plan { "\n  openssl   $openssl\n  usage     $USAGE" } else { "" }
-    let out = "Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth$extra\n  curl      $curl\n  bash      $bash\n  tools     ${tool_names(o)}\n  code      $code\n  project   $trust\n  home      ${home()}\n"
+    let out = "Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth$extra\n  curl      $curl\n  bash      $bash\n  tools     ${tool_names(o)}\n  code      built in (BloodJS)\n  project   $trust\n  home      ${home()}\n"
     std.sys.Stdio.write_out(visible(out))?
     if plan && (openssl.is_empty() || auth != "plan enabled" || o.model == "auto") { return 1 }
-    if curl.is_empty() || (bash.is_empty() && !o.read_only) || auth == "missing" || (o.code && !ready) { 1 } else { 0 }
+    if curl.is_empty() || (bash.is_empty() && !o.read_only) || auth == "missing" { 1 } else { 0 }
 }
