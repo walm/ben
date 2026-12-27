@@ -148,6 +148,12 @@ Below the prompt, **ctx** shows the last completed model request’s input and o
 
 Chat supports Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/login`, `/login status` and `/logout` to manage connections. Use `/clear` to start fresh. The `!command` shortcut runs your own local command.
 
+### Markdown in chat
+
+Ben formats model replies and conversation previews automatically in an interactive terminal. Headings, emphasis, links, lists, checkboxes, quotes and pipe tables use a terminal layout. Fenced code keeps its indentation and literal Markdown. A `diff` fence highlights added and removed lines. Link destinations stay visible.
+
+The renderer works line by line. Opening words of plain prose can appear immediately. Tables wait for the rows so Ben can size the columns. `NO_COLOR=1` keeps the layout without colors or text styles. Use `TERM=dumb` for plain chat. Shell and local script output stay literal. Saved transcripts, redirected output, `-p` and `--json` keep the model's Markdown source.
+
 ### Automation and history
 
 Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer`. Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
