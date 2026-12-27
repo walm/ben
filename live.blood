@@ -151,8 +151,8 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
     render_live(mut p, "$text\n")
 }
 
-priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd)
-    -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll }
+priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode)
+    -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let p = LivePane { state: StreamState { markdown: markdown_for(o) } }
     defer {
@@ -184,6 +184,10 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
                 f.queue.clear()
                 f.scroll = 0
                 deadline = now + 2500
+            } else if action == "editor" {
+                clear_panel(mut p)
+                f.notice = external_editor(stdin, saved, mut f.draft)?
+                p.paste = true
             } else if !action.is_empty() {
                 child.write_all("$action\n")?
             }
@@ -240,7 +244,7 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
 }
 
 priv fn run_live(o: Options, text: str, mut session: Session, mut f: Followups) -> Outcome
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll }
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
@@ -249,7 +253,7 @@ priv fn run_live(o: Options, text: str, mut session: Session, mut f: Followups) 
     let active = o.clone()
     active.interactive = true
     let child = start_turn(active, text, session)?
-    let result = drive_turn(o, mut session, mut f, mut child, stdin) catch {
+    let result = drive_turn(o, mut session, mut f, mut child, stdin, saved) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?

@@ -1,0 +1,123 @@
+namespace ben
+
+// Accept editor flags and quoted paths without interpreting shell commands.
+// The draft travels only in the file. Its path is a separate final argument.
+priv fn editor_words(command: str) -> Vec<str> fails { std.sys.IoError } {
+    let args: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let started = false
+    let quote: u8 = 0
+    let escape = false
+    for i in 0..command.len() {
+        let b = command.byte(i)
+        if escape {
+            word.push_byte(b)
+            escape = false
+        } else if b == 92 && quote != 39 {
+            escape = true
+            started = true
+        } else if quote != 0 {
+            if b == quote { quote = 0 } else { word.push_byte(b) }
+        } else if b == 39 || b == 34 {
+            started = true
+            quote = b
+        } else if b == 32 || b == 9 {
+            if started {
+                args.push(word.to_str() ?? fail std.sys.io(.Invalid, "Editor argument"))
+                started = false
+                word.clear()
+            }
+        } else {
+            started = true
+            word.push_byte(b)
+        }
+    }
+    if escape || quote != 0 { fail std.sys.io(.Invalid, "Unfinished editor quote or escape") }
+    if started { args.push(word.to_str() ?? fail std.sys.io(.Invalid, "Editor argument")) }
+    if args.is_empty() || args[0].is_empty() { fail std.sys.io(.Invalid, "Missing editor program") }
+    args
+}
+
+priv fn preferred_editor() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["EDITOR", "VISUAL"] {
+        let setting = (std.sys.Env.var(name) ?? "").trim()
+        if setting.is_empty() { continue }
+        // An absolute path can itself contain spaces, even without quotes.
+        if setting.starts_with("/") && (std.sys.Fs.exists(setting) ?? false) { return [setting] }
+        return editor_words(setting)?
+    }
+    if std.sys.which("vim", .BinaryOnly) is .Some(path) { return [path] }
+    ["vi"]
+}
+
+priv fn edit_file(draft: str) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let words = preferred_editor()?
+    let root = std.sys.Fs.resolve(std.sys.temp_dir())?
+    let (pid, nonce) = std.sys.Fs.temp_seed("ben-prompt")
+    let dir = std.path.join(root, "ben-prompt-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    defer std.sys.Fs.remove_tree(dir)?
+    let path = "$dir/prompt.md"
+    std.sys.write_text(path, draft)?
+    words.push(path.clone())
+    let argv: Vec<std.bytes.Bytes> = []
+    for arg in words {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(arg)
+        argv.push(move bytes)
+    }
+    // A terminal editor must stay in the foreground process group and inherit
+    // all three descriptors. Pipe-based launches cannot read interactive keys.
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+        own_group: false, reset_sigpipe: true,
+    }
+    let status = std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), opts) catch {
+        std.sys.IoError { kind, .. } => return problem("Cannot start ${words[0]} (${kind.message()})")
+    }
+    match status {
+        .Code(0) => ()
+        .Code(n) => return problem("Editor exited with status $n")
+        _ => return problem("Editor interrupted")
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, INPUT_BYTES + 2) ?? return problem("Cannot read saved prompt (limit 1 MiB)")
+    let text = bytes.to_str() ?? return problem("Expected a UTF-8 prompt")
+    if text == draft { return Outcome { ok: true, content: text } }
+    let result = text.replace("\r\n", "\n").replace("\r", "\n")
+    // Most editors add one final newline. Preserve all other whitespace.
+    if result.ends_with("\n") { result = result[..result.len() - 1].clone() }
+    if result.len() > INPUT_BYTES { return problem("Prompt exceeds 1 MiB") }
+    if visible(result) != result { return problem("Unexpected prompt control character") }
+    Outcome { ok: true, content: result }
+}
+
+// The outer terminal owner retains its original saved mode for the final
+// restore. Return to raw input even after a failed launch or a cancelled edit.
+priv fn external_editor(stdin: std.os.Fd, saved: std.sys.TtyMode, mut c: Composer) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(1) { return "Editor needs a terminal on stdout." }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l")?
+    std.sys.Tty.restore(stdin, saved)?
+    let result = edit_file(c.text) catch {
+        std.sys.IoError { path, kind } => problem("$path (${kind.message()})")
+    }
+    let _ = std.sys.Tty.raw_mode(stdin)?
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")?
+    if !result.ok { return "${visible(result.content)} · draft kept" }
+    if result.content != c.text {
+        c.text = move result.content
+        c.at = c.text.len()
+    }
+    ""
+}
+
+test "editor arguments preserve spaces and never expand shell syntax" {
+    let words = editor_words(r#""/some folder/my editor" --wait 'one two' empty\ space "" $(foo)"#)?
+    assert words.len() == 6 && words[0] == "/some folder/my editor"
+    assert words[1] == "--wait" && words[2] == "one two" && words[3] == "empty space"
+    assert words[4] == "" && words[5] == "$(foo)"
+    for bad in ["", "  ", "''", "vim 'unterminated", "vim \\"] {
+        assert (try editor_words(bad)).is_err()
+    }
+}

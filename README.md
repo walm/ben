@@ -160,12 +160,17 @@ Type `/` at the start of a prompt to browse commands and available skills. Keep 
 
 Below the prompt, **ctx** shows the last completed model request’s input and output tokens combined. **tok/s** is the number of output tokens divided by the request duration, including time to first token and excluding local tool execution. A dash means no measurement is available. The status line also shows active modes and the approval setting when space allows. Set `NO_COLOR=1` to turn off color or `TERM=dumb` to use a plain prompt.
 
+- **Ctrl+G** opens the current draft in your editor, including a follow-up while Ben works. Save and exit (in Vim, `:wq`) to return to the prompt. Press Enter in Ben when ready to send. Exit without saving (`:q!` in Vim) to keep the original draft. Approval prompts ignore this shortcut.
 - **At the prompt**, use Alt+Enter to insert a newline, or Shift+Enter when your terminal sends a distinct key sequence. Paste multiline text directly. Ctrl+W deletes a word, Ctrl+U clears to the left, Ctrl+C clears the draft and Ctrl+D exits.
 - **While Ben works**, type a follow-up and press Enter to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input. Esc or Ctrl+C stops the current turn and drops queued prompts. Completed changes stay on disk.
 - **To read earlier output**, use PgUp/PgDn or Shift+↑/↓ during a turn. Esc returns from the scrollback view. Use `/verbose` to toggle future tool argument and result previews. `/clear` clears the terminal view. `/new` starts a fresh conversation.
 - **To manage the session**, use `/login`, `/login status`, `/logout`, `/sessions` and `/resume`. Resume displays prior prompts and replies. The `!command` shortcut runs your own local command.
 
 Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`. The numbered picker lists the current model or signed-in ChatGPT catalog and provider defaults. It accepts explicit model IDs too. Changing providers sends existing conversation content to the selected provider on the next request. Start with `/new` to keep that content separate.
+
+### Choosing an editor
+
+Ben uses `$EDITOR`, then `$VISUAL`, then `vim` or `vi`. Choose an editor that waits until you close the file. For example, run `EDITOR=nvim ./ben` or `EDITOR="code --wait" ./ben`. Quoted arguments are supported. Ben passes a private temporary Markdown file to the editor and removes it on return. A failed edit leaves the draft intact.
 
 ### Context and spending
 
@@ -222,6 +227,7 @@ npm test --prefix runtime
 node --test tests/*.mjs
 python3 tests/terminal.py
 python3 tests/live.py
+python3 tests/external_editor.py
 ./scripts/package.sh               # native release and checksum in dist/
 ```
 

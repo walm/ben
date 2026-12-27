@@ -11,7 +11,7 @@ priv struct Composer {
 
 /// The prompt occupies two terminal cells, excluding color escapes.
 priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}, initial: str = "") -> Option<str>
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } {
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
@@ -19,7 +19,7 @@ priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, prompt, history, ui, initial) ?? return .None
+    let input = compose_line(stdin, saved, prompt, history, ui, initial) ?? return .None
     if input is .Some(value) {
         remember_input(mut history, value)
     }
@@ -217,7 +217,9 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
     }
     let width = cols.saturating_sub(1)
     if c.text.is_empty() && cols >= 16 {
-        let ghost = if cols >= 43 { "Ask Ben anything, or type / for commands" } else { "/ commands" }
+        let ghost = if cols >= 59 { "Ask Ben anything   ·   / commands   ·   Ctrl+G editor" }
+            else if cols >= 34 { "/ commands   ·   Ctrl+G editor" }
+            else { "/ commands" }
         out.push(tint(ghost, "2", ui.color))
     }
     let lines = menu_panel(ui, c, picker, width, rows.saturating_sub(2 + above + below))
@@ -251,8 +253,8 @@ priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
     true
 }
 
-priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>, ui: EditorUi, initial: str) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, ui: EditorUi, initial: str) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let c = Composer { index: history.len(), text: initial.clone(), at: initial.len() }
     let keys = KeyInput {}
     let picker = Picker {}
@@ -276,6 +278,15 @@ priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>, ui: Edito
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
+            7 => {
+                // Discard buffered type-ahead, especially an Enter that
+                // would otherwise submit the new draft on return.
+                keys = KeyInput {}
+                std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J")?
+                rewind = ""
+                let notice = external_editor(stdin, saved, mut c)?
+                if !notice.is_empty() { std.sys.Stdio.write_err_bytes_no_sigpipe("  $notice\r\n")? }
+            }
             9 => {
                 let _ = fill_match(mut picker, mut c, ui)
                 continue
@@ -359,6 +370,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
     if key == "5~" || key == "1;2A" { f.scroll += 1; return "" }
     if key == "6~" || key == "1;2B" { f.scroll = f.scroll.saturating_sub(1); return "" }
     f.notice = ""
+    if key == "editor" && f.scroll == 0 { return "editor" }
     if key == "return" {
         let prompt = f.draft.text.trim()
         if prompt.is_empty() { return "" }
@@ -400,6 +412,7 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll }
         let key = ""
         match b {
             3 | 4 => key = "cancel"
+            7 => key = "editor"
             10 | 13 => key = "return"
             1 => key = "H"
             5 => key = "F"

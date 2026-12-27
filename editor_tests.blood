@@ -14,8 +14,13 @@ priv layer EditorTty: std.sys.Tty needs { std.sys.Stdio } {
     }
 }
 
+priv bundle EditorTest = {
+    std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test,
+    std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test
+}
+
 test "composer uses grapheme boundaries for movement and deletion" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
         std.sys.Stdio.Capture.feed_text("β👩‍💻X\x1b[D\x7fhi\x1b[Cø\x1b[H>\x1b[F!\r")
@@ -27,7 +32,7 @@ test "composer uses grapheme boundaries for movement and deletion" {
 }
 
 test "history navigation preserves drafts and avoids adjacent duplicates" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = ["one", "two"]
         std.sys.Stdio.Capture.feed_text("draft\x1b[A\x1b[A\x1b[B\x1b[B\n")
@@ -41,7 +46,7 @@ test "history navigation preserves drafts and avoids adjacent duplicates" {
 }
 
 test "bracketed paste keeps multiline content in a single prompt" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
         let body = std.text.repeat("語", 1600)
@@ -52,7 +57,7 @@ test "bracketed paste keeps multiline content in a single prompt" {
 
 test "Ctrl-C cancels and EOF or Ctrl-D exits with the terminal restored" {
     for s in ["cancel\x03", "\x04", "", "\x1b[200~truncated"] {
-        provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+        provide { EditorTest } {
             std.sys.Stdio.Capture.set_tty(true)
             let history: Vec<str> = []
             std.sys.Stdio.Capture.feed_text(s)
@@ -66,7 +71,7 @@ test "Ctrl-C cancels and EOF or Ctrl-D exits with the terminal restored" {
 }
 
 test "noninteractive input consumes one line without raw mode or history" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         let history: Vec<str> = []
         std.sys.Stdio.Capture.feed_text("one\ntwo\n")
         assert edit_line("", mut history) == .Some("one\n")
@@ -77,7 +82,7 @@ test "noninteractive input consumes one line without raw mode or history" {
 }
 
 test "Tab completes commands, tool switches and skills without dispatching them" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
         let ui = EditorUi { skills: "/lint" }
@@ -98,7 +103,7 @@ test "Tab completes commands, tool switches and skills without dispatching them"
 }
 
 test "Escape restores history arrows and selecting history preserves slash drafts" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = ["earlier", "/q"]
         std.sys.Stdio.Capture.feed_text("/mo\x1b\x1b[A\x1b[A\x1b[B\x1b[B\r")
@@ -109,7 +114,7 @@ test "Escape restores history arrows and selecting history preserves slash draft
 }
 
 test "raw editor removes prompt decorations on submit and leaves stdout clean" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
         std.sys.Stdio.Capture.feed_text("/q\r")
@@ -122,7 +127,7 @@ test "raw editor removes prompt decorations on submit and leaves stdout clean" {
 }
 
 test "plain terminal skips the menu, status, escape sequences and raw mode" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
         std.sys.Stdio.Capture.feed_text("/q\n")
@@ -132,7 +137,7 @@ test "plain terminal skips the menu, status, escape sequences and raw mode" {
 }
 
 test "Alt Enter, extended Shift Enter and word editing preserve physical newlines" {
-    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+    provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
         std.sys.Stdio.Capture.feed_text("drop\x15one\x1b\rtwo word\x17β\x1b[13;2uthree\r")
@@ -146,7 +151,9 @@ test "queued input, unfinished drafts and approvals stay separate" {
     let _ = busy_key(mut f, "return")
     assert f.queue.len() == 1
     let _ = busy_key(mut f, "text:later")
+    assert busy_key(mut f, "editor") == "editor"
     f.approval = true
+    assert busy_key(mut f, "editor") == ""
     assert busy_key(mut f, "return") == "deny"
     assert f.draft.text == "later"
     f.approval = true
