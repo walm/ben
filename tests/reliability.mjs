@@ -57,7 +57,14 @@ test("a transient failure retries without repeating output, usage survives resum
   assert.equal(result.stdout.trim(), "ready");
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[0], requests[1]);
-  await ben(...pricing, "-c", "-p", "two");
+  const resumed = await ben(...pricing, "--json", "-c", "-p", "two");
+  const events = resumed.stdout.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(events.at(-1).type, "answer");
+  const { elapsed_ms, ...totals } = events.at(-1).usage;
+  assert.ok(elapsed_ms > 0);
+  assert.deepEqual(totals, {
+    turns: 2, input: 160, output: 24, cached: 80, cost_usd_nanos: 416000, missing: 0, unpriced: 0,
+  });
   const summary = (await ben("stats")).stdout;
   assert.match(summary, /2 model calls · 160 in · 24 out/);
   assert.match(summary, /80 tokens \(50%\)/);

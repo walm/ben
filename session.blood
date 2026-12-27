@@ -115,8 +115,10 @@ pub fn open_session(o: Options) -> Session
     for entry in entries(root)? {
         if o.resume == "latest" || entry.id == o.resume {
             let dir = "$root/${entry.id}"
-            let totals = if std.sys.Fs.exists("$dir/usage.json")? { saved_info(dir)?.totals } else { Usage {} }
-            return Session { path: "$dir/transcript.json", project, totals }
+            if o.max_cost > 0 && !std.sys.Fs.exists("$dir/usage.json")? {
+                fail std.sys.io(.Invalid, "Cannot verify --max-cost without saved session usage")
+            }
+            return Session { path: "$dir/transcript.json", project }
         }
     }
     fail std.sys.io(.NotFound, "Session ${o.resume} in this directory")
@@ -152,12 +154,23 @@ priv fn disk(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 // A transcript is data. Never replay a stored tool request.
 pub fn refresh(mut session: Session) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if session.path.is_empty() { return "" }
+    if !std.sys.Fs.exists(session.path)? {
+        if session.snapshot.is_empty() { return "" }
+        return "Transcript removed during chat. Check ${session.path}"
+    }
+    let lock = std.sys.Fs.lock_path(session.path, .Shared)?
+    defer std.sys.Fs.Lock.release(move lock)
     let raw = disk(session.path)?
+    if raw.is_empty() { return "Empty transcript. Check ${session.path}" }
     if raw == session.snapshot { return "" }
     let messages = std.json.decode<Vec<Message>>(raw) ?? return "Invalid transcript JSON. Check ${session.path}"
     if !history_ok(messages) { return "Invalid roles or unmatched tool results in ${session.path}" }
     let dir = std.path.parent(session.path) ?? fail std.sys.io(.Invalid, session.path)
     let accepted = disk("$dir/accepted.json")?
+    if std.sys.Fs.exists("$dir/usage.json")? {
+        let latest = saved_info(dir)?.totals
+        if latest.turns >= session.totals.turns { session.totals = latest }
+    }
     session.edited = !accepted.is_empty() && accepted != raw
     session.messages = move messages
     session.snapshot = move raw
@@ -170,6 +183,8 @@ pub fn checkpoint(mut session: Session) needs { std.sys.Fs } fails { std.sys.IoE
     if session.path.is_empty() { return }
     let dir = std.path.parent(session.path) ?? fail std.sys.io(.Invalid, session.path)
     std.sys.Fs.make_dir_all(dir)?
+    let lock = std.sys.Fs.lock_path(session.path)?
+    defer std.sys.Fs.Lock.release(move lock)
     if disk(session.path)? != session.snapshot {
         fail std.sys.io(.Invalid, "Transcript changed during this task. Preserved ${session.path}")
     }
@@ -188,6 +203,8 @@ pub fn checkpoint(mut session: Session) needs { std.sys.Fs } fails { std.sys.IoE
 priv fn rollback_edit(mut s: Session) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if !s.edited || s.path.is_empty() { return "" }
     let dir = std.path.parent(s.path) ?? fail std.sys.io(.Invalid, s.path)
+    let lock = std.sys.Fs.lock_path(s.path)?
+    defer std.sys.Fs.Lock.release(move lock)
     let accepted = disk("$dir/accepted.json")?
     let messages = std.json.decode<Vec<Message>>(accepted) ?? return ""
     if !history_ok(messages) { return "" }
@@ -242,5 +259,23 @@ test "rejected edits have a recovery copy and rollback respects concurrent chang
         assert disk("/history/test/rejected-${std.hash.xxh64(changed, 0)}.json")? == changed
         assert session.messages[0].content == "first" && !session.edited
         assert disk(session.path)? == session.snapshot
+    }
+}
+
+test "reopening the same conversation refreshes counters alongside the transcript" {
+    provide { std.sys.MemFs } {
+        let writer = Session { path: "/history/test/transcript.json" }
+        let reader = Session { path: writer.path.clone() }
+        writer.messages.push(Message { role: "user", content: "first" })
+        writer.record(Reply { input: 20, output: 1 }, 100)
+        checkpoint(mut writer)?
+        assert refresh(mut reader)? == "" && reader.totals.input == 20
+        writer.messages.push(Message { role: "assistant", content: "second" })
+        writer.record(Reply { input: 40, output: 5 }, 100)
+        checkpoint(mut writer)?
+        assert refresh(mut reader)? == "" && !reader.edited
+        assert reader.totals.input == 60 && reader.totals.output == 6
+        std.sys.Fs.remove(writer.path)?
+        assert refresh(mut reader)?.contains("removed")
     }
 }

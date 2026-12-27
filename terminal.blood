@@ -41,12 +41,13 @@ priv struct Event {
     @std.Json(rename: "type") kind: str,
     content: str,
     @std.Json(omit_empty) name: str = "",
+    @std.Json(omit_empty) usage: Option<Usage> = .None,
 }
 
-pub fn event(o: Options, kind: str, content: str, name: str = "")
+pub fn event(o: Options, kind: str, content: str, name: str = "", usage: Option<Usage> = .None)
     needs { std.sys.Stdio, std.sys.Env } {
     if o.json {
-        let record = Event { kind: kind.clone(), content: content.clone(), name: name.clone() }
+        let record = Event { kind: kind.clone(), content: content.clone(), name: name.clone(), usage }
         send_output("${std.json.encode(record)}\n")
     } else if kind == "progress" && o.markdown_width > 0 {
         std.sys.Stdio.eprintln(model_display(o, content))

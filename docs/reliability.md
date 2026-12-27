@@ -11,6 +11,8 @@ The status line uses the latest completed coordinator request. Context is its in
 
 Ben learns the context window from the ChatGPT model catalog when it includes a numeric `context_window`. Run `ben model --list` once to refresh an existing sign-in, then start a chat. Set `--context-window N` to specify or override the window in tokens. Ben warns at 80% and 95%. A dash means the provider hasn't reported a measurement.
 
+With `--json`, the final answer includes a `usage` object with cumulative session counters. `turns` counts completed requests. `input`, `output` and `cached` are token counts. `elapsed_ms` adds request times, including concurrent worker calls. `cost_usd_nanos` is the estimated total in billionths of a US dollar. `missing` and `unpriced` count calls excluded from this amount because usage or rates were unavailable.
+
 ## Estimating costs
 
 Enter the input and output rates for your provider in USD per million tokens. For example, with hypothetical rates of USD 2 for input and USD 4 for output, the following sets a session limit of USD 0.50.

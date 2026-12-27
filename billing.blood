@@ -54,7 +54,7 @@ pub struct Usage {
     input: u64 = 0,
     output: u64 = 0,
     cached: u64 = 0,
-    cost: u64 = 0,
+    @std.Json(rename: "cost_usd_nanos") cost: u64 = 0,
     elapsed_ms: u64 = 0,
     missing: u64 = 0,
     unpriced: u64 = 0,
