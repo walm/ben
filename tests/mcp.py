@@ -82,12 +82,17 @@ class McpTest(unittest.TestCase):
 
         self.cli(*ADD)
         self.assertIn(b"spara", chat(b"/mcp reload"))
+        send(b"/mcp tools sp\t", b"/mcp tools spara")
+        send(b"\x03", b"fixture-model", new_prompt=True)
         chat(b"/mcp add --transport http docs https://example.org/mcp")
         self.assertIn(b"docs", chat(b"/mcp servers"))
         self.cli("remove", "spara")
         updated = chat(b"/mcp refresh")
         self.assertIn(b"docs", updated)
         self.assertNotIn(b"spara", updated)
+        menu = send(b"/mcp tools ", b"/mcp tools docs")
+        self.assertNotIn(b"spara", menu)
+        send(b"\x03", b"fixture-model", new_prompt=True)
         quit_chat()
 
     def test_restricted_and_piped_commands_cannot_change_configuration(self):

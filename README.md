@@ -223,7 +223,17 @@ Paths are relative to the plugin folder. Set `enabled` to false to disable a plu
 
 ### External tools and editors
 
-Use `ben mcp servers`, `ben mcp tools SERVER` and `ben mcp call SERVER TOOL '{}'` with configured stdio or Streamable HTTP servers. These actions are available under `/mcp` in chat. Launch `ben acp` from an ACP-compatible editor for text prompts, streaming, tool approvals and cancellation. See the [integration guide](docs/integrations.md) for configuration and protocol limits.
+Add an MCP server from the terminal, then request its current tools.
+
+```sh
+ben mcp add --transport http spara https://spara.page/mcp
+ben mcp servers
+ben mcp tools spara
+```
+
+In an open chat, use `/mcp reload` or `/mcp refresh` to check the configuration without connecting to any servers. Type `/mcp tools ` and press Tab to complete a server name. Ben picks up changes on the next prompt. Use `ben mcp remove spara` to remove the entry.
+
+Launch `ben acp` from an ACP-compatible editor for text prompts, streaming, tool approvals and cancellation. The [integration guide](docs/integrations.md) covers local stdio servers, bearer tokens and tool calls.
 
 ## Development
 
@@ -237,6 +247,7 @@ python3 tests/terminal.py
 python3 tests/live.py
 python3 tests/external_editor.py
 python3 tests/mentions.py
+python3 tests/mcp.py
 ./scripts/package.sh               # native release and checksum in dist/
 ```
 

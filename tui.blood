@@ -8,6 +8,7 @@ priv struct EditorUi {
     tags: str = "",
     mode: ApprovalMode = .Ask,
     skills: str = "",
+    servers: Vec<str> = [],
     color: bool = false,
     plain: bool = false,
 }
@@ -47,11 +48,14 @@ priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, st
     if !o.images.is_empty() { labels.push("${o.images.len()} images") }
     if o.code { labels.push("code mode") }
     if o.workers { labels.push("workers") }
+    let servers: Vec<str> = []
+    if !o.clean && (try mcp_servers(o.trust)) is .Ok(config) { servers = mcp_names(config) }
     EditorUi {
         model: visible(o.model).replace("\n", " ").replace("\t", " "),
         tags: std.text.join(labels, " · "),
         mode: approval_mode(o),
         skills: skills(o.trust, o.clean),
+        servers,
         metrics: metrics.clone(), color: std.sys.Env.var("NO_COLOR").is_none(),
     }
 }
@@ -151,7 +155,7 @@ priv struct Picker {
 
 priv fn menu_options(p: Picker, c: Composer, ui: EditorUi) -> Vec<Suggestion> {
     if p.hidden || c.at != c.text.len() { return [] }
-    suggestions(c.text, ui.skills)
+    suggestions(c.text, ui.skills, ui.servers)
 }
 
 // An exact command shows usage text. Only a visible list consumes the arrows.

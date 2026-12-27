@@ -37,7 +37,35 @@ Use plugin-relative paths for prompt text and skills. Ben skips paths that escap
 
 ## MCP client
 
-Use `~/.ben/mcp.json` for standalone servers. Replace the example paths and address with your actual server configuration.
+### Add and remove servers
+
+```sh
+ben mcp add --transport http spara https://spara.page/mcp
+ben mcp add --transport http --bearer-env DOCS_MCP_TOKEN docs https://example.org/mcp
+ben mcp add --transport stdio local -- /absolute/path/to/your-server --stdio
+ben mcp servers
+ben mcp remove local
+```
+
+Ben saves standalone servers in `~/.ben/mcp.json` or `$BEN_HOME/mcp.json`. Adding a duplicate name fails. Remove the old entry first to reuse its name. For plugin servers, edit the manifest or disable the plugin with `ben plugins disable NAME`.
+
+Use the same commands in chat with `/mcp` in place of `ben mcp`. For stdio, put the program and its arguments after `--`. Quote paths containing spaces. For HTTP authentication, `--bearer-env` takes the **name** of a variable available to the Ben process. Ben reads the token when connecting. Keep secrets out of command arguments and chat history.
+
+### Pick up changes in a running chat
+
+```text
+/mcp reload
+/mcp reload spara
+/mcp tools spara
+```
+
+`reload` (alias `refresh`) rereads the file and enabled plugins, validates the selected definitions, and shows each server's name and transport. Use `ben mcp reload` for the same check in a shell. Neither adding nor reloading starts local programs or contacts remote servers. To check connectivity and fetch the latest tools, run `/mcp tools NAME`. Each tool request opens a fresh connection.
+
+Changes made from another terminal also take effect on the next prompt. Ben includes server names in the model instructions, omitting endpoints, program arguments and tokens. Tab completes server names after `/mcp tools `, `/mcp call ` and `/mcp reload `. Use `/mcp help` for syntax.
+
+### File format and tool calls
+
+You can also edit the file directly. Replace the example paths and address with your actual server configuration.
 
 ```json
 {
@@ -61,7 +89,7 @@ ben mcp tools checks.reports
 ben mcp call docs search '{"query":"installation"}'
 ```
 
-The same arguments work with `/mcp` in chat. In chat, enter the JSON directly without shell quotes. Server listing reads configuration only. A `tools` or `call` command opens one connection, negotiates the protocol and returns the server's JSON result. If a listing includes `nextCursor`, pass it as the final argument to `ben mcp tools SERVER CURSOR`. Plugin servers use `PLUGIN.SERVER` names. Standalone definitions take precedence.
+In chat, enter the JSON directly without shell quotes. Server listing (`servers` or `list`) reads configuration only. The `tools` and `call` commands return the server's JSON result. If a listing includes `nextCursor`, pass it as the final argument to `ben mcp tools SERVER CURSOR`. Plugin servers use `PLUGIN.SERVER` names. Standalone definitions take precedence.
 
 - **Local servers** run directly with the configured arguments, current workspace and Ben's restricted child environment. Use trusted absolute executable paths. Inspecting tools starts the server, so even listing tools can run arbitrary code. Allow 30 seconds per command.
 - **Streamable HTTP** uses curl and accepts JSON or server-sent events. Use HTTPS for remote servers. Plain HTTP is limited to localhost and 127.0.0.1. URLs must omit user credentials, query strings and fragments. The optional `bearer_env` names an environment variable that Ben reads at invocation. Project manifests cannot designate bearer variables. Each HTTP request has a 30-second limit.

@@ -41,6 +41,21 @@ test "argument completion preserves the shortcut and never edits free text" {
     assert command_info("/code return 1", "") is .Some(script) && script.args == "<JavaScript>"
 }
 
+test "MCP completions show transports, server names and inline syntax" {
+    let add = suggestions("/mcp add ", "")
+    assert add.len() == 2 && add[0].value == "/mcp add --transport http"
+    assert add[1].value == "/mcp add --transport stdio"
+    assert command_info(add[0].value, "") is .Some(http) && http.args == "name URL"
+    let servers: Vec<str> = ["docs", "spara", "tools.local"]
+    for action in ["reload", "refresh", "tools", "call", "remove"] {
+        let matches = suggestions("/mcp $action sp", "", servers)
+        assert matches.len() == 1 && matches[0].value == "/mcp $action spara"
+    }
+    assert suggestions("/mcp call docs search", "", servers).is_empty()
+    assert suggestions("/mcp tools ", "", servers).len() == 3
+    assert suggestions("/mcp tools ", "").is_empty()
+}
+
 test "help groups every command once with its aliases, arguments and hint" {
     let help = command_help()
     let styled = command_help(79, true)

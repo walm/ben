@@ -32,7 +32,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/effort", alias: "/e", args: "[low|medium|high|default]", hint: "Set reasoning effort" },
         Suggestion { value: "/verbose", args: "[on|off]", hint: "Expand or collapse tool previews" },
         Suggestion { value: "/sandbox", args: "[on|off]", hint: "Limit Bash writes to the workspace" },
-        Suggestion { value: "/mcp", args: "servers|tools|call", hint: "Discover or call external tools" },
+        Suggestion { value: "/mcp", args: "<action>", hint: "Manage servers and tools · /mcp help" },
         Suggestion { value: "/image", alias: "/view", args: "[path|clear]", hint: "Attach an image to the next message" },
         Suggestion { value: "/design", args: "<task>", hint: "Compare designs in read-only mode" },
         Suggestion { value: "/plan", args: "<task>", hint: "Plan a change in read-only mode" },
@@ -54,6 +54,11 @@ priv fn command_word(text: str) -> str {
 priv fn command_info(text: str, skill_names: str) -> Option<Suggestion> {
     let word = command_word(text)
     if word.is_empty() { return .None }
+    if word == "/mcp" {
+        for action in mcp_actions() {
+            if text == action.value || text.starts_with("${action.value} ") { return .Some(action.clone()) }
+        }
+    }
     for item in command_catalog() {
         if word == item.value || word == item.alias || word == item.alternate { return .Some(item.clone()) }
     }
@@ -85,10 +90,10 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
                 options.push(Suggestion { value: "$word $level", hint: "Reasoning effort" })
             }
         }
-        "/prompt" | "/plugins" | "/mcp" | "/sandbox" | "/verbose" => {
+        "/mcp" => return mcp_actions()
+        "/prompt" | "/plugins" | "/sandbox" | "/verbose" => {
             let args: Vec<str> = match command {
                 "/prompt" => ["show", "set", "append", "file", "reset"],
-                "/mcp" => ["servers", "tools", "call"],
                 "/plugins" => ["init", "info", "enable", "disable"],
                 _ => ["on", "off"],
             }
@@ -127,8 +132,36 @@ priv fn offer(mut matches: Vec<Suggestion>, text: str, move item: Suggestion) {
     }
 }
 
-priv fn suggestions(text: str, skill_names: str) -> Vec<Suggestion> {
+priv fn mcp_actions() -> Vec<Suggestion> {
+    [
+        Suggestion { value: "/mcp servers", hint: "List configured servers" },
+        Suggestion { value: "/mcp add --transport http", args: "name URL", hint: "Add a remote server" },
+        Suggestion { value: "/mcp add --transport stdio", args: "name -- command [args]", hint: "Add a local server" },
+        Suggestion { value: "/mcp reload", args: "[server]", hint: "Reread and validate configuration" },
+        Suggestion { value: "/mcp tools", args: "server [cursor]", hint: "Fetch current tools" },
+        Suggestion { value: "/mcp call", args: "server tool [JSON]", hint: "Run an MCP tool" },
+        Suggestion { value: "/mcp remove", args: "name", hint: "Remove a standalone server" },
+        Suggestion { value: "/mcp help", hint: "Show MCP command syntax" },
+        Suggestion { value: "/mcp list", hint: "Alias for /mcp servers" },
+        Suggestion { value: "/mcp refresh", args: "[server]", hint: "Alias for /mcp reload" },
+    ]
+}
+
+priv fn suggestions(text: str, skill_names: str, servers: Vec<str> = []) -> Vec<Suggestion> {
     let matches: Vec<Suggestion> = []
+    // A qualified plugin server can contain two 64-byte names plus a dot.
+    if text.starts_with("/mcp ") && text.len() <= 150 {
+        for action in ["tools", "call", "reload", "refresh", "remove"] {
+            let prefix = "/mcp $action "
+            if !text.starts_with(prefix) { continue }
+            for name in servers {
+                if name.starts_with(text[prefix.len()..]) {
+                    offer(mut matches, text, Suggestion { value: "$prefix$name", hint: "MCP server" })
+                }
+            }
+            return matches
+        }
+    }
     if !text.starts_with("/") || text.len() > 65 { return matches }
     if text.contains(" ") {
         for item in move argument_choices(command_word(text)) { offer(mut matches, text, move item) }
