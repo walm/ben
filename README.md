@@ -6,7 +6,7 @@ The agent loop, provider adapters, terminal editor, file operations, permissions
 
 ## Build and try it
 
-Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. Use macOS on Apple silicon or a supported Linux host with Bash and curl on `PATH`. The package pins the Blood version.
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. Use macOS on Apple silicon or a supported Linux host with Bash and curl on `PATH`. ChatGPT sign-in also needs the `openssl` command for ID token verification. The package pins the Blood version.
 
 ```sh
 blood build -o ben
@@ -14,9 +14,10 @@ blood build -o ben
 ./ben tools
 ```
 
-With a provider key in the environment, run a first task in read-only mode.
+Sign in with an eligible ChatGPT Plus or Pro account, or [configure an API key](#api-keys). Try the first task in read-only mode.
 
 ```sh
+./ben login
 ./ben doctor
 ./ben --read-only -p "Where does this project handle permissions?"
 ./ben --files --code-mode --subagents   # after installing code mode below
@@ -24,23 +25,45 @@ With a provider key in the environment, run a first task in read-only mode.
 
 To use this checkout from another directory, add it to your current shell's path with `export PATH="$PWD:$PATH"`. Run `ben` in the project you want to work on. The working directory determines the workspace and the session list.
 
-### Providers
+## Sign in with ChatGPT
+
+Run `ben login` and finish authorization in your browser. Choose your account and allow Ben to use your ChatGPT plan. Ben saves `chatgpt` as the default provider and selects the first visible model in your account's catalog. Check the selection with `ben model`. Use `ben model --list` to see the available names, then `ben model NAME` to save a different one.
+
+```sh
+ben login --no-browser   # print the link and wait for the local browser callback
+ben login status         # list accounts and key sources offline
+ben login --new-account  # register another account on this machine
+ben login --account 2    # reauthorize account 2 and make it active
+ben --account 1 -p "Explain the last change"  # one run with account 1
+ben logout               # revoke and sign out of the active ChatGPT session
+ben logout --account 2   # sign out of a specific account
+```
+
+Sign-in uses [OpenAI's public client flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) with PKCE and a temporary callback on `127.0.0.1`. Open the link on the same machine within five minutes. Ben verifies the signed identity and checks the granted permissions. If plan access is disabled, run `ben login` again to grant it. Availability depends on your account and workspace. Review [usage and connected apps](https://chatgpt.com/settings/usage) in ChatGPT.
+
+Ben refreshes tokens automatically. A chat and its research workers keep the selected account even if you sign in elsewhere. Requests use the [Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) with `store: false`. Plan requests never fall back to API keys or use custom endpoints. To use an API key for a particular request, select its provider explicitly.
+
+Credentials are stored in plaintext in `~/.ben/auth.json` with owner-only permissions (`0600`). Keep `BEN_HOME` outside shared and version-controlled directories. Signing out clears access, refresh and ID tokens. Ben retains the host ID, registration and account label for future sign-ins. If Ben cannot confirm revocation, disconnect it in ChatGPT Settings.
+
+### API keys
+
+Run `ben login openai`, `ben login anthropic` or `ben login openrouter` to save a key and select that provider. Paste the key at the hidden prompt or pipe it from a secret manager through stdin. Use `ben logout openai` or the corresponding provider name to remove the saved key. Provider environment variables override saved keys.
 
 | Provider | API key environment variable | Default model |
 | --- | --- | --- |
-| `openai` (default) | `OPENAI_API_KEY` | `gpt-4.1` |
+| `openai` (initial default) | `OPENAI_API_KEY` | `gpt-4.1` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` |
 | `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4.1` |
 
-`ben doctor` runs offline and reports missing credentials. Use `--provider` and `-m` for one run or set `BEN_PROVIDER` and `BEN_MODEL`. To save a provider and model, run `ben --provider anthropic model claude-sonnet-4-6`. Stored settings contain no API keys.
+`ben doctor` checks the current setup offline. Flags (`--provider`, `-m`) override environment variables (`BEN_PROVIDER`, `BEN_MODEL`), which override saved settings. Use `ben --provider anthropic model claude-sonnet-4-6` to save a provider and model together. `--no-config` skips saved preferences and still allows credential lookup.
 
 For a compatible server, pass `--api-base` or set `BEN_API_BASE` to the root including the version prefix. Use a tool-capable model. Custom endpoints use only `BEN_API_KEY`, which can be unset for a local server. Use HTTPS for remote endpoints.
 
 ```sh
-ben --api-base http://127.0.0.1:8080/v1 -m local-model --read-only -p "List the entry points"
+ben --provider openai --api-base http://127.0.0.1:8080/v1 -m local-model --read-only -p "List the entry points"
 ```
 
-Ben uses curl for transport. It sends credentials and request bodies over stdin. The OpenAI and OpenRouter adapters use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Anthropic uses [Messages](https://platform.claude.com/docs/en/api/messages/create). Authentication uses API keys. Subscription sign-in is outside this version.
+Ben uses curl for transport. It sends credentials and request bodies over stdin. The OpenAI and OpenRouter adapters use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Anthropic uses [Messages](https://platform.claude.com/docs/en/api/messages/create).
 
 ## Tools and approval
 
@@ -54,7 +77,7 @@ Ben uses curl for transport. It sends credentials and request bodies over stdin.
 | `--trust` | Include project instructions, skills and enabled project plugins for this invocation. |
 | `--yes` | Pre-approve shell commands and file mutations for this invocation. |
 
-Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben` and `.env`. These checks do not provide OS isolation. **An approved Bash command has your user account's filesystem and network access**, including outside the workspace. Its environment contains a small allowlist of shell variables. Use `--yes` only with tasks and projects you trust. Without a terminal, writes and shell calls are denied unless you specify `--yes`.
+Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben`, `auth.json` and `.env`. These checks do not provide OS isolation. **An approved Bash command has your user account's filesystem and network access**, including outside the workspace. Its environment contains a small allowlist of shell variables. Use `--yes` only with tasks and projects you trust. Without a terminal, writes and shell calls are denied unless you specify `--yes`.
 
 Adjacent independent reads or research requests can run in pairs. Changes run serially. Each worker receives its assignment in a separate process with up to five model calls. The coordinator receives its conclusion. Ben allows four workers per user task and defaults to 20 coordinator calls, adjustable with `--max-turns`.
 
@@ -109,11 +132,11 @@ git diff | ben --no-session --read-only -p -
 ben --read-only --json -p "/review inspect the parser"
 ```
 
-Chat supports arrow-key history, Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/help` for commands, `/model` to switch models, `/tools` to change the active tool set, `/stats` for coordinator usage and `/clear` to start fresh. The `!command` shortcut runs your own local command.
+Chat supports arrow-key history, Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/login`, `/login status` and `/logout` to manage connections. Use `/help` for commands, `/model` to switch models, `/tools` to change the active tool set, `/stats` for coordinator usage and `/clear` to start fresh. The `!command` shortcut runs your own local command.
 
-Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer`. Use `--no-stream` for servers without streaming support.
+Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer`. Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
 
-Ben saves completed rounds as editable JSON under `~/.ben/sessions/`. Use `/transcript` to get the exact path. Edit the array between tasks, keeping tool calls and their results paired in order. Ben checks edits before the next task and never replays saved calls. The transcript contains prompts, answers and tool results in plaintext. Use `--no-session` to skip conversation storage or set `BEN_HOME` to an absolute directory to relocate settings and history.
+Ben saves completed rounds as editable JSON under `~/.ben/sessions/`. Use `/transcript` to get the exact path. Edit the array between tasks, keeping tool calls and their results paired in order. Ben checks edits before the next task and never replays saved calls. The transcript contains prompts, answers and tool results in plaintext. For ChatGPT it can also include encrypted reasoning items for replay. Use `--no-session` to skip conversation storage or set `BEN_HOME` to an absolute directory to relocate settings and history.
 
 ## Instructions and extensions
 
@@ -143,10 +166,10 @@ blood test --release
 blood build -o ben
 npm ci --prefix runtime --ignore-scripts
 npm test --prefix runtime
-node --test tests/provider.mjs
+node --test tests/provider.mjs tests/login.mjs
 ```
 
-The integration suite starts loopback-only mock providers and uses temporary workspaces and dummy credentials. It covers both wire formats, streaming, approvals, code mode, simultaneous workers and session recovery.
+The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. They never require a live account.
 
 ## Credits
 
