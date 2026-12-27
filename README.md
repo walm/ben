@@ -132,7 +132,23 @@ git diff | ben --no-session --read-only -p -
 ben --read-only --json -p "/review inspect the parser"
 ```
 
-Chat supports arrow-key history, Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/login`, `/login status` and `/logout` to manage connections. Use `/help` for commands, `/model` to switch models, `/tools` to change the active tool set, `/stats` for coordinator usage and `/clear` to start fresh. The `!command` shortcut runs your own local command.
+### Using the terminal
+
+Type `/` at the start of a prompt to browse commands and available skills. Keep typing to filter. Use **↑** and **↓** to select a match, **Tab** to fill it in and **Enter** to submit. Enter after moving the selection also fills the draft so you can review it first. **Esc** hides the menu and restores history navigation. Try `/t enable c` followed by Tab to complete `/t enable codemode`.
+
+| Shortcut | Command | What it does |
+| --- | --- | --- |
+| `/h` | `/help` | Show commands and argument syntax |
+| `/m` | `/model` | Show the current model, switch with `/m NAME` or list ChatGPT models with `/m --list` |
+| `/t` | `/tools` | Show tools or change them for this chat |
+| `/s` | `/stats` | Show the last request and cumulative coordinator usage |
+| `/q` | `/quit` | Exit Ben |
+
+Below the prompt, **ctx** shows the last completed model request’s input and output tokens combined. **tok/s** is the number of output tokens divided by the request duration, including time to first token and excluding local tool execution. A dash means no measurement is available. The status line also shows active modes and the approval setting when space allows. Set `NO_COLOR=1` to turn off color or `TERM=dumb` to use a plain prompt.
+
+Chat supports Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/login`, `/login status` and `/logout` to manage connections. Use `/clear` to start fresh. The `!command` shortcut runs your own local command.
+
+### Automation and history
 
 Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer`. Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
 
@@ -167,9 +183,10 @@ blood build -o ben
 npm ci --prefix runtime --ignore-scripts
 npm test --prefix runtime
 node --test tests/provider.mjs tests/login.mjs
+python3 tests/terminal.py
 ```
 
-The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. They never require a live account.
+The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. The Python standard-library test runs the compiled binary in a pseudo-terminal and checks keyboard input, resizing and status updates against a simulated model. Tests never require a live account.
 
 ## Credits
 
