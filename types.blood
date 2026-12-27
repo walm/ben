@@ -36,6 +36,8 @@ pub struct Tool {
 pub struct Reply {
     message: Message = Message { role: "assistant", content: "" },
     error: str = "",
+    cached: u64 = 0,
+    rejected: bool = false,
     input: u64 = 0,
     output: u64 = 0,
     streamed: bool = false,
@@ -43,6 +45,8 @@ pub struct Reply {
 
 @derive(std.Json)
 pub struct Outcome {
+    @std.Json(omit_empty)
+    usage: Option<Usage> = .None,
     ok: bool,
     content: str,
 }

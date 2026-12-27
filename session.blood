@@ -1,13 +1,14 @@
 namespace ben
 
+@derive(std.Json)
 pub struct Session {
     path: str = "",
+    project: str = "",
     messages: Vec<Message> = [],
     snapshot: str = "",
     store: str = "",
-    turns: u64 = 0,
-    input: u64 = 0,
-    output: u64 = 0,
+    totals: Usage = Usage {},
+    edited: bool = false,
     metrics: Metrics = Metrics {},
 }
 
@@ -41,34 +42,81 @@ priv fn entries(root: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.Io
     out
 }
 
-pub fn sessions() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let root = root_dir()?
-    let found = entries(root)?
-    if found.is_empty() { return "No saved conversations in this directory.\n" }
-    let text = ""
-    for entry in found {
-        let path = "$root/${entry.id}/transcript.json"
-        let preview = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) ?? continue
-        let first = try {
-            std.json.Cursor.new(preview.view_of()).index(0)?.field("content")?.as_str()?
-        } catch { std.json.Bad { .. } => "(edited transcript)" }
-        let title = clipped(first.replace("\n", " "), 60).replace("\n… [truncated]", "…")
-        text.push("${entry.id}  ${std.time.format_rfc3339(entry.time)}  ${visible(title)}\n")
+priv fn project_dirs() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = home()
+    if !dir.starts_with("/") { fail std.sys.io(.Invalid, "Set BEN_HOME to an absolute path") }
+    let root = "$dir/sessions"
+    let paths: Vec<str> = []
+    if !std.sys.Fs.exists(root)? { return paths }
+    for item in std.sys.Fs.list(root)? {
+        if item.kind is .Dir { paths.push("$root/${item.name}") }
     }
-    text
+    paths.sort()
+    paths
+}
+
+@derive(std.Json)
+priv struct SessionInfo {
+    project: str,
+    totals: Usage,
+}
+
+priv fn saved_info(dir: str) -> SessionInfo needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/usage.json", 65_536)?
+    std.json.decode_bytes<SessionInfo>(bytes.view_of()) ?? fail std.sys.io(.Invalid, "$dir/usage.json")
+}
+
+pub fn usage_report() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let totals = Usage {}
+    let count: u64 = 0
+    let skipped: u64 = 0
+    for root in project_dirs()? {
+        for entry in entries(root)? {
+            let info = saved_info("$root/${entry.id}") ?? { skipped += 1; continue }
+            totals.add(info.totals)
+            count += 1
+        }
+    }
+    let line = "$count saved sessions across all projects\n${usage_summary(totals)}\n"
+    if skipped > 0 { line.push("$skipped sessions without readable usage data\n") }
+    line
+}
+
+pub fn sessions(all_projects: bool = false) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dirs: Vec<str> = if all_projects { project_dirs()? } else { [root_dir()?] }
+    let text = ""
+    for root in dirs {
+        for entry in entries(root)? {
+            let dir = "$root/${entry.id}"
+            let preview = std.sys.Fs.read_regular_bounded_nofollow("$dir/transcript.json", 16_777_216) ?? continue
+            let first = try {
+                std.json.Cursor.new(preview.view_of()).index(0)?.field("content")?.as_str()?
+            } catch { std.json.Bad { .. } => "(edited transcript)" }
+            let title = clipped(first.replace("\n", " "), 60).replace("\n… [truncated]", "…")
+            let folder = if !all_projects { "" } else if (try saved_info(dir)) is .Ok(info) {
+                "${info.project.replace("\n", " ")}  "
+            } else { "$root  " }
+            text.push("${entry.id}  ${std.time.format_rfc3339(entry.time)}  $folder$title\n")
+        }
+    }
+    if !text.is_empty() { return visible(text) }
+    if all_projects { "No saved conversations.\n" } else { "No saved conversations in this directory.\n" }
 }
 
 pub fn open_session(o: Options) -> Session
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     if o.ephemeral { return Session {} }
     let root = root_dir()?
+    let project = std.sys.Fs.resolve(".")?
     if o.resume.is_empty() {
         let id = "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
-        return Session { path: "$root/$id/transcript.json" }
+        return Session { path: "$root/$id/transcript.json", project }
     }
     for entry in entries(root)? {
         if o.resume == "latest" || entry.id == o.resume {
-            return Session { path: "$root/${entry.id}/transcript.json" }
+            let dir = "$root/${entry.id}"
+            let totals = if std.sys.Fs.exists("$dir/usage.json")? { saved_info(dir)?.totals } else { Usage {} }
+            return Session { path: "$dir/transcript.json", project, totals }
         }
     }
     fail std.sys.io(.NotFound, "Session ${o.resume} in this directory")
@@ -108,6 +156,9 @@ pub fn refresh(mut session: Session) -> str needs { std.sys.Fs } fails { std.sys
     if raw == session.snapshot { return "" }
     let messages = std.json.decode<Vec<Message>>(raw) ?? return "Invalid transcript JSON. Check ${session.path}"
     if !history_ok(messages) { return "Invalid roles or unmatched tool results in ${session.path}" }
+    let dir = std.path.parent(session.path) ?? fail std.sys.io(.Invalid, session.path)
+    let accepted = disk("$dir/accepted.json")?
+    session.edited = !accepted.is_empty() && accepted != raw
     session.messages = move messages
     session.snapshot = move raw
     session.store = ""
@@ -126,6 +177,30 @@ pub fn checkpoint(mut session: Session) needs { std.sys.Fs } fails { std.sys.IoE
     if data.len() > 16_777_216 { fail std.sys.io(.Invalid, "Transcript exceeds 16 MiB") }
     std.sys.write_text(session.path, data)?
     session.snapshot = move data
+    session.edited = false
+    let info = SessionInfo { project: session.project.clone(), totals: session.usage() }
+    std.sys.write_text("$dir/usage.json", std.json.encode(info))?
+    std.sys.write_text("$dir/accepted.json", session.snapshot)?
+}
+
+// A rejected edit must never dispatch a stored tool or discard concurrent edits.
+// Save the exact rejected bytes for review before restoring the last checkpoint.
+priv fn rollback_edit(mut s: Session) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !s.edited || s.path.is_empty() { return "" }
+    let dir = std.path.parent(s.path) ?? fail std.sys.io(.Invalid, s.path)
+    let accepted = disk("$dir/accepted.json")?
+    let messages = std.json.decode<Vec<Message>>(accepted) ?? return ""
+    if !history_ok(messages) { return "" }
+    let rejected = "$dir/rejected-${std.hash.xxh64(s.snapshot, 0)}.json"
+    std.sys.write_text(rejected, s.snapshot)?
+    if disk(s.path)? != s.snapshot { return "Transcript changed during this task. Preserved ${s.path}." }
+    std.sys.write_text(s.path, accepted)?
+    s.messages = move messages
+    s.snapshot = move accepted
+    s.edited = false
+    s.metrics = Metrics {}
+    s.store = ""
+    "Restored the last checkpoint. Rejected edit saved at $rejected. Review before continuing."
 }
 
 test "external edits are adopted between tasks and conflicts are preserved" {
@@ -140,11 +215,32 @@ test "external edits are adopted between tasks and conflicts are preserved" {
         assert refresh(mut session)? == ""
         assert session.messages[0].content == "revised"
         assert session.metrics.context == 0 && session.metrics.speed.is_empty()
-        assert session.turns == 1
+        assert session.totals.turns == 1
         std.sys.write_text(session.path, r#"[{"role":"tool","content":"orphan","tool_call_id":"bad"}]"#)?
         assert refresh(mut session)? != ""
         assert session.messages[0].content == "revised"
         std.sys.write_text(session.path, r#"[{"role":"system","content":"bad"}]"#)?
         assert refresh(mut session)? != ""
+    }
+}
+
+test "rejected edits have a recovery copy and rollback respects concurrent changes" {
+    provide { std.sys.MemFs } {
+        let session = Session { path: "/history/test/transcript.json" }
+        session.messages.push(Message { role: "user", content: "first" })
+        session.record(Reply { input: 20, output: 1 }, 100)
+        checkpoint(mut session)?
+        assert saved_info("/history/test")?.totals.input == 20
+        let changed = r#"[{"role":"user","content":"new"}]"#
+        std.sys.write_text(session.path, changed)?
+        assert refresh(mut session)? == "" && session.edited
+        std.sys.write_text(session.path, "concurrent")?
+        assert rollback_edit(mut session)?.contains("Preserved")
+        assert disk(session.path)? == "concurrent"
+        std.sys.write_text(session.path, changed)?
+        assert rollback_edit(mut session)?.contains("Restored")
+        assert disk("/history/test/rejected-${std.hash.xxh64(changed, 0)}.json")? == changed
+        assert session.messages[0].content == "first" && !session.edited
+        assert disk(session.path)? == session.snapshot
     }
 }

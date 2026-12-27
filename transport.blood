@@ -1,14 +1,48 @@
 namespace ben
 
+// Keep retry decisions tied to the transport status, never provider text.
+@derive(Copy)
+priv struct HttpAttempt {
+    retry: bool = false,
+    delay_ms: u64 = 0,
+    rejected: bool = false,
+}
+
+priv fn retry_policy(mut attempt: HttpAttempt, code: str, after: str) {
+    attempt.rejected = code == "400" || code == "422"
+    attempt.retry = match code {
+        "408" | "429" | "500" | "502" | "503" | "504" | "529" => true,
+        _ => false,
+    }
+    if !after.is_empty() && attempt.retry {
+        // Avoid retrying sooner than requested. A date or long wait is
+        // left to the caller instead of blocking the prompt indefinitely.
+        let seconds = std.num.parse_u64(after) ?? 31
+        if seconds > 30 { attempt.retry = false }
+        else { attempt.delay_ms = seconds * 1000 }
+    }
+}
+
+priv fn pause_retry(o: Options, ms: u64) -> bool needs { std.sys.Clock, std.sys.Poll } {
+    let remaining = ms
+    while remaining > 0 {
+        if interrupted(o) { return false }
+        let step = std.num.min(50, remaining)
+        std.sys.Clock.sleep(std.time.millis(step.to_i64()))
+        remaining -= step
+    }
+    !interrupted(o)
+}
+
 // Use the system curl for HTTPS. The request and authorization travel over
 // a private pipe, never in the command line or a temporary file.
-priv fn post(o: Options, key: str, body: str, mut state: StreamState) -> Outcome
-    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn post(o: Options, key: str, body: str, mut state: StreamState, mut attempt: HttpAttempt) -> Outcome
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 130_000_000_000
     cmd.args = ["-q", "--no-buffer", "--silent", "--show-error", "--globoff", "--max-time", "120",
         "--connect-timeout", "10", "--max-filesize", "8388608", "--proto", "=http,https",
-        "--header", "Content-Type: application/json", "--write-out", "\n%{http_code}",
+        "--header", "Content-Type: application/json", "--write-out", "\n%{http_code}\t%header{retry-after}",
         "--url", api_url(o), "--config", "-"]
     let data = ""
     if o.provider == "anthropic" {
@@ -25,25 +59,33 @@ priv fn post(o: Options, key: str, body: str, mut state: StreamState) -> Outcome
         std.sys.PipeChild.abort(move child)
         return problem("Could not send request to curl.")
     }
-    let raw = ""
-    // ChatGPT plan requests require SSE even for non-streaming CLI output.
-    let sse = o.stream || o.provider == "chatgpt"
-    if sse {
-        child.close_stdin()
-        raw = receive(mut child, o, mut state) catch {
-            e => { std.sys.PipeChild.abort(move child); fail e }
-        }
+    child.close_stdin()
+    let raw = receive(mut child, o, mut state) catch {
+        e => { std.sys.PipeChild.abort(move child); fail e }
     }
     let result = std.sys.PipeChild.close(move child)?
     if result.status != std.sys.Exit.Code(0) {
+        attempt.retry = match result.status {
+            .Code(6) | .Code(7) | .Code(28) | .Code(52) | .Code(55) | .Code(56) => true,
+            _ => false,
+        }
         return problem("Request failed. ${clipped(result.stderr.trim(), 600)}")
     }
-    if sse { http_body(raw, o.provider == "chatgpt") } else { http_body(result.stdout) }
+    http_result(raw, o.provider == "chatgpt", mut attempt)
 }
 
 priv fn http_body(raw: str, plan: bool = false) -> Outcome {
+    let attempt = HttpAttempt {}
+    http_result(raw, plan, mut attempt)
+}
+
+priv fn http_result(raw: str, plan: bool, mut attempt: HttpAttempt) -> Outcome {
     let i = raw.rfind("\n") ?? return problem("Missing HTTP status.")
-    let code = raw[i + 1..]
+    let fields = raw[i + 1..].clone().split("\t")
+    if fields.is_empty() || fields[0].len() != 3 { return problem("Missing HTTP status.") }
+    let code = fields[0]
+    let after = if fields.len() > 1 { fields[1].trim() } else { "" }
+    retry_policy(mut attempt, code, after)
     let body = raw[..i]
     if !code.starts_with("2") {
         let message = try {
@@ -53,6 +95,9 @@ priv fn http_body(raw: str, plan: bool = false) -> Outcome {
                 else { root.str_or("detail", "Request rejected")? }
             } else { root.field("error")?.field("message")?.as_str()? }
         } catch { std.json.Bad { .. } => "Request rejected" }
+        if code == "429" && (body.contains("insufficient_quota") || body.contains("subscription_sharing_usage_limit_exceeded")) {
+            attempt.retry = false
+        }
         let detail = "HTTP $code · ${clipped(message, 600)}"
         if plan && code == "429" && !detail.contains(USAGE) { detail.push(" Manage usage at $USAGE") }
         if plan && code == "401" { detail.push(" Sign in again with ben login.") }
@@ -62,7 +107,8 @@ priv fn http_body(raw: str, plan: bool = false) -> Outcome {
 }
 
 pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>) -> Reply
-    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Poll } {
+    if interrupted(o) { return Reply { error: "Interrupted." } }
     let plan = o.provider == "chatgpt"
     let key = if plan {
         if !o.base.is_empty() { return Reply { error: "ChatGPT plan credentials cannot be used with a custom API base." } }
@@ -80,15 +126,32 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
     }
     if !key.is_empty() && !valid_secret(key) { return Reply { error: "Invalid API key." } }
     let anthropic = o.provider == "anthropic"
-    let body = if plan { responses_request(o.model, system, history, tools) }
-        else if anthropic { anthropic_request(o.model, system, history, tools) }
-        else { chat_request(o.model, system, history, tools) }
+    let body = if plan { responses_request(o.model, system, history, tools, o.effort) }
+        else if anthropic { anthropic_request(o.model, system, history, tools, o.effort) }
+        else { chat_request(o.model, system, history, tools, o.effort) }
     let state = StreamState {}
     if o.stream && !plan { body = streamed_body(body, o) }
-    let response = post(o, key, body, mut state) catch {
-        std.sys.IoError { kind, .. } => return Reply { error: "curl failed (${kind.message()}). Run ben doctor." }
+    let response = problem("No response.")
+    for i in 0..4 {
+        if interrupted(o) { return Reply { error: "Interrupted." } }
+        let attempt = HttpAttempt {}
+        response = post(o, key, body, mut state, mut attempt) catch {
+            std.sys.IoError { kind, .. } => {
+                if interrupted(o) { return Reply { error: "Interrupted." } }
+                return Reply { error: "curl failed (${kind.message()}). Run ben doctor." }
+            }
+        }
+        if interrupted(o) { return Reply { error: "Interrupted." } }
+        if response.ok { break }
+        // Never repeat any part of a stream, including a pending tool call.
+        if !attempt.retry || i == 3 || state.received {
+            return Reply { error: response.content, rejected: attempt.rejected }
+        }
+        let delay = std.num.max(attempt.delay_ms, 500 << i)
+        event(o, "progress", "Temporary request failure. Retrying in $delay ms (attempt ${i + 2}/4).")
+        if !pause_retry(o, delay) { return Reply { error: "Interrupted." } }
+        state = StreamState {}
     }
-    if !response.ok { return Reply { error: response.content } }
     let reply = if state.received || plan {
         if !state.reply.error.is_empty() { return state.reply }
         if !state.done { return Reply { error: "Model stream interrupted. No pending calls were run." } }
@@ -118,4 +181,19 @@ test "ChatGPT plan refuses custom API bases before loading credentials" {
         let o = Options { provider: "chatgpt", base: "https://example.invalid" }
         assert request(o, "", [], []).error.contains("custom API base")
     }
+}
+
+test "retry transient statuses with bounded Retry-After and preserve terminal errors" {
+    let retry = HttpAttempt {}
+    assert !http_result("busy\n503\t3", false, mut retry).ok
+    assert retry.retry && retry.delay_ms == 3000 && !retry.rejected
+    retry_policy(mut retry, "429", "3600")
+    assert !retry.retry
+    retry_policy(mut retry, "401", "")
+    assert !retry.retry && !retry.rejected
+    retry_policy(mut retry, "422", "")
+    assert retry.rejected && !retry.retry
+    let _ = http_result("insufficient_quota\n429", false, mut retry)
+    assert !retry.retry
+    assert http_result("body\n200\t", false, mut retry).content == "body"
 }

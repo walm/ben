@@ -2,18 +2,30 @@ namespace ben
 
 // Latest completed model request, not the sum of re-sent conversation history.
 // The provider may omit usage. Zero context and an empty rate mean unknown.
+@derive(std.Json)
 pub struct Metrics {
     context: u64 = 0,
     speed: str = "",
+    window: u64 = 0,
+    elapsed_ms: u64 = 0,
+    cost: str = "",
 }
 
-pub fn Session.record(mut session: Session, reply: Reply, elapsed_ms: u64) {
+pub fn Session.record(mut session: Session, reply: Reply, elapsed_ms: u64, o: Options = Options {}) {
     let input = std.num.min(reply.input, 1_000_000_000)
     let output = std.num.min(reply.output, 1_000_000_000)
-    session.turns += 1
-    session.input += input
-    session.output += output
-    let last = Metrics {}
+    let data = Usage {
+        turns: 1, elapsed_ms: elapsed_ms, input: input, output: output,
+        cached: std.num.min(input, reply.cached),
+    }
+    let last = Metrics { window: o.context_window, elapsed_ms: elapsed_ms }
+    if input == 0 || output == 0 { data.missing = 1 }
+    else if o.input_price == 0 || o.output_price == 0 { data.unpriced = 1 }
+    else {
+        data.cost = input * o.input_price + output * o.output_price
+        last.cost = usd(data.cost)
+    }
+    session.add_usage(data)
     if input > 0 { last.context = input + output }
     if elapsed_ms > 0 && output > 0 {
         // Include time to first token. Never charge tool time to this rate.
@@ -29,7 +41,7 @@ test "context and output speed describe only the latest request while stats accu
     assert s.metrics.context == 137 && s.metrics.speed == "18.5"
     s.record(Reply { input: 148, output: 17 }, 1500)
     assert s.metrics.context == 165 && s.metrics.speed == "11.3"
-    assert s.turns == 2 && s.input == 248 && s.output == 54
+    assert s.totals.turns == 2 && s.totals.input == 248 && s.totals.output == 54
 }
 
 test "missing usage and zero duration never carry over stale metrics" {
@@ -40,4 +52,71 @@ test "missing usage and zero duration never carry over stale metrics" {
     assert s.metrics.context == 134 && s.metrics.speed.is_empty()
     s.record(Reply {}, 100)
     assert s.metrics.context == 0 && s.metrics.speed.is_empty()
+}
+
+priv fn cache_hits(usage: std.json.Cursor, field: str) -> u64 {
+    let details = usage.opt_field(field) ?? return 0
+    let .Some(counts) = details else { return 0 }
+    counts.u64_or("cached_tokens", 0) ?? 0
+}
+
+priv fn context_percent(m: Metrics) -> u64 {
+    if m.window == 0 { return 0 }
+    std.num.min(100, m.context * 100 / m.window)
+}
+
+priv fn context_label(m: Metrics) -> str {
+    if m.context == 0 { return "—" }
+    if m.window == 0 { return "${m.context} tokens" }
+    "${m.context} / ${m.window} tokens (${context_percent(m)}%)"
+}
+
+priv fn context_warning(before: u64, last: Metrics) -> str {
+    let now = context_percent(last)
+    if (now >= 95 && before < 95) || (now >= 80 && before < 80) {
+        return "Context $now% full. Use /context to inspect history or start a new session."
+    }
+    ""
+}
+
+pub fn session_stats(o: Options, s: Session) -> str {
+    let m = s.metrics
+    let speed = if m.speed.is_empty() { "—" } else { "${m.speed} tok/s" }
+    let plan = if o.provider == "chatgpt" { "\nChatGPT usage · $USAGE" } else { "" }
+    let cap = if o.max_cost == 0 { "" } else { "\nSession limit · ${usd(o.max_cost)}" }
+    "${o.provider} · ${o.model} · ${s.messages.len()} messages\nLast request · context ${context_label(m)} · output $speed · ${m.elapsed_ms} ms\n${usage_summary(s.totals)}$cap$plan"
+}
+
+pub fn context_info(o: Options, s: Session) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = if s.path.is_empty() { "History disabled" } else { s.path.clone() }
+    let text = "$path\n${s.messages.len()} messages · Last request ${context_label(s.metrics)}"
+    if o.context_window == 0 { text.push("\nSet --context-window N to show percentage and warnings.") }
+    if s.edited { text.push("\nUsing an edited transcript.") }
+    else if !s.path.is_empty() && (disk(s.path) ?? "") != s.snapshot {
+        text.push("\nTranscript changed on disk. Ben checks edits before the next task.")
+    }
+    let user = home()
+    let base = if !o.system.is_empty() { "custom text" }
+        else if !o.prompt_file.is_empty() { o.prompt_file.clone() }
+        else if !o.clean && !user.is_empty() && (std.sys.Fs.exists("$user/prompt.md") ?? false) { "$user/prompt.md" }
+        else { "built in" }
+    text.push("\nInstructions · $base")
+    if !o.append.is_empty() { text.push(" · appended text") }
+    if o.trust && (std.sys.Fs.exists("AGENTS.md") ?? false) { text.push(" · AGENTS.md") }
+    if !o.clean && !plugin_prompt(o.trust).is_empty() { text.push(" · plugin prompts") }
+    text
+}
+
+test "context thresholds warn once on each crossing and costs include reported cache reads" {
+    let o = Options { input_price: 2000, output_price: 4000, max_cost: 208000, context_window: 100 }
+    let s = Session {}
+    s.record(Reply { input: 80, cached: 45, output: 12 }, 500, o)
+    assert !context_warning(79, s.metrics).is_empty()
+    assert context_warning(80, s.metrics).is_empty()
+    assert s.totals.cached == 45 && s.totals.cost == 208000
+    assert session_stats(o, s).contains("92%")
+    assert !budget_stop(o, s.totals).is_empty()
+    s.record(Reply { input: 92, output: 5 }, 100, o)
+    assert !context_warning(92, s.metrics).is_empty()
+    assert !budget_stop(o, Usage { missing: 1 }).is_empty()
 }

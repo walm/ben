@@ -1,0 +1,110 @@
+namespace ben
+
+// Prices are USD per million tokens, represented as nanodollars per token.
+// Keep the arithmetic exact even for a fractional cent or a long session.
+priv fn decimal_units(raw: str, digits: u64) -> u64 {
+    if raw.is_empty() || raw.len() > 20 { return 0 }
+    let fraction: u64 = 0
+    let dot = false
+    let amount: u64 = 0
+    for ch in raw.chars() {
+        if ch == '.' && !dot { dot = true; continue }
+        if ch < '0' || ch > '9' { return 0 }
+        if dot { fraction += 1 }
+        if fraction > digits || amount > 1_000_000_000_000_000 { return 0 }
+        amount = amount * 10 + (ch - '0').to_u64()
+    }
+    if dot && fraction == 0 { return 0 }
+    for i in fraction..digits {
+        if amount > 1_000_000_000_000_000 { return 0 }
+        amount *= 10
+    }
+    amount
+}
+
+pub fn price_units(raw: str) -> u64 {
+    let n = decimal_units(raw, 3)
+    if n > 1_000_000_000 { 0 } else { n }
+}
+
+pub fn budget_units(raw: str) -> u64 {
+    decimal_units(raw, 9)
+}
+
+pub fn billing_error(o: Options) -> str {
+    if (o.input_price == 0) != (o.output_price == 0) {
+        return "Set both --input-price and --output-price in USD per million tokens."
+    }
+    if o.max_cost > 0 && o.input_price == 0 {
+        return "Set --input-price and --output-price to use --max-cost."
+    }
+    ""
+}
+
+priv fn usd(cost: u64) -> str {
+    let fraction = "${cost % 1_000_000_000 + 1_000_000_000}"
+    let end = fraction.len()
+    while end > 3 && fraction.byte(end - 1) == '0' { end -= 1 }
+    "USD ${cost / 1_000_000_000}.${fraction[1..end]}"
+}
+
+@derive(Copy, std.Json)
+pub struct Usage {
+    turns: u64 = 0,
+    input: u64 = 0,
+    output: u64 = 0,
+    cached: u64 = 0,
+    cost: u64 = 0,
+    elapsed_ms: u64 = 0,
+    missing: u64 = 0,
+    unpriced: u64 = 0,
+}
+
+pub fn Usage.add(mut u: Usage, data: Usage) {
+    u.turns = u.turns.saturating_add(data.turns)
+    u.input = u.input.saturating_add(data.input)
+    u.output = u.output.saturating_add(data.output)
+    u.cached = u.cached.saturating_add(data.cached)
+    u.cost = u.cost.saturating_add(data.cost)
+    u.elapsed_ms = u.elapsed_ms.saturating_add(data.elapsed_ms)
+    u.missing = u.missing.saturating_add(data.missing)
+    u.unpriced = u.unpriced.saturating_add(data.unpriced)
+}
+
+pub fn Session.usage(s: Session) -> Usage { s.totals }
+
+pub fn Session.add_usage(mut s: Session, data: Usage) {
+    s.totals.add(data)
+}
+
+priv fn budget_stop(o: Options, totals: Usage) -> str {
+    if o.max_cost == 0 { return "" }
+    if totals.missing > 0 || totals.unpriced > 0 {
+        return "Cannot verify --max-cost. This session has missing token counts or prices."
+    }
+    if totals.cost >= o.max_cost {
+        return "Reached --max-cost (${usd(o.max_cost)}). Estimated session cost ${usd(totals.cost)}."
+    }
+    ""
+}
+
+priv fn usage_summary(u: Usage) -> str {
+    let cache = if u.input == 0 { "—" } else { "${(std.num.min(u.cached, u.input).to_f64() / u.input.to_f64() * 100.0).to_u64()}%" }
+    let cost = if u.turns > u.unpriced.saturating_add(u.missing) { usd(u.cost) } else { "—" }
+    let text = "${u.turns} model calls · ${u.input} in · ${u.output} out · ${u.elapsed_ms} ms\nCache reads · ${u.cached} tokens ($cache) · Estimated cost $cost"
+    if u.unpriced > 0 { text.push("\n${u.unpriced} calls without prices") }
+    if u.missing > 0 { text.push("\n${u.missing} calls with missing usage") }
+    text
+}
+
+test "fixed point prices and budgets reject malformed and oversized inputs" {
+    assert price_units("2.50") == 2500
+    assert price_units(".002") == 2
+    assert budget_units("0.000002345") == 2345
+    assert usd(2345) == "USD 0.000002345"
+    assert usd(1_500_000_000) == "USD 1.50"
+    for text in ["2.1234", "-1", "3e2", "123_000", "1.2.3", ".", "1000001", "18446744073709551615"] {
+        assert price_units(text) == 0
+    }
+    assert !billing_error(Options { max_cost: 1 }).is_empty()
+}
