@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page.title | escape }} · Ben</title>
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/ben.css">
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <a class="brand" href="./" aria-label="Ben home"><img src="assets/ben.svg" width="82" height="32" alt="Ben"></a>
+      <nav aria-label="Main"><a href="guides.html">Docs</a><a href="https://github.com/walm/ben">GitHub ↗</a></nav>
+    </header>
+    <main class="reference">
+      <aside>
+        <a class="section-title" href="guides.html">Guides</a>
+        <nav aria-label="Documentation">
+        {% assign slugs = "getting-started terminal tools code-mode automation integrations isolation reliability development" | split: " " %}
+        {% for slug in slugs %}
+        {% assign source = slug | append: ".md" %}
+        {% assign guide = site.pages | where: "path", source | first %}
+          <a href="{{ slug }}.html"{% if page.path == source %} aria-current="page"{% endif %}>{{ guide.title | escape }}</a>
+        {% endfor %}
+        </nav>
+      </aside>
+      <article>{{ content }}</article>
+    </main>
+  </div>
+</body>
+</html>

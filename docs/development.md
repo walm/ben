@@ -46,4 +46,29 @@ To package the optimized executable with the installer and guides, run
 
 The script writes a native archive and SHA-256 checksum under `dist/`. The archive includes the executable, installer, README, guides and [BloodJS license](LICENSE.bloodjs). It stays local until you publish it.
 
+## Preview the website
+
+The landing page lives in `docs/index.html`. GitHub Pages builds the guides from the same Markdown files you see in the repository. To preview both locally, install Ruby and Bundler, then run this from the repository root.
+
+```sh
+source_dir="$PWD/docs"
+(
+  set -e
+  cd "$(mktemp -d)"
+  printf '%s\n' 'source "https://rubygems.org"' 'gem "github-pages", group: :jekyll_plugins' > Gemfile
+  bundle config set --local path bundle
+  bundle install
+  PAGES_REPO_NWO=walm/ben bundle exec jekyll serve --source "$source_dir" --destination "$PWD/site"
+)
+```
+
+Open [the local preview](http://127.0.0.1:4000/). The temporary directory holds the gems and generated files. Stop the server with Ctrl+C.
+
+## Publish the website
+
+1. In the `walm/ben` repository, open **Settings → Pages**. Set the [publishing source](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) to **Deploy from a branch**, select `main` and `/docs`, then save.
+2. Set the [custom domain](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) to `ben.walm.dev` in Pages before changing DNS. Keep `docs/CNAME` in sync with this setting.
+3. In the DNS zone for `walm.dev`, point the `ben` CNAME to `walm.github.io`. With Cloudflare, select **DNS only**.
+4. Once GitHub validates the domain and issues a certificate, enable **Enforce HTTPS**. Check the homepage, setup instructions and guide links after deployment.
+
 [All guides](README.md)

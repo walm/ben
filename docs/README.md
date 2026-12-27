@@ -1,3 +1,5 @@
+---
+---
 # Ben documentation
 
 Start with [Getting started](getting-started.md) to build Ben, sign in with ChatGPT or an API key, and ask your first question.

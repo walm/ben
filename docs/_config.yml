@@ -1,0 +1,21 @@
+title: Ben
+url: https://ben.walm.dev
+repository: walm/ben
+theme: null
+plugins:
+  - jekyll-optional-front-matter
+  - jekyll-relative-links
+  - jekyll-titles-from-headings
+readme_index:
+  enabled: false
+optional_front_matter:
+  remove_originals: true
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: guide
+  - scope:
+      path: README.md
+    values:
+      permalink: guides.html

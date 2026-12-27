@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>Ben — A terminal coding agent written in Blood</title>
+  <meta name="description" content="Explore a project, review diffs and change code with Ben. A terminal coding agent for macOS and Linux, built in Blood with a native JavaScript engine.">
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/anton.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="assets/ben.css">
+  <script defer src="assets/setup.js"></script>
+  <script defer src="assets/demo.js"></script>
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <a class="brand" href="./" aria-label="Ben home"><img src="assets/ben.svg" width="82" height="32" alt="Ben"></a>
+      <nav aria-label="Main">
+        <a href="#demo">Try it</a>
+        <a href="guides.html">Docs</a>
+        <a class="github" href="https://github.com/walm/ben"><svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17"><path fill="currentColor" d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58l-.02-2.04c-3.34.73-4.04-1.42-4.04-1.42-.55-1.38-1.34-1.75-1.34-1.75-1.09-.75.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49.99.1-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.31-.54-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.18a4.63 4.63 0 0 1 1.24 3.22c0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.1.82 2.23l-.02 3.09c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="headline">
+        <div class="intro">
+          <div class="eyebrow"><a href="https://blood-lang.org/">Built with Blood</a><span>·</span> v0.2.0</div>
+          <h1 id="headline">A coding agent<br>for your <em>terminal.</em></h1>
+          <p>Ben reads your code, proposes edits and runs commands with your approval. One native binary for macOS and Linux.</p>
+        </div>
+        <img class="computer" src="assets/terminal.svg" width="640" height="556" alt="Red halftone illustration of a vintage computer showing a terminal prompt">
+        <div class="quickstart">
+          <div class="tabs" role="group" aria-label="Get started" hidden>
+            <button type="button" aria-pressed="true" aria-controls="build">Build</button>
+            <button type="button" aria-pressed="false" aria-controls="login">Sign in</button>
+            <button type="button" aria-pressed="false" aria-controls="run">Run</button>
+          </div>
+          <section id="build" aria-label="Build from source">
+            <pre><code><span>git clone <b>https://github.com/walm/ben.git</b></span>
+<span>cd ben</span>
+<span>./scripts/build.sh</span></code></pre>
+            <p>Requires Blood and Clang 16+. <a href="getting-started.html#build-from-source">Setup guide ↗</a></p>
+          </section>
+          <section id="login" aria-label="Sign in with ChatGPT">
+            <pre><code><span>./ben login</span>
+<span>./ben doctor</span></code></pre>
+            <p>Use your ChatGPT account or <a href="getting-started.html#api-keys">configure an API key ↗</a></p>
+          </section>
+          <section id="run" aria-label="Start Ben">
+            <pre><code><span>./ben --files --code-mode</span></code></pre>
+            <p>Try <b>/help</b> for commands or <b>@</b> to find a file. <a href="terminal.html">Terminal guide ↗</a></p>
+          </section>
+        </div>
+      </section>
+
+      <section id="demo" class="split" aria-labelledby="try-heading">
+        <div>
+          <h2 id="try-heading">Try Ben</h2>
+          <p>Explore a simulated session. Your files stay untouched.</p>
+          <div class="examples" role="group" aria-label="Sample sessions">
+            <button type="button" data-example="edit" aria-pressed="true">File edit</button>
+            <button type="button" data-example="review" aria-pressed="false">Code review</button>
+            <button type="button" data-example="code" aria-pressed="false">Code mode</button>
+          </div>
+        </div>
+        <div id="terminal" role="group" aria-label="Simulated Ben terminal" tabindex="0">
+          <div class="bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>~/hello<span class="sample">demo</span></div>
+          <div id="transcript" aria-live="polite"></div>
+          <div class="status"><span id="policy"></span> · ~/hello</div>
+          <noscript>Enable JavaScript for the demo or read the <a href="tools.html">guide to approvals</a>.</noscript>
+        </div>
+      </section>
+
+      <section class="split docs" aria-labelledby="guide-heading">
+        <div>
+          <h2 id="guide-heading">Field guide</h2>
+          <a href="guides.html">All guides ↗</a>
+        </div>
+        <div class="list">
+          <a href="terminal.html"><strong>Terminal</strong><span>Find files with @ and edit prompts with Ctrl+G.</span></a>
+          <a href="tools.html"><strong>Approvals</strong><span>Review a command, allow one edit or work read-only.</span></a>
+          <a href="code-mode.html"><strong>Code mode</strong><span>Combine tools in JavaScript with built-in BloodJS.</span></a>
+          <a href="integrations.html#mcp-client"><strong>Integrations</strong><span>Connect MCP servers and your editor.</span></a>
+        </div>
+      </section>
+    </main>
+    <footer><span>Ben · v0.2.0</span><a href="https://blood-lang.org/">Blood ↗</a><a href="https://github.com/walm/ben">GitHub ↗</a></footer>
+  </div>
+</body>
+</html>

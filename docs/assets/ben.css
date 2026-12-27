@@ -1,0 +1,277 @@
+@font-face {
+  font-family: OpenMono;
+  src: url(openmono-regular.woff2) format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: OpenMono;
+  font-weight: 700;
+  src: url(openmono-bold.woff2) format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: Anton;
+  src: url(anton.ttf) format("truetype");
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --bg: #090909;
+  --panel: #121212;
+  --ink: #fff4e9;
+  --text: #d3ceca;
+  --dim: #a7a2a3;
+  --red: #ff394f;
+  --rule: #322e2f;
+  --mono: OpenMono, "SFMono-Regular", Consolas, monospace;
+  --display: Anton, Impact, sans-serif;
+}
+* { box-sizing: border-box }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 var(--mono);
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: url(grain.svg);
+  opacity: .065;
+  z-index: 3;
+}
+::selection { color: var(--bg); background: #ff5366 }
+[hidden] { display: none !important }
+a { color: var(--red); text-decoration: none }
+a:hover { text-decoration: underline; text-underline-offset: .25em }
+button { font: inherit; color: inherit; border: 0; padding: 0; background: none; cursor: pointer }
+button:hover, .top a:hover, footer a:hover { color: var(--ink) }
+:focus-visible { outline: 2px solid var(--red); outline-offset: 5px }
+p, h1, h2, pre { margin: 0 }
+code, pre { font-family: var(--mono) }
+.page { width: min(1190px, 87%); margin: 0 auto }
+.top, .top nav, .github, .brand, footer, .eyebrow, .tabs, .bar, .lights { display: flex; align-items: center }
+.top { justify-content: space-between; min-height: 84px; border-bottom: 1px solid var(--rule) }
+.top nav, footer { font-size: 15px; gap: clamp(20px, 3vw, 42px) }
+.top nav a, footer a { color: var(--text) }
+.top a:hover { text-decoration: none; color: var(--red) }
+.github { gap: .55em }
+.github span { color: var(--red) }
+.brand img { width: 90px; height: auto }
+.hero {
+  display: grid;
+  grid-template-columns: 52% 48%;
+  align-items: center;
+  padding: clamp(48px, 5vw, 74px) 0 clamp(58px, 6vw, 92px);
+}
+.intro { align-self: end; z-index: 1 }
+.eyebrow {
+  gap: .9em;
+  color: var(--red);
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .075em;
+  margin-bottom: 20px;
+}
+.hero h1, h2, article h1 {
+  font-family: var(--display);
+  text-transform: uppercase;
+  color: var(--ink);
+  font-weight: 400;
+  line-height: 1.07;
+}
+.hero h1 {
+  font-size: clamp(44px, 6.42vw, 88px);
+  letter-spacing: -.015em;
+  white-space: nowrap;
+}
+em { color: var(--red); font-style: normal }
+.intro p { margin: 25px 0 0; max-width: 48ch; font-size: clamp(16px, 1.35vw, 18px); line-height: 1.55 }
+.computer {
+  grid-area: 1 / 2 / 3;
+  justify-self: center;
+  width: 107%;
+  height: auto;
+  user-select: none;
+  pointer-events: none;
+}
+.quickstart { display: grid; grid-template-columns: minmax(0, 1fr); align-self: start; width: min(92%, 540px); margin-top: 30px; min-width: 0 }
+/* Once enhanced, reserve the height of the tallest step as the user switches. */
+.tabs:not([hidden]) ~ section { grid-area: 2 / 1 }
+.quickstart section[aria-hidden=true] { visibility: hidden }
+.tabs { gap: 25px; margin-bottom: 14px }
+.tabs button {
+  position: relative;
+  color: var(--dim);
+  text-transform: uppercase;
+  line-height: 2;
+  letter-spacing: .065em;
+  font-size: 14px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid #474343;
+}
+.tabs button:hover, .tabs [aria-pressed=true] { color: var(--ink) }
+.tabs [aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  height: 4px;
+  inset: auto -1px -2px;
+  background: var(--red);
+  clip-path: polygon(0 20%,42% 12%,73% 0,100% 20%,98% 90%,46% 80%,15% 100%,0 85%);
+}
+.quickstart pre, article pre {
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  color: var(--ink);
+  padding: 16px 19px;
+  font-size: 14px;
+  line-height: 1.75;
+}
+.quickstart pre { position: relative; padding-right: 79px; white-space: pre-wrap; overflow-wrap: anywhere }
+.quickstart code span::before { content: "$ "; color: var(--dim) }
+.quickstart pre b, .quickstart section p b { font-weight: 400; color: var(--red) }
+.copy { position: absolute; top: 10px; right: 9px; padding: 6px; color: var(--dim); font-size: 13px }
+.quickstart section p { color: var(--dim); margin-top: 10px; font-size: 13px }
+.quickstart section p a { display: inline-block }
+.split {
+  display: grid;
+  grid-template-columns: 30% minmax(0, 1fr);
+  gap: 5%;
+  padding: 76px 0;
+  border-top: 1px solid var(--rule);
+}
+.split h2 { font-size: clamp(42px, 4vw, 56px); margin-bottom: 20px }
+.split p { max-width: 29ch; color: var(--dim) }
+.examples { margin-top: 24px; display: grid; justify-items: start; gap: 9px }
+.examples button { color: var(--dim); line-height: 1.6 }
+.examples button:hover { color: var(--ink) }
+.examples [aria-pressed=true] { color: var(--red) }
+.examples [aria-pressed=true]::before { content: "❯ " }
+#terminal {
+  border: 1px solid #383333;
+  background: #0e0e0e;
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: clamp(13px, 1.1vw, 15px);
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.bar {
+  color: var(--dim);
+  border-bottom: 1px solid var(--rule);
+  justify-content: space-between;
+  padding: 9px 16px;
+  font-size: .92em;
+}
+.lights { gap: 6px }
+.lights i { width: 9px; height: 9px; background: #413d3d; border-radius: 50% }
+.lights i:first-child { background: var(--red) }
+.sample { text-align: right; width: 42px }
+#transcript { white-space: pre-wrap; overflow-wrap: anywhere; padding: 22px 24px; min-height: 20em; flex: 1 }
+.prompt, .minus { color: #ff4d61 }
+.plus { color: #90dcb1 }
+.accent { color: #94dce1 }
+.question { color: #f3cb8b }
+.muted, .status { color: var(--dim) }
+.choices { display: flex; gap: 12px; margin: 1em 0 0 3ch }
+.choices button { border: 1px solid #534b4b; padding: .18em 1em; color: var(--ink) }
+.choices button:hover { background: var(--ink); color: var(--bg) }
+.status { padding: .7em 24px; background: #151414; font-size: .9em }
+.list > a {
+  display: grid;
+  grid-template-columns: 15ch 1fr auto;
+  align-items: baseline;
+  padding: 18px 0;
+  gap: .8em;
+  font-size: 15px;
+  color: var(--text);
+  border-bottom: 1px solid var(--rule);
+}
+.list > a:first-child { padding-top: 4px }
+.list > a::after { content: "↗"; color: var(--dim) }
+.list strong { color: var(--ink); font-weight: 400 }
+.list > a:hover { text-decoration: none }
+.list a:hover strong, .list a:hover::after { color: var(--red) }
+footer { border-top: 1px solid var(--rule); padding: 24px 0 45px; font-size: 14px; color: var(--dim) }
+footer span { margin-right: auto }
+.reference {
+  display: grid;
+  grid-template-columns: 25% minmax(0, 1fr);
+  gap: 6%;
+  padding: 64px 0 96px;
+}
+.reference nav { display: grid; gap: .95em; margin-top: 1em; line-height: 1.4 }
+.reference aside { font-size: 15px; align-self: start }
+.reference nav a { color: var(--dim) }
+.reference nav [aria-current=page] { color: var(--ink) }
+.reference nav [aria-current=page]::before { content: "❯ "; color: var(--red) }
+.section-title { text-transform: uppercase; letter-spacing: .08em; font-weight: 700 }
+article { max-width: 76ch; min-width: 0; overflow-wrap: anywhere; line-height: 1.7 }
+article > * + * { margin-top: 1.35em }
+article h1 { font-size: clamp(40px, 4vw, 60px); text-wrap: balance }
+article h2, article h3 { margin-top: 1.9em; line-height: 1.25; color: var(--ink); scroll-margin-top: 2rem }
+article h2 { font-size: 30px; letter-spacing: .01em }
+article h3 { font-size: 18px }
+article code:not(pre code) { background: #221e1e; color: #ffe2db; font-size: .94em; padding: 1px 3px }
+article a code { color: var(--red) !important }
+article a { color: #ff5569 }
+article pre, article table { overflow-x: auto }
+article li + li { margin-top: .6em }
+article ul, article ol { padding-left: 1.5em }
+article table { border-collapse: collapse; display: block; font-size: .935em }
+article td, article th { padding: .6em .8em; vertical-align: top; border-bottom: 1px solid var(--rule); text-align: left }
+article td:first-child { min-width: 13ch }
+article th { color: var(--ink) }
+.highlight .s, .highlight .s1, .highlight .s2, .highlight .nt { color: #ff92a0 }
+.highlight .c, .highlight .c1 { color: var(--dim) }
+@media (max-width: 1000px) {
+  .page { width: 91% }
+  .hero { grid-template-columns: 55% 45% }
+  .quickstart { width: 100% }
+  .computer { width: 103% }
+  .split { grid-template-columns: 28% minmax(0, 1fr); gap: 4%; padding: 55px 0 }
+}
+@media (max-width: 780px) {
+  .page { width: min(89%, 570px) }
+  .top { min-height: 69px }
+  .brand img { width: 72px }
+  .top nav { font-size: 14px; gap: 18px }
+  .hero { grid-template-columns: 100%; padding: 42px 0 46px }
+  .hero h1 { font-size: min(11.45vw, 77px) }
+  .computer { grid-area: auto; width: min(86%, 355px); margin: 10px 0 -3px }
+  .eyebrow { font-size: 12px; margin-bottom: 14px }
+  .intro p { margin-top: 18px; font-size: 16px }
+  .quickstart { margin-top: 18px }
+  .split, .reference { display: block; padding: 45px 0 }
+  .split h2 { margin-bottom: 13px }
+  .split p { max-width: none }
+  .examples { display: flex; flex-wrap: wrap; column-gap: 22px; font-size: 14px; margin: 18px 0 }
+  .examples [aria-pressed=true]::before { content: "" }
+  #terminal { font-size: 13px }
+  #transcript { padding: 16px; min-height: 22em }
+  .status { padding: .6em 16px }
+  .list { margin-top: 20px }
+  .list > a { display: block; position: relative; padding: 17px 24px 17px 0 }
+  .list > a::after { position: absolute; top: 1.1em; right: 0 }
+  .list > a:first-child::after { top: 4px }
+  .list strong { display: block; margin-bottom: 5px }
+  .reference aside { display: none }
+  article { font-size: 15px }
+}
+@media (max-width: 520px) {
+  .quickstart pre { padding: 14px 12px 45px; font-size: 13px }
+  .copy { top: auto; bottom: 5px; right: 9px }
+  .github svg { display: none }
+  .top nav { gap: 14px; font-size: 13px }
+  .github { gap: .2em }
+  .tabs button { font-size: 13px }
+  .tabs { gap: 18px }
+  article td, article th { padding: 7px }
+  footer { font-size: 13px; gap: 16px }
+}
