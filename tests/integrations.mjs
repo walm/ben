@@ -57,7 +57,7 @@ async function serve(t, respond) {
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      respond(JSON.parse(Buffer.concat(chunks).toString()), req, res);
+      respond(req.method === "DELETE" ? {} : JSON.parse(Buffer.concat(chunks).toString()), req, res);
     } catch (error) {
       failure ??= error;
       res.writeHead(400).end("{}");
@@ -75,6 +75,7 @@ async function serve(t, respond) {
 
 test("MCP HTTP negotiates session and version headers and handles an open event stream", async t => {
   const { run, configure } = fixture(t);
+  let closed = false;
   const url = await serve(t, (msg, req, res) => {
     assert.equal(req.headers.authorization, "Bearer synthetic");
     const response = result => JSON.stringify({ jsonrpc: "2.0", id: msg.id, result });
@@ -84,6 +85,10 @@ test("MCP HTTP negotiates session and version headers and handles an open event 
     }
     assert.equal(req.headers["mcp-session-id"], "session-1");
     assert.equal(req.headers["mcp-protocol-version"], ready.protocolVersion);
+    if (req.method === "DELETE") {
+      closed = true;
+      return res.writeHead(204).end();
+    }
     if (msg.method === "notifications/initialized") return res.writeHead(202).end();
     assert.equal(msg.method, "tools/list");
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
@@ -91,4 +96,94 @@ test("MCP HTTP negotiates session and version headers and handles an open event 
   });
   configure({ example: { url, bearer_env: "PRIVATE_TOKEN" } });
   assert.deepEqual(JSON.parse(await run("mcp", "tools", "example")), { tools: [] });
+  assert.ok(closed);
+});
+
+async function editor(t, respond) {
+  const { env, cwd } = fixture(t);
+  env.BEN_API_BASE = await serve(t, respond);
+  const child = spawn(binary, ["acp"], { cwd, env });
+  const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let errors = "";
+  child.stderr.on("data", data => { errors += data; });
+  t.after(() => child.kill());
+  function send(msg) {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+  }
+  async function next() {
+    const { value } = await reader.next();
+    assert.ok(value, "ACP agent disconnected " + errors);
+    const msg = JSON.parse(value);
+    assert.equal(msg.jsonrpc, "2.0");
+    assert.ifError(msg.error && new Error(msg.error.message));
+    return msg;
+  }
+  send({ id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
+  assert.equal((await next()).result.protocolVersion, 1);
+  send({ id: "s", method: "session/new", params: { cwd, mcpServers: [] } });
+  const { sessionId } = (await next()).result;
+  assert.ok(sessionId);
+  const prompt = (id, text) => send({ id, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text }] } });
+  const cancel = () => send({ method: "session/cancel", params: { sessionId } });
+  return { send, next, prompt, cancel };
+}
+
+test("ACP correlates editor approvals with tool calls, preserving independent permissions", { timeout: 8000 }, async t => {
+  let round = 0;
+  const { send, next, prompt } = await editor(t, (body, req, res) => {
+    const reply = message => res.end(JSON.stringify({ choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message: { role: "assistant", ...message } }] }));
+    if (round++ === 0) {
+      reply({ content: "", tool_calls: ["a", "b"].map(id => ({
+        id, type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf " + id }) }
+      })) });
+    } else {
+      assert.match(body.messages.at(-2).content, /Permission denied/);
+      assert.equal(body.messages.at(-1).content, "b");
+      reply({ content: "done" });
+    }
+  });
+  prompt(10, "try both");
+  let calls = 0;
+  let output = "";
+  for (;;) {
+    const msg = await next();
+    if (msg.id === 10) {
+      assert.equal(msg.result.stopReason, "end_turn");
+      break;
+    }
+    if (msg.method === "session/request_permission") {
+      const allow = id => ({ id, result: { outcome: { outcome: "selected", optionId: "allow-once" } } });
+      assert.match(msg.params.toolCall.title, /printf/);
+      send(allow("stale"));
+      send(calls++ === 0 ? { id: msg.id, result: { outcome: { outcome: "cancelled" } } } : allow(msg.id));
+    } else if (msg.params.update.sessionUpdate === "agent_message_chunk") {
+      output += msg.params.update.content.text;
+    }
+  }
+  assert.equal(output, "done");
+  assert.equal(calls, 2);
+});
+
+test("ACP streams text, interrupts a blocked turn and preserves prior history", { timeout: 8000 }, async t => {
+  let round = 0;
+  const { next, prompt, cancel } = await editor(t, (body, req, res) => {
+    assert.equal(body.stream, true);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const text = ["first", "partial", "complete"][round];
+    if (round === 2) assert.ok(body.messages.some(msg => msg.content === "first"));
+    const part = { choices: [{ index: 0, delta: { content: text }, finish_reason: null }] };
+    res.write("data: " + JSON.stringify(part) + "\n\n");
+    if (round++ === 1) return;
+    res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  prompt(4, "one");
+  assert.equal((await next()).params.update.content.text, "first");
+  assert.equal((await next()).result.stopReason, "end_turn");
+  prompt(5, "two");
+  assert.equal((await next()).params.update.content.text, "partial");
+  cancel();
+  assert.equal((await next()).result.stopReason, "cancelled");
+  prompt(6, "three");
+  assert.equal((await next()).params.update.content.text, "complete");
+  assert.equal((await next()).result.stopReason, "end_turn");
 });

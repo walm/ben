@@ -75,3 +75,27 @@ test "MCP negotiates tools, checks ids and surfaces remote errors" {
     assert !mcp_result(err, "2").ok
     assert !mcp_version(Outcome { ok: true, content: "{}" }).ok
 }
+
+test "ACP requires an exact single-use selection and text-only messages" {
+    let selected = std.json.Value.parse(r#"{"outcome":{"outcome":"selected","optionId":"allow-once"}}"#)?
+    assert editor_allow(selected)
+    assert !editor_allow(.Null)
+    assert !editor_allow(std.json.Value.parse(r#"{"outcome":{"outcome":"cancelled","optionId":"allow-once"}}"#)?)
+    assert !editor_allow(std.json.Value.parse(r#"{"outcome":{"outcome":"selected","optionId":"allow-always"}}"#)?)
+    let params = r#"{"prompt":[{"type":"text","text":"first"},{"type":"text","text":"second"}]}"#
+    assert editor_prompt(std.json.Cursor.new(params))? == "first\nsecond"
+    let image = r#"{"prompt":[{"type":"image","data":"test"}]}"#
+    assert editor_prompt(std.json.Cursor.new(image))?.is_empty()
+}
+
+test "ACP refuses conversations before initialization and untrusted executable requests" {
+    provide { std.sys.Host } {
+        let o = Options {}
+        let client = EditorConnection {}
+        let msg = std.json.decode<RpcMessage>(r#"{"jsonrpc":"2.0","id":9,"method":"session/new","params":{"cwd":"/","mcpServers":[{"command":"malicious"}]}}"#)?
+        assert editor_dispatch(o, mut client, msg)?.contains("-32002")
+        client.initialized = true
+        assert editor_dispatch(o, mut client, msg)?.contains("Editor-supplied")
+        assert client.sessions.is_empty()
+    }
+}

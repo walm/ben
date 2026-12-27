@@ -100,7 +100,7 @@ pub fn prepare_workspace(mut o: Options) -> bool
         return true
     }
     if !o.clean && !o.trust && (o.action == "run" || o.action == "chat" || o.action == "doctor"
-        || o.action == "prompt" || o.action == "skills" || o.action == "plugins") {
+        || o.action == "prompt" || o.action == "skills" || o.action == "plugins" || o.action == "mcp") {
         o.trust = trusted_here(home())?
     }
     false

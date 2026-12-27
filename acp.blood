@@ -1,0 +1,109 @@
+namespace ben
+
+// ACP v1, newline-delimited JSON-RPC on stdio. Session state stays local to
+// this editor connection. Each prompt runs in the same supervised process
+// as an interactive turn, with the editor answering permission requests.
+priv struct EditorSession {
+    id: str,
+    cwd: str,
+    chat: Session = Session {},
+}
+
+priv struct EditorConnection {
+    initialized: bool = false,
+    input: RpcLines = RpcLines {},
+    sessions: Vec<EditorSession> = [],
+    eof: bool = false,
+}
+
+priv fn editor_send(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+priv fn editor_read(mut client: EditorConnection, wait: bool) -> Option<str>
+    needs { std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        if rpc_line(mut client.input, 1_048_576)? is .Some(raw) { return .Some(raw.clone()) }
+        if client.eof || (!wait && !input_ready(0)?) { return .None }
+        if std.sys.Stdio.read_in_max(mut client.input.data, 65_536)? == 0 { client.eof = true }
+    }
+}
+
+priv fn editor_message(raw: str) -> Option<RpcMessage> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let msg = std.json.decode<RpcMessage>(raw) ?? {
+        let code: i64 = if (try std.json.Value.parse(raw)).is_err() { -32700 } else { -32600 }
+        editor_send(rpc_error("null", code, "Invalid JSON-RPC request"))?
+        return .None
+    }
+    if msg.jsonrpc != "2.0" || !(msg.id == .Null || msg.id is .Number { .. } || msg.id is .Str { .. }) {
+        editor_send(rpc_error("null", -32600, "Invalid JSON-RPC request"))?
+        return .None
+    }
+    .Some(move msg)
+}
+
+priv fn editor_prompt(params: std.json.Cursor) -> str fails { std.json.Bad } {
+    let blocks = params.field("prompt")?
+    let text: Vec<str> = []
+    while blocks.next_elem()? is .Some(block) {
+        if block.str_or("type", "")? != "text" { return "" }
+        text.push(block.field("text")?.as_str()?)
+    }
+    std.text.join(text, "\n")
+}
+
+priv fn editor_dispatch(o: Options, mut client: EditorConnection, msg: RpcMessage) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Random }
+    fails { std.sys.IoError } {
+    let id = std.json.encode(msg.id)
+    let raw = std.json.encode(msg.params)
+    let params = std.json.Cursor.new(raw)
+    if msg.method == "initialize" {
+        if client.initialized { return rpc_error(id, -32600, "Already initialized") }
+        if (params.u64_or("protocolVersion", 0) ?? 0) == 0 { return rpc_error(id, -32602, "Missing protocolVersion") }
+        client.initialized = true
+        return rpc_result(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":false,\"promptCapabilities\":{}},\"agentInfo\":{\"name\":\"ben\",\"version\":\"$VERSION\"},\"authMethods\":[]}")
+    }
+    if !client.initialized { return rpc_error(id, -32002, "Initialize before opening a session") }
+    if msg.method == "session/new" {
+        if client.sessions.len() >= 32 { return rpc_error(id, -32000, "Editor session limit reached") }
+        let path = params.str_or("cwd", "") ?? ""
+        if !path.starts_with("/") || path.contains("\0") { return rpc_error(id, -32602, "Expected absolute cwd") }
+        let cwd = std.sys.Fs.resolve(path) ?? return rpc_error(id, -32602, "Unknown workspace")
+        if !plugin_dir(cwd) { return rpc_error(id, -32602, "Expected workspace directory") }
+        if cwd != std.sys.Fs.resolve(".")? && (o.trust || o.yes || !o.pre_bash_hook.is_empty()) {
+            return rpc_error(id, -32602, "Launch Ben in this workspace to apply workspace privileges")
+        }
+        let servers = params.opt_field("mcpServers") ?? return rpc_error(id, -32602, "Invalid mcpServers")
+        if servers is .Some(value) && !(value.decode<Vec<std.json.Value>>() ?? return rpc_error(id, -32602, "Invalid mcpServers")).is_empty() {
+            return rpc_error(id, -32602, "Configure MCP in Ben. Editor-supplied server commands are disabled.")
+        }
+        let key = random_text()?
+        client.sessions.push(EditorSession { id: key.clone(), cwd })
+        return rpc_result(id, "{\"sessionId\":${std.json.encode(key)}}")
+    }
+    if msg.method != "session/prompt" { return rpc_error(id, -32601, "Method not found") }
+    let key = params.str_or("sessionId", "") ?? ""
+    let text = editor_prompt(params) ?? ""
+    if text.trim().is_empty() { return rpc_error(id, -32602, "Expected a non-empty text prompt") }
+    for i in 0..client.sessions.len() {
+        if client.sessions[i].id != key { continue }
+        return editor_turn(o, mut client, i, id, key, text)?
+    }
+    rpc_error(id, -32602, "Unknown sessionId")
+}
+
+pub fn acp(o: Options) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Random }
+    fails { std.sys.IoError } {
+    let client = EditorConnection {}
+    while editor_read(mut client, true)? is .Some(raw) {
+        let .Some(msg) = editor_message(raw)? else { continue }
+        if msg.id == .Null || msg.method.is_empty() { continue }
+        let response = editor_dispatch(o, mut client, msg) catch {
+            std.sys.IoError { kind, .. } => rpc_error(std.json.encode(msg.id), -32603, "Editor request failed: ${kind.message()}")
+        }
+        editor_send(response)?
+    }
+    0
+}

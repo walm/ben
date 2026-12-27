@@ -23,15 +23,23 @@ priv fn mcp_http(server: McpServer, request: str) -> Outcome
         conn.token = std.sys.Env.var(server.bearer_env) ?? ""
         if !valid_secret(conn.token) { return problem("Missing or invalid MCP bearer token.") }
     }
-    let version = mcp_version(conn.post(mcp_init(), "1")?)
+    let version = mcp_version(conn.send(mcp_init(), "1")?)
     if !version.ok { return version }
     conn.version = move version.content
-    let ready = conn.post(MCP_READY, "")?
+    // On stateful servers explicitly release only the session opened above.
+    // A server can reject shutdown with 405. A shutdown failure must never
+    // invite the caller to repeat a completed, side-effecting tool call.
+    defer {
+        if !conn.session.is_empty() {
+            let _ = conn.send("", "") ?? problem("MCP session shutdown failed.")
+        }
+    }
+    let ready = conn.send(MCP_READY, "")?
     if !ready.ok { return ready }
-    conn.post(request, "2")?
+    conn.send(request, "2")?
 }
 
-priv fn McpConnection.post(mut conn: McpConnection, request: str, expected: str) -> Outcome
+priv fn McpConnection.send(mut conn: McpConnection, request: str, expected: str) -> Outcome
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 32_000_000_000
@@ -39,7 +47,10 @@ priv fn McpConnection.post(mut conn: McpConnection, request: str, expected: str)
         "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "4194304", "--proto", "=https,http",
         "--header", "Content-Type: application/json", "--header", "Accept: application/json, text/event-stream",
         "--header", "Expect:", "--url", conn.url.clone(), "--config", "-"]
-    let data = "data-binary = ${std.json.encode(request)}\n"
+    let data = if request.is_empty() {
+        cmd.timeout_ns = 2_000_000_000
+        "request = \"DELETE\"\n"
+    } else { "data-binary = ${std.json.encode(request)}\n" }
     defer std.text.zeroize(mut data)
     if !conn.token.is_empty() { data.push("header = ${std.json.encode("Authorization: Bearer ${conn.token}")}\n") }
     if !conn.version.is_empty() { data.push("header = \"MCP-Protocol-Version: ${conn.version}\"\n") }

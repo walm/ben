@@ -1,0 +1,127 @@
+namespace ben
+
+priv struct EditorTurn {
+    key: str,
+    approval: str = "",
+    streamed: bool = false,
+    tools: Vec<str> = [],
+}
+
+priv fn editor_update(key: str, update: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    editor_send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${std.json.encode(key)},\"update\":$update}}")?
+}
+
+priv fn editor_text(key: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if text.is_empty() { return }
+    editor_update(key, "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}")?
+}
+
+priv fn editor_allow(result: std.json.Value) -> bool {
+    let raw = std.json.encode(result)
+    let choice = std.json.Cursor.new(raw).field("outcome") ?? return false
+    (choice.str_or("outcome", "") ?? "") == "selected" && (choice.str_or("optionId", "") ?? "") == "allow-once"
+}
+
+priv fn editor_progress(mut turn: EditorTurn, frame: Event)
+    needs { std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    match frame.kind {
+        "delta" | "progress" => {
+            editor_text(turn.key, frame.content)?
+            turn.streamed = frame.kind == "delta"
+        }
+        "tool" => {
+            turn.streamed = false
+            // Calls made inside a script have their own previews, but the
+            // coordinator reports only one result for the whole script.
+            if frame.name.starts_with("code → ") { return }
+            let key = random_text()?
+            turn.tools.push(key.clone())
+            let title = std.json.encode(visible("${frame.name} · ${frame.content}"))
+            editor_update(turn.key, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"$key\",\"title\":$title,\"kind\":\"other\",\"status\":\"in_progress\"}")?
+        }
+        "result" => {
+            if turn.tools.is_empty() { return }
+            let key = turn.tools.try_remove(0) ?? return
+            let status = if frame.content.starts_with("ok · ") { "completed" } else { "failed" }
+            editor_update(turn.key, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"$key\",\"status\":\"$status\"}")?
+        }
+        "approval" => {
+            turn.approval = random_text()?
+            let key = if turn.tools.is_empty() { "permission" } else { turn.tools[0].clone() }
+            let title = std.json.encode(visible("${frame.name} · ${frame.content}"))
+            let options = r#"[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"reject-once","name":"Deny","kind":"reject_once"}]"#
+            editor_send("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(turn.approval)},\"method\":\"session/request_permission\",\"params\":{\"sessionId\":${std.json.encode(turn.key)},\"toolCall\":{\"toolCallId\":\"$key\",\"title\":$title},\"options\":$options}}")?
+        }
+        _ => ()
+    }
+}
+
+// While the turn runs accept cancellation and exactly one correlated response
+// to each approval. Never let a prompt or a stale response satisfy an approval.
+priv fn editor_control(mut client: EditorConnection, mut turn: EditorTurn, mut child: std.sys.PipeChild) -> bool
+    needs { std.sys.Process, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    // Bound a burst of input so a busy editor can't starve model output.
+    for _ in 0..32 {
+        let .Some(raw) = editor_read(mut client, false)? else { break }
+        let .Some(msg) = editor_message(raw)? else { continue }
+        if msg.method == "session/cancel" && msg.id == .Null {
+            let session_id = msg.params.get("sessionId") ?? continue
+            if session_id == (std.json.Value.Str { value: turn.key.clone() }) { return true }
+        } else if !msg.method.is_empty() && msg.id != .Null {
+            editor_send(rpc_error(std.json.encode(msg.id), -32000, "A prompt is already running"))?
+        } else if msg.method.is_empty() && !turn.approval.is_empty() && msg.id == (std.json.Value.Str { value: turn.approval.clone() }) {
+            let allow = msg.error == .Null && editor_allow(msg.result)
+            turn.approval = ""
+            child.write_all(if allow { "allow\n" } else { "deny\n" })?
+        }
+    }
+    if client.eof && !turn.approval.is_empty() {
+        turn.approval = ""
+        child.write_all("deny\n")?
+    }
+    false
+}
+
+priv fn editor_turn(o: Options, mut client: EditorConnection, index: u64, id: str, key: str, text: str) -> str
+    needs { std.sys.Clock, std.sys.Process, std.sys.Poll, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    let active = o.clone()
+    active.interactive = true
+    active.json = true
+    active.ephemeral = true
+    let child = start_turn(active, text, client.sessions[index].chat, client.sessions[index].cwd)?
+    defer std.sys.PipeChild.abort(move child)
+    let turn = EditorTurn { key: key.clone() }
+    let lines = RpcLines {}
+    let cancelled = rpc_result(id, r#"{"stopReason":"cancelled"}"#)
+    let stopping = false
+    let stop = std.time.Timer.start()
+    loop {
+        if !stopping && editor_control(mut client, mut turn, mut child)? {
+            stopping = true
+            stop = std.time.Timer.start()
+            child.close_stdin()
+        }
+        if stopping && stop.elapsed_ms() > 1500 { return cancelled }
+        if rpc_line(mut lines, TURN_LIMIT)? is .Some(line) {
+            let frame = std.json.decode<Event>(line) ?? return rpc_error(id, -32603, "Invalid turn event")
+            if frame.kind == "finish" {
+                let result = std.json.decode<TurnResult>(frame.content) ?? return rpc_error(id, -32603, "Invalid turn result")
+                client.sessions[index].chat = move result.session
+                if stopping { return cancelled }
+                if !result.outcome.ok { return rpc_error(id, -32000, visible(result.outcome.content)) }
+                if !turn.streamed { editor_text(key, result.outcome.content)? }
+                return rpc_result(id, r#"{"stopReason":"end_turn"}"#)
+            }
+            if !stopping { editor_progress(mut turn, frame)? }
+            continue
+        }
+        let n = child.read_within(mut lines.data, 25_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            e => fail e
+        }
+        if n == 0 {
+            if stopping { return cancelled }
+            return rpc_error(id, -32603, "Turn disconnected")
+        }
+    }
+}

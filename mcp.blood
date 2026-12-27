@@ -72,8 +72,8 @@ pub fn integration_command(o: Options, kind: str, args: str) -> Outcome
     } else {
         let (tool, raw) = split_command(tail)
         if tool.is_empty() || raw.len() > 262_144 { return problem(help) }
-        let args = if raw.is_empty() { "{}" } else { raw.clone() }
-        let parsed = std.json.Value.parse(args) ?? return problem("Expected a JSON object for tool arguments.")
+        let json_args = if raw.is_empty() { "{}" } else { raw.clone() }
+        let parsed = std.json.Value.parse(json_args) ?? return problem("Expected a JSON object for tool arguments.")
         if !parsed.is_object() { return problem("Expected a JSON object for tool arguments.") }
         mcp_request(2, "tools/call", "{\"name\":${std.json.encode(tool)},\"arguments\":${std.json.encode(parsed)}}")
     }
@@ -159,6 +159,6 @@ priv fn mcp_stdio(server: McpServer, request: str) -> Outcome
     child.close_stdin()
     // Give well-behaved servers a brief opportunity to shut down on EOF.
     let pending = std.bytes.Bytes.new()
-    let _ = try child.read_within(mut pending, 100_000_000)
+    let _ = child.read_within(mut pending, 100_000_000) ?? 0
     result
 }
