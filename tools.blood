@@ -134,7 +134,7 @@ priv fn run_bash(command: str, o: Options) -> Outcome
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
     while true {
-        let n = controlled_read(o, mut child, mut bytes) catch {
+        let n = controlled_read(o, mut child, mut bytes, 60000) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }
         }
         if n == 0 { break }

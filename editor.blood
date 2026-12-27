@@ -328,3 +328,118 @@ test "multiline display keeps logical lines and tracks the caret" {
     let (frame, _) = c.paint_input("❯ ", EditorUi {}, Picker {}, 80, 8)
     assert frame.contains("❯ one\r\n│ two\r\n│ three")
 }
+
+// A running turn owns the terminal. The approval editor is deliberately
+// separate from both the draft and the queue, including bracketed pastes.
+priv struct Followups {
+    queue: Vec<str> = [],
+    draft: Composer = Composer { index: 0 },
+    approval: bool = false,
+    consent: str = "",
+    notice: str = "",
+    scroll: u64 = 0,
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pasting: bool = false,
+}
+
+priv fn busy_key(mut f: Followups, key: str) -> str {
+    if key == "esc" && f.scroll > 0 { f.scroll = 0; return "" }
+    if key == "cancel" || key == "esc" { return "cancel" }
+    if f.approval {
+        if key == "return" {
+            let yes = f.consent == "y" || f.consent == "yes"
+            f.consent = ""
+            f.approval = false
+            return if yes { "allow" } else { "deny" }
+        }
+        if key == "backspace" { f.consent = "" }
+        else if key.starts_with("text:") && f.consent.len() < 4 { f.consent.push(std.text.ascii_lower_str(key[5..].clone())) }
+        return ""
+    }
+    if key == "5~" || key == "1;2A" { f.scroll += 1; return "" }
+    if key == "6~" || key == "1;2B" { f.scroll = f.scroll.saturating_sub(1); return "" }
+    f.notice = ""
+    if key == "return" {
+        let prompt = f.draft.text.trim()
+        if prompt.is_empty() { return "" }
+        if prompt.starts_with("!") || prompt.starts_with("/") {
+            f.notice = "Submit commands after the current turn."
+        } else if f.queue.len() >= 16 { f.notice = "Queue full" }
+        else {
+            f.queue.push(prompt)
+            f.draft = Composer { index: 0 }
+        }
+    } else if key.starts_with("text:") {
+        if f.draft.text.len() + key.len() <= INPUT_BYTES + 5 { f.draft.insert(visible(key[5..])) }
+    } else { f.draft.navigate(key, []) }
+    ""
+}
+
+// Never block on an incomplete escape, UTF-8 scalar or paste while a model
+// is running. Keep the unconsumed suffix across ticks.
+priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    if input_ready(0)? && std.sys.Stdio.read_in_max(mut f.pending, 4096)? == 0 { return "cancel" }
+    if f.pending.len() > INPUT_BYTES + 16 { return "cancel" }
+    let i: u64 = 0
+    let response = ""
+    while i < f.pending.len() {
+        let buf = f.pending.view_of()
+        if f.pasting {
+            let end = "\x1b[201~"
+            let from = i
+            while i + end.len() <= buf.len && !std.bytes.starts_with(buf[i..], end) { i += 1 }
+            if i + end.len() > buf.len { i = from; break }
+            let paste = std.text.from_utf8_lossy(buf[from..i]).replace("\r\n", "\n").replace("\r", "\n")
+            i += end.len()
+            f.pasting = false
+            if !f.approval { let _ = busy_key(mut f, "text:$paste") }
+            continue
+        }
+        let b = buf[i]
+        i += 1
+        let key = ""
+        match b {
+            3 | 4 => key = "cancel"
+            10 | 13 => key = "return"
+            1 => key = "H"
+            5 => key = "F"
+            8 | 127 => key = "backspace"
+            21 => key = "kill"
+            23 => key = "word"
+            27 => {
+                if i == buf.len && input_ready(35_000_000)? { i -= 1; break }
+                if i < buf.len && (buf[i] == 10 || buf[i] == 13) { key = "newline"; i += 1 }
+                else if i < buf.len && (buf[i] == 91 || buf[i] == 79) {
+                    let from = i + 1
+                    i = from
+                    while i < buf.len && buf[i] < 64 && i - from < 32 { i += 1 }
+                    if i == buf.len { i = from - 2; break }
+                    i += 1
+                    key = std.text.from_utf8_lossy(buf[from..i])
+                    if key == "200~" { f.pasting = true; continue }
+                } else { key = "esc" }
+            }
+            _ if b >= 32 => {
+                let from = i - 1
+                let end = from + std.num.max(1, std.text.scalar_len(b))
+                if end > buf.len { i = from; break }
+                key = "text:${std.text.from_utf8_lossy(buf[from..end])}"
+                i = end
+            }
+            _ => continue
+        }
+        response = busy_key(mut f, key)
+        if !response.is_empty() { i = f.pending.len(); break }
+    }
+    if i > 0 {
+        let suffix = std.bytes.Bytes.new()
+        suffix.push_bytes(f.pending.view_of()[i..])
+        f.pending = move suffix
+    }
+    response
+}
+
+priv fn draft_row(f: Followups, width: u64) -> str {
+    let (text, _) = f.draft.frame("› ", width)
+    text
+}

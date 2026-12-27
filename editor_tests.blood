@@ -139,3 +139,29 @@ test "Alt Enter, extended Shift Enter and word editing preserve physical newline
         assert edit_line("❯ ", mut history) == .Some("one\ntwo β\nthree")
     }
 }
+
+test "queued input, unfinished drafts and approvals stay separate" {
+    let f = Followups {}
+    let _ = busy_key(mut f, "text:y")
+    let _ = busy_key(mut f, "return")
+    assert f.queue.len() == 1
+    let _ = busy_key(mut f, "text:later")
+    f.approval = true
+    assert busy_key(mut f, "return") == "deny"
+    assert f.draft.text == "later"
+    f.approval = true
+    let _ = busy_key(mut f, "text:y")
+    assert busy_key(mut f, "return") == "allow"
+    let _ = busy_key(mut f, "5~")
+    assert busy_key(mut f, "esc") == "" && f.scroll == 0
+    assert busy_key(mut f, "esc") == "cancel"
+}
+
+test "queued commands cannot dispatch shell or builtins" {
+    for s in ["!echo test", "  /login", "/code return 1"] {
+        let f = Followups {}
+        let _ = busy_key(mut f, "text:$s")
+        let _ = busy_key(mut f, "return")
+        assert f.queue.is_empty() && f.draft.text == s && !f.notice.is_empty()
+    }
+}

@@ -46,7 +46,7 @@ priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio
     if outcome.ok { event(o, "answer", outcome.content) } else { event(o, "error", outcome.content) }
 }
 
-priv fn handle(mut o: Options, mut session: Session, text: str)
+priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
@@ -113,7 +113,9 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
                 return respond(o, shell(text[1..].clone(), o))
             }
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
-            let result = submit(o, text, mut session)?
+            let result = if o.markdown_width > 0 { run_live(o, text, mut session, mut pending)? }
+                else { submit(o, text, mut session)? }
+            o.image_paths.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
                 return send_output("${model_display(o, result.content)}\n")
             }
@@ -158,18 +160,28 @@ pub fn chat(mut o: Options) -> u8
     }
     recap(o, session)
     let prompt = accent("❯ ")
+    let pending = Followups {}
     let persist = rich && !o.ephemeral
     let history: Vec<str> = if persist { load_inputs() } else { [] }
     loop {
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("") }
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
-        let .Some(raw) = edit_line(prompt, mut history, ui) else { break }
+        let raw = if !pending.queue.is_empty() {
+            let item = pending.queue.try_remove(0) ?? break
+            std.sys.Stdio.eprintln("$prompt${visible(item)}")
+            remember_input(mut history, item)
+            item
+        } else {
+            let initial = pending.draft.text.clone()
+            pending = Followups {}
+            edit_line(prompt, mut history, ui, initial) ?? break
+        }
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
         if persist { let _ = try save_input(raw) }
         if o.markdown_width > 0 { o.markdown_width = answer_width() }
-        handle(mut o, mut session, text) catch {
+        handle(mut o, mut session, text, mut pending) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
         }
     }

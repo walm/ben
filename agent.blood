@@ -26,6 +26,7 @@ priv fn report(o: Options, call: Call, result: Outcome, mut session: Session)
         let end = result.content.find("\n") ?? result.content.len()
         summary.push(" · ${result.content[..end]}")
     }
+    if o.verbose && result.ok && !result.content.is_empty() { summary.push("\n${clipped(result.content, 2048)}") }
     event(o, "result", summary, call.function.name)
     if result.usage is .Some(data) { session.add_usage(data) }
     session.messages.push(result_message(call, result))

@@ -1,0 +1,224 @@
+namespace ben
+
+// The parent alone owns the terminal. It accepts events only from the child
+// it launched, sanitizes untrusted text, and renders Markdown once per reply.
+priv struct LivePane {
+    state: StreamState = StreamState {},
+    painted: bool = false,
+    paging: bool = false,
+    paste: bool = false,
+    streamed: bool = false,
+    answer_seen: bool = false,
+    stopped: bool = false,
+    scrollback: str = "",
+    held: str = "",
+    tool: str = "",
+}
+
+priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
+    if !p.painted { return }
+    let col = std.text.str_width(p.state.preview)
+    let back = if col > 0 { "\x1b[${col}C" } else { "" }
+    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[A\x1b[J\x1b[A$back")
+    p.painted = false
+}
+
+priv fn leave_page(mut p: LivePane) needs { std.sys.Stdio } {
+    if !p.paging { return }
+    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049l")
+    send_output(p.held)
+    p.held = ""
+    p.paging = false
+}
+
+priv fn remember_output(mut p: LivePane, text: str) {
+    p.scrollback.push(text)
+    if p.scrollback.len() > 131_072 {
+        let start = p.scrollback.floor_char_boundary(p.scrollback.len() - 65536)
+        p.scrollback = p.scrollback[start..].clone()
+    }
+}
+
+priv fn display_page(mut p: LivePane, mut f: Followups, cols: u64, rows: u64)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    clear_panel(mut p)
+    if !p.paging {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049h")?
+        p.paging = true
+    }
+    let width = cols.saturating_sub(1)
+    let size = std.num.max(1, rows.saturating_sub(2))
+    let lines = visible(p.scrollback).replace("\t", "  ").split("\n")
+    f.scroll = std.num.min(f.scroll, 1 + lines.len() / size)
+    let end = std.num.max(std.num.min(size, lines.len()), lines.len().saturating_sub(f.scroll * size))
+    let out = "\x1b[H\x1b[2J"
+    for i in end.saturating_sub(size)..end { out.push("${fit_row(lines[i], width)}\r\n") }
+    out.push(fit_row("  PgUp/PgDn scroll · Esc return to live output", width))
+    std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
+}
+
+priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
+    needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let size = std.sys.Tty.winsize(stdin) ?? return
+    let width = size.cols.to_u64().saturating_sub(1)
+    if size.rows < 3 || width < 4 { return }
+    if !p.paste {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")?
+        p.paste = true
+    }
+    if f.scroll > 0 { return display_page(mut p, mut f, width + 1, size.rows.to_u64())? }
+    leave_page(mut p)
+    clear_panel(mut p)
+    let activity = if p.tool.is_empty() { "Working" } else { p.tool.clone() }
+    let info = if f.approval { "  Allow once? [y/N] ${visible(f.consent)}" }
+        else if p.stopped { "  Interrupting…" }
+        else if !f.notice.is_empty() { "  ${f.notice}" }
+        else { "  $activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
+    let draft = if f.approval || p.stopped { "" } else { draft_row(f, width + 1) }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\r\n${fit_row(info, width)}\r\n$draft")?
+    p.painted = true
+}
+
+priv fn render_live(mut p: LivePane, text: str) needs { std.sys.Stdio } {
+    if text.is_empty() { return }
+    clear_panel(mut p)
+    let raw = text.replace("\n", "\r\n")
+    if p.paging { p.held.push(raw) } else { send_output(raw) }
+}
+
+priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys.Env } {
+    if !p.streamed { return }
+    clear_panel(mut p)
+    let tail = live_markdown(mut p.state, "", true)
+    render_live(mut p, tail)
+    p.state = StreamState { markdown: markdown_for(o) }
+    p.streamed = false
+}
+
+priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
+    needs { std.sys.Stdio, std.sys.Env } {
+    if msg.kind == "delta" {
+        remember_output(mut p, msg.content)
+        p.streamed = true
+        p.answer_seen = true
+        clear_panel(mut p)
+        let text = live_markdown(mut p.state, msg.content)
+        render_live(mut p, text)
+        return
+    }
+    finish_delta(mut p, o)
+    let name = visible(msg.name).replace("\n", " ")
+    let content = visible(msg.content)
+    let text = match msg.kind {
+        "approval" => {
+            leave_page(mut p)
+            f.scroll = 0
+            f.consent = ""
+            f.approval = true
+            "  $name  $content"
+        }
+        "tool" => {
+            p.answer_seen = false
+            p.tool = name.clone()
+            if o.verbose { "  › $name  $content" } else { return }
+        }
+        "result" => {
+            p.tool = ""
+            if o.verbose { "    ↳ $content" }
+            else { fit_row("  › $name  ${content.replace("\n", " ")}", o.markdown_width) }
+        }
+        "progress" => model_display(o, content).trim_end()
+        _ => return
+    }
+    remember_output(mut p, "\n$name $content\n")
+    render_live(mut p, "$text\n")
+}
+
+priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd)
+    -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll }
+    fails { std.sys.IoError } {
+    let p = LivePane { state: StreamState { markdown: markdown_for(o) } }
+    defer {
+        clear_panel(mut p)
+        leave_page(mut p)
+        if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
+        f.approval = false
+        f.consent = ""
+        f.scroll = 0
+    }
+    for i in session.messages.len().saturating_sub(40)..session.messages.len() {
+        let m = session.messages[i]
+        if m.role != "tool" { remember_output(mut p, "${m.role} · ${m.content}\n") }
+    }
+    let timer = std.time.Timer.start()
+    let paint: u64 = 160
+    let deadline: u64 = 0
+    let bytes = std.bytes.Bytes.new()
+    let start: u64 = 0
+    loop {
+        let now = timer.elapsed_ms()
+        if p.stopped && now >= deadline { fail std.sys.io(.TimedOut, "Interrupted turn") }
+        if !p.stopped && (f.pending.len() > 0 || input_ready(0)?) {
+            let action = poll_keys(mut f)?
+            if action == "cancel" {
+                child.close_stdin()
+                p.stopped = true
+                f.approval = false
+                f.queue.clear()
+                f.scroll = 0
+                deadline = now + 2500
+            } else if !action.is_empty() {
+                child.write_all("$action\n")?
+            }
+            paint = 0
+        }
+        if now >= paint {
+            draw_panel(mut p, mut f, stdin, now)?
+            paint = now + 250
+        }
+        let before = bytes.len()
+        let n = child.read_within(mut bytes, 25_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            e => fail e
+        }
+        if n == 0 { return problem("Turn disconnected.") }
+        if bytes.len() > TURN_LIMIT { fail std.sys.io(.Invalid, "Turn result exceeds transport limit") }
+        for i in before..bytes.len() {
+            if bytes.view_of()[i] != 10 { continue }
+            let msg = std.json.decode_bytes<Event>(bytes.view_of()[start..i]) ?? fail std.sys.io(.Invalid, "Turn event")
+            start = i + 1
+            if msg.kind == "finish" {
+                let result = std.json.decode<TurnResult>(msg.content) ?? fail std.sys.io(.Invalid, "Turn result")
+                session = move result.session
+                let streamed = p.answer_seen
+                finish_delta(mut p, o)
+                if p.stopped { return problem("Interrupted. Queued prompts cleared.") }
+                if streamed && result.outcome.ok { return Outcome { ok: true, content: "" } }
+                return result.outcome
+            }
+            if !p.stopped {
+                live_event(mut p, mut f, msg, o)
+                if f.approval || p.paste { paint = 0 }
+            }
+        }
+        if start == bytes.len() { bytes.clear(); start = 0 }
+    }
+}
+
+priv fn run_live(o: Options, text: str, mut session: Session, mut f: Followups) -> Outcome
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll }
+    fails { std.sys.IoError } {
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let saved = std.sys.Tty.raw_mode(stdin)?
+    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+    let active = o.clone()
+    active.interactive = true
+    let child = start_turn(active, text, session)?
+    let result = drive_turn(o, mut session, mut f, mut child, stdin) catch {
+        e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
+    }
+    let info = std.sys.PipeChild.close(move child)?
+    if info.status != std.sys.Exit.Code(0) { return problem("Turn failed. ${clipped(info.stderr, 500)}") }
+    result
+}

@@ -65,10 +65,12 @@ priv fn interrupted(o: Options) -> bool needs { std.sys.Poll } {
     input_ready(0) ?? true
 }
 
-priv fn controlled_read(o: Options, mut child: std.sys.PipeChild, mut bytes: std.bytes.Bytes) -> u64
+priv fn controlled_read(o: Options, mut child: std.sys.PipeChild, mut bytes: std.bytes.Bytes, max_ms: u64 = 130_000) -> u64
     needs { std.sys.Process, std.sys.Poll } fails { std.sys.IoError } {
     if !o.control { return child.read_some(mut bytes)? }
-    loop {
+    // A command budget timeout also returns TimedOut. Bound the total
+    // number of polling intervals even after that deadline has expired.
+    for _ in 0..(max_ms / 50 + 1) {
         if interrupted(o) { fail std.sys.io(.Other { code: std.os.ECANCELED }, "Interrupted") }
         let count = child.read_within(mut bytes, 50_000_000) catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue
@@ -76,4 +78,5 @@ priv fn controlled_read(o: Options, mut child: std.sys.PipeChild, mut bytes: std
         }
         return count
     }
+    fail std.sys.io(.TimedOut, "Child timed out")
 }
