@@ -1,0 +1,35 @@
+namespace ben
+
+test "inline Markdown keeps punctuation, Unicode and nested emphasis" {
+    let source = "Read **this _first_** or *that* and ~~skip~~ __old__ 👋."
+    assert md_inline(source, false) == "Read this first or that and skip old 👋."
+    assert md_inline("***both*** and **strong *inside***", false) == "both and strong inside"
+    assert md_inline("**✓** _語_ · *α*", false) == "✓ 語 · α"
+    let heading = md_inline("Run `this` again", true, "1;36")
+    assert heading == "\x1b[1;36mRun \x1b[1;36;33mthis\x1b[0m\x1b[1;36m again\x1b[0m"
+    assert md_inline("**a** *b* ~~c~~", true) == "\x1b[1ma\x1b[0m \x1b[3mb\x1b[0m \x1b[9mc\x1b[0m"
+}
+
+test "inline code and escaped markers remain literal" {
+    assert md_inline("Try `**raw** _a_ [b](c)`, `` a ` b ``.", false) == "Try **raw** _a_ [b](c), a ` b."
+    assert md_inline("**a `**` b**", false) == "a ** b"
+    assert md_inline(r#"\*a\* \_b\_ \[c\](x) \| \`x\`"#, false) == "*a* _b_ [c](x) | `x`"
+    assert md_inline("Use `` ` `` here", false) == "Use ` here"
+}
+
+test "links show their actual destination and never introduce model-provided control sequences" {
+    let source = "[**docs**](https://example.com/a_(b)) and [local](src/main.blood)"
+    assert md_inline(source, false) == "docs (https://example.com/a_(b)) and local (src/main.blood)"
+    let trap = "[ok](https://example.invalid/\x1b]8;;evil\x07) \x1b[2J"
+    let color = md_inline(trap, true)
+    assert color.contains("https://example.invalid/") && !color.contains("\x1b]") && !color.contains("\x1b[2J")
+    assert !md_inline(trap, false, "1;36").contains("\x1b")
+}
+
+test "unmatched markers, identifiers, path globs and math stay intact" {
+    for s in ["a * b * c", "x*y*z", "a_b_c", "src/**/mod.rs", "/tmp/_name_/file", "echo *.txt *.go", "a **open", "`pending", "x [link](url", "[x] y", "~~half~", "git diff --stat"] {
+        assert md_inline(s, false) == s
+    }
+    let many = std.text.repeat("[x](", 4096)
+    assert md_inline(many, false) == many
+}
