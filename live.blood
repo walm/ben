@@ -4,7 +4,7 @@ namespace ben
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
     state: StreamState = StreamState {},
-    mode: str,
+    mode: ApprovalMode,
     painted: bool = false,
     asking: bool = false,
     paging: bool = false,
@@ -94,7 +94,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     leave_page(mut p)
     clear_panel(mut p)
     if f.approval {
-        let question = approval_input(width, f.consent, p.state.markdown.color)
+        let question = approval_input(width, f.consent, p.state.markdown.color, p.mode)
         std.sys.Stdio.write_err_bytes_no_sigpipe(question)?
         p.asking = true
         return
@@ -165,7 +165,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
         "tool" => {
             p.answer_seen = false
             p.tool = name.clone()
-            if o.verbose && !has_approval_preview(o, name) { "  › $name  $content" } else { return }
+            if o.verbose && !has_approval_preview(p.mode, name) { "  › $name  $content" } else { return }
         }
         "result" => {
             p.tool = ""
@@ -179,11 +179,12 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
     render_live(mut p, "$text\n")
 }
 
-priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: str)
+priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
-    let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode: mode.clone() }
+    let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode }
     defer {
+        if !(p.mode is .ReadOnly) { o.yes = p.mode is .Auto }
         clear_panel(mut p)
         leave_page(mut p)
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
@@ -204,7 +205,7 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
         let now = timer.elapsed_ms()
         if p.stopped && now >= deadline { fail std.sys.io(.TimedOut, "Interrupted turn") }
         if !p.stopped && (f.pending.len() > 0 || input_ready(0)?) {
-            let action = poll_keys(mut f)?
+            let action = poll_keys(mut f, mut p.mode)?
             if p.asking && !action.is_empty() {
                 let decision = approval_decision(action, p.state.markdown.color)
                 render_live(mut p, decision)
@@ -254,8 +255,9 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
                 // child. Consume type-ahead as a draft before *showing* the
                 // confirmation. Only subsequent keystrokes can approve it.
                 if msg.kind == "approval" {
+                    let automatic = p.mode is .Auto
                     while input_ready(0)? {
-                        if poll_keys(mut f)? == "cancel" {
+                        if poll_keys(mut f, mut p.mode)? == "cancel" {
                             child.close_stdin()
                             p.stopped = true
                             f.queue.clear()
@@ -264,6 +266,13 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
                         }
                     }
                     if p.stopped { continue }
+                    // A request received in ask mode always gets its own
+                    // decision, even if Shift+Tab arrived with type-ahead.
+                    if automatic && p.mode is .Auto {
+                        child.write_all("allow\n")?
+                        paint = 0
+                        continue
+                    }
                     f.pending.clear()
                 }
                 live_event(mut p, mut f, msg, o)
@@ -275,7 +284,7 @@ priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child
     }
 }
 
-priv fn run_live(o: Options, text: str, mut session: Session, mut f: Followups) -> Outcome
+priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups) -> Outcome
     needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
@@ -284,8 +293,12 @@ priv fn run_live(o: Options, text: str, mut session: Session, mut f: Followups) 
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     let active = o.clone()
     active.interactive = true
+    // Let the terminal decide each request with the current setting. A
+    // worker that inherited --yes could not be switched back mid-turn.
+    active.yes = false
     let child = start_turn(active, text, session)?
-    let result = drive_turn(o, mut session, mut f, mut child, stdin, saved, approval_mode(o, text)) catch {
+    let mode = approval_mode(o, text)
+    let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?

@@ -53,12 +53,13 @@ test "approval stays at the right edge before optional labels and statistics" {
         model: "model", tags: "sandbox · code mode · workers",
         metrics: Metrics { context: 12345, speed: "25.6", elapsed_ms: 432, cost: "0.01" },
     }
-    for mode in ["ask before changes", "auto-approve", "read only"] {
-        ui.mode = mode.clone()
+    for mode in [ApprovalMode.Ask, ApprovalMode.Auto, ApprovalMode.ReadOnly] {
+        ui.mode = mode
+        let label = mode_label(mode)
         for width in 0..128 {
             let line = status_line(ui, width)
             assert std.text.str_width(line) == width
-            if width >= mode.len() { assert line.trim_end().ends_with(mode) }
+            if width >= label.len() { assert line.trim_end().ends_with(label) }
             if width >= 32 { assert line.contains("model") }
         }
     }
@@ -66,10 +67,10 @@ test "approval stays at the right edge before optional labels and statistics" {
 
 test "red applies only to auto-approve, and read-only skills take precedence" {
     let o = Options { yes: true }
-    assert approval_mode(Options {}) == "ask before changes"
-    assert approval_mode(o, "/build run tests") == "auto-approve"
+    assert approval_mode(Options {}) is .Ask
+    assert approval_mode(o, "/build run tests") is .Auto
     for task in ["/review test", "/plan", "$$design layout"] {
-        assert approval_mode(o, task) == "read only"
+        assert approval_mode(o, task) is .ReadOnly
     }
     let ui = EditorUi { model: "model", mode: approval_mode(o), color: true }
     assert status_line(ui, 60).ends_with("\x1b[31mauto-approve\x1b[0m ")
@@ -78,5 +79,5 @@ test "red applies only to auto-approve, and read-only skills take precedence" {
     ui.color = true
     o.read_only = true
     ui.mode = approval_mode(o)
-    assert ui.mode == "read only" && !status_line(ui, 60).contains("\x1b[31m")
+    assert ui.mode is .ReadOnly && !status_line(ui, 60).contains("\x1b[31m")
 }

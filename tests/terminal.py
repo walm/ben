@@ -151,6 +151,17 @@ class TerminalTest(unittest.TestCase):
                 self.assertNotRegex(banner, labels)
                 status = prompt.partition(b"fixture-model")[2]
                 self.assertEqual(re.findall(labels, status), [mode])
+                self.assertEqual(b"Shift+Tab" in prompt, mode != b"read only")
+                other = {b"ask before changes": b"auto-approve",
+                         b"auto-approve": b"ask before changes",
+                         b"read only": b"read only"}[mode]
+                for expected in [other, mode]:
+                    frame = send(b"\x1b[Z", expected)
+                    self.assertEqual(re.findall(labels, frame), [expected])
+                    if color and expected == b"auto-approve":
+                        self.assertRegex(frame, red)
+                    else:
+                        self.assertNotRegex(frame, red)
                 if mode == b"auto-approve" and color:
                     self.assertRegex(status, red)
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 35, 0, 0))

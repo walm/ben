@@ -61,6 +61,7 @@ test "file keys in a single read fill the draft before sending" {
         std.sys.Fs.make_dir_all("lib")?
         std.sys.write_text("lib/sample.py", "sample")?
         let history: Vec<str> = []
+        let ui = EditorUi {}
         for (keys, expected) in [
             ("@smp\tand @py\rplease\r", "@lib/sample.py and @lib/sample.py please"),
             ("@smp\x1b\x1b[F\r", "@smp"),
@@ -71,7 +72,7 @@ test "file keys in a single read fill the draft before sending" {
             ("@smp\n\n", "@lib/sample.py "),
         ] {
             std.sys.Stdio.Capture.feed_text(keys)
-            assert edit_line("❯ ", mut history) == .Some(expected.clone())
+            assert edit_line("❯ ", mut history, mut ui) == .Some(expected.clone())
         }
     }
 }

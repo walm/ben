@@ -6,19 +6,38 @@ priv struct EditorUi {
     model: str = "",
     metrics: Metrics = Metrics {},
     tags: str = "",
-    mode: str = "ask before changes",
+    mode: ApprovalMode = .Ask,
     skills: str = "",
     color: bool = false,
     plain: bool = false,
 }
 
-priv fn approval_mode(o: Options, task: str = "") -> str {
-    if o.read_only { return "read only" }
+@derive(Copy, Eq)
+priv enum ApprovalMode { Ask, Auto, ReadOnly }
+
+priv fn approval_mode(o: Options, task: str = "") -> ApprovalMode {
+    if o.read_only { return .ReadOnly }
     if task.starts_with("/") || task.starts_with("$") {
         let (name, _) = split_command(task[1..].clone())
-        if read_only_skill(name) { return "read only" }
+        if read_only_skill(name) { return .ReadOnly }
     }
-    if o.yes { "auto-approve" } else { "ask before changes" }
+    if o.yes { .Auto } else { .Ask }
+}
+
+priv fn mode_label(mode: ApprovalMode) -> str {
+    match mode {
+        .Ask => "ask before changes"
+        .Auto => "auto-approve"
+        .ReadOnly => "read only"
+    }
+}
+
+priv fn switch_approval(mode: ApprovalMode) -> ApprovalMode {
+    match mode {
+        .Ask => .Auto
+        .Auto => .Ask
+        .ReadOnly => .ReadOnly
+    }
 }
 
 priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, std.sys.Fs } {
@@ -76,11 +95,11 @@ priv fn count_label(n: u64) -> str {
 
 // Reserve the right edge before fitting any optional fields. Measure only
 // plain text so changing the warning color cannot change the layout.
-priv fn mode_suffix(mode: str, width: u64, color: bool) -> (str, u64) {
+priv fn mode_suffix(mode: ApprovalMode, width: u64, color: bool) -> (str, u64) {
     if width == 0 { return ("", 0) }
-    let text = fit_row(mode, width)
+    let text = fit_row(mode_label(mode), width)
     let free = width - std.text.str_width(text)
-    let label = tint(text, if mode == "auto-approve" { "31" } else { "2" }, color)
+    let label = tint(text, if mode is .Auto { "31" } else { "2" }, color)
     if free < 8 { return ("${std.text.repeat(" ", free)}$label", 0) }
     (" $label ", free - 2)
 }

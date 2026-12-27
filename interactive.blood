@@ -121,7 +121,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 return respond(o, shell(text[1..].clone(), o))
             }
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
-            let result = if o.markdown_width > 0 { run_live(o, text, mut session, mut pending)? }
+            let result = if o.markdown_width > 0 { run_live(mut o, text, mut session, mut pending)? }
                 else { submit(o, text, mut session)? }
             o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
@@ -154,7 +154,7 @@ pub fn chat(mut o: Options) -> u8
     let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
     if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = answer_width() }
-    let info = if rich { "/h help   /q quit" } else { "${approval_mode(o)}   ·   ${visible(o.model)}" }
+    let info = if rich { "/h help   /q quit" } else { "${mode_label(approval_mode(o))}   ·   ${visible(o.model)}" }
     std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $info")
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
         std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
@@ -179,7 +179,8 @@ pub fn chat(mut o: Options) -> u8
             remember_input(mut history, item)
             item
         } else {
-            let input = edit_line(prompt, mut history, ui, move pending) ?? break
+            let input = edit_line(prompt, mut history, mut ui, move pending) ?? break
+            if rich && !o.read_only { o.yes = ui.mode is .Auto }
             pending = Followups {}
             input
         }

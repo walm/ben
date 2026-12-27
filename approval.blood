@@ -6,8 +6,8 @@ priv fn approval_yes(answer: str) -> bool {
 
 // These actions get a full preview when Ben asks for permission. Avoid
 // printing a second, truncated JSON representation directly above it.
-priv fn has_approval_preview(o: Options, name: str) -> bool {
-    if o.yes || o.read_only { return false }
+priv fn has_approval_preview(mode: ApprovalMode, name: str) -> bool {
+    if !(mode is .Ask) { return false }
     match name {
         "bash" | "write" | "edit" | "code → bash" | "code → write" | "code → edit" => true
         _ => false
@@ -86,7 +86,7 @@ priv fn approval_question(width: u64, consent: str, color: bool) -> (str, u64) {
 
 // The cursor belongs on the question even though the shortcuts are drawn
 // below it. A redraw can erase both rows from that same anchor.
-priv fn approval_input(width: u64, consent: str, color: bool) -> str {
+priv fn approval_input(width: u64, consent: str, color: bool, mode: ApprovalMode = .Ask) -> str {
     let (row, cursor) = approval_question(width, consent, color)
     let yes = approval_yes(consent)
     let hint = if width >= 52 {
@@ -103,9 +103,19 @@ priv fn approval_input(width: u64, consent: str, color: bool) -> str {
     } else {
         let keys = if width >= 33 && consent.is_empty() { "  y ↵ Allow   ↵ Deny   Esc Stop" }
             else if yes { "  Enter to allow" } else { "  Enter to deny" }
-        if width < std.text.str_width(keys) { return row }
-        tint(keys, "2", color)
+        if width < std.text.str_width(keys) { "" } else { tint(keys, "2", color) }
     }
+    if mode is .Auto {
+        let (label, room) = mode_suffix(mode, width, color)
+        let note = if room >= 14 { "Next actions ·" } else if room >= 6 { "Next ·" } else { "" }
+        let gap = room - std.text.str_width(note)
+        if gap >= cursor + 2 {
+            row.push("${std.text.repeat(" ", gap - cursor)}$note$label")
+        } else {
+            hint = "${std.text.repeat(" ", gap)}$note$label"
+        }
+    }
+    if hint.is_empty() { return row }
     "$row\r\n$hint\x1b[A\r\x1b[${cursor}C"
 }
 

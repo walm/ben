@@ -44,3 +44,15 @@ test "approval shortcuts describe what Enter will do and return to the answer" {
     assert !approval_input(12, "", false).contains("\n")
     assert approval_decision("deny", false).contains("Denied")
 }
+
+test "switching to auto shows the next mode alongside the pending question" {
+    let panel = approval_input(79, "", true, .Auto)
+    assert panel.contains("Allow once? [y/N]") && panel.contains("  Deny")
+    assert panel.contains("Next actions · \x1b[31mauto-approve\x1b[0m")
+    for width in 12..100 {
+        let input = approval_input(width, "yes", false, .Auto)
+        assert input.contains("[y/N]") && input.contains("auto-approve")
+        let body = input.split("\x1b")[0]
+        for line in body.split("\r\n") { assert std.text.str_width(line) <= width }
+    }
+}

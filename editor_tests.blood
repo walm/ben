@@ -23,11 +23,42 @@ test "composer uses grapheme boundaries for movement and deletion" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
+        let ui = EditorUi {}
         std.sys.Stdio.Capture.feed_text("β👩‍💻X\x1b[D\x7fhi\x1b[Cø\x1b[H>\x1b[F!\r")
-        assert edit_line("» ", mut history) == .Some(">βhiXø!")
+        assert edit_line("» ", mut history, mut ui) == .Some(">βhiXø!")
         assert history.len() == 1
         let log = std.sys.Stdio.Capture.stderr_text()?
         assert log.starts_with("<raw>\x1b[?2004h") && log.ends_with("\x1b[?2004l\r\n<restore>")
+    }
+}
+
+test "Shift+Tab toggles approvals without changing the draft or cursor" {
+    provide { EditorTest } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = []
+        let ui = EditorUi {}
+        for key in ["\x1b[Z", "\x1b[1;2Z", "\x1b[9;2u", "\x1b[27;2;9~"] {
+            std.sys.Stdio.Capture.feed_text("drft\x1b[D\x1b[D${key}a\r")
+            assert edit_line("❯ ", mut history, mut ui) == .Some("draft")
+            assert ui.mode is .Auto
+            std.sys.Stdio.Capture.feed_text("/mo${key}\t\r")
+            assert edit_line("❯ ", mut history, mut ui) == .Some("/model")
+            assert ui.mode is .Ask
+        }
+    }
+}
+
+test "pasting a shortcut or typing Z cannot enable auto-approve" {
+    provide { EditorTest } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = []
+        let ui = EditorUi {}
+        std.sys.Stdio.Capture.feed_text("Z\x1b[200~\x1b[Z\x1b[201~\r")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("Z�[Z")
+        assert ui.mode is .Ask
+        std.sys.Stdio.Capture.feed_text("Z\x1bOZ\r")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("Z")
+        assert ui.mode is .Ask
     }
 }
 
@@ -35,13 +66,14 @@ test "history navigation preserves drafts and avoids adjacent duplicates" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = ["one", "two"]
+        let ui = EditorUi {}
         std.sys.Stdio.Capture.feed_text("draft\x1b[A\x1b[A\x1b[B\x1b[B\n")
-        assert edit_line("» ", mut history) == .Some("draft")
+        assert edit_line("» ", mut history, mut ui) == .Some("draft")
         std.sys.Stdio.Capture.feed_text("\x1b[A\r")
-        assert edit_line("» ", mut history) == .Some("draft")
+        assert edit_line("» ", mut history, mut ui) == .Some("draft")
         assert history.len() == 3
         std.sys.Stdio.Capture.feed_text("\x1b[A\x1b[A\r")
-        assert edit_line("» ", mut history) == .Some("two")
+        assert edit_line("» ", mut history, mut ui) == .Some("two")
     }
 }
 
@@ -49,9 +81,10 @@ test "bracketed paste keeps multiline content in a single prompt" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
+        let ui = EditorUi {}
         let body = std.text.repeat("語", 1600)
         std.sys.Stdio.Capture.feed_text("\x1b[200~$body\r\nnext\tline\r\x1b[201~!\r")
-        assert edit_line("» ", mut history) == .Some("$body\nnext\tline\n!")
+        assert edit_line("» ", mut history, mut ui) == .Some("$body\nnext\tline\n!")
     }
 }
 
@@ -60,8 +93,9 @@ test "Ctrl-C cancels and EOF or Ctrl-D exits with the terminal restored" {
         provide { EditorTest } {
             std.sys.Stdio.Capture.set_tty(true)
             let history: Vec<str> = []
+            let ui = EditorUi {}
             std.sys.Stdio.Capture.feed_text(s)
-            let result = edit_line("» ", mut history)
+            let result = edit_line("» ", mut history, mut ui)
             if s.ends_with("\x03") { assert result == .Some("") }
             else { assert result.is_none() }
             assert history.is_empty()
@@ -73,9 +107,10 @@ test "Ctrl-C cancels and EOF or Ctrl-D exits with the terminal restored" {
 test "noninteractive input consumes one line without raw mode or history" {
     provide { EditorTest } {
         let history: Vec<str> = []
+        let ui = EditorUi {}
         std.sys.Stdio.Capture.feed_text("one\ntwo\n")
-        assert edit_line("", mut history) == .Some("one\n")
-        assert edit_line("", mut history) == .Some("two\n")
+        assert edit_line("", mut history, mut ui) == .Some("one\n")
+        assert edit_line("", mut history, mut ui) == .Some("two\n")
         assert std.sys.Stdio.Capture.stderr_text()? == ""
         assert history.is_empty()
     }
@@ -97,7 +132,7 @@ test "Tab completes commands, tool switches and skills without dispatching them"
             ("hello\t\r", "hello"),
         ] {
             std.sys.Stdio.Capture.feed_text(keys)
-            assert edit_line("❯ ", mut history, ui) == .Some(expected.clone())
+            assert edit_line("❯ ", mut history, mut ui) == .Some(expected.clone())
         }
     }
 }
@@ -106,10 +141,11 @@ test "Escape restores history arrows and selecting history preserves slash draft
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = ["earlier", "/q"]
+        let ui = EditorUi {}
         std.sys.Stdio.Capture.feed_text("/mo\x1b\x1b[A\x1b[A\x1b[B\x1b[B\r")
-        assert edit_line("❯ ", mut history) == .Some("/mo")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("/mo")
         std.sys.Stdio.Capture.feed_text("/help\x1b[A\x1b[A\r")
-        assert edit_line("❯ ", mut history) == .Some("/q")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("/q")
     }
 }
 
@@ -117,8 +153,9 @@ test "raw editor removes prompt decorations on submit and leaves stdout clean" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
+        let ui = EditorUi { model: "test-model" }
         std.sys.Stdio.Capture.feed_text("/q\r")
-        assert edit_line("❯ ", mut history, EditorUi { model: "test-model" }) == .Some("/q")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("/q")
         let log = std.sys.Stdio.Capture.stderr_text()?
         assert log.contains("test-model") && log.contains("ctx —") && log.contains("tok/s")
         assert log.ends_with("\r\x1b[J❯ /q\x1b[?2004l\r\n<restore>")
@@ -130,8 +167,9 @@ test "plain terminal skips the menu, status, escape sequences and raw mode" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
+        let ui = EditorUi { model: "test-model", plain: true }
         std.sys.Stdio.Capture.feed_text("/q\n")
-        assert edit_line("> ", mut history, EditorUi { model: "test-model", plain: true }) == .Some("/q\n")
+        assert edit_line("> ", mut history, mut ui) == .Some("/q\n")
         assert std.sys.Stdio.Capture.stderr_text()? == "> "
     }
 }
@@ -140,8 +178,9 @@ test "Alt Enter, extended Shift Enter and word editing preserve physical newline
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
+        let ui = EditorUi {}
         std.sys.Stdio.Capture.feed_text("drop\x15one\x1b\rtwo word\x17β\x1b[13;2uthree\r")
-        assert edit_line("❯ ", mut history) == .Some("one\ntwo β\nthree")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("one\ntwo β\nthree")
     }
 }
 

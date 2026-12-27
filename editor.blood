@@ -10,7 +10,7 @@ priv struct Composer {
 }
 
 /// The prompt occupies two terminal cells, excluding color escapes.
-priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}, move initial: Followups = Followups {}) -> Option<str>
+priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi, move initial: Followups = Followups {}) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
@@ -19,7 +19,7 @@ priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, saved, prompt, history, ui, mut initial.draft, mut initial.files) ?? return .None
+    let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files) ?? return .None
     if input is .Some(value) {
         remember_input(mut history, value)
     }
@@ -53,6 +53,14 @@ priv fn input_ready(timeout: u64) -> bool needs { std.sys.Poll } fails { std.sys
     std.sys.Poll.wait(mut queue, mut events, .Some(timeout))? > 0
 }
 
+// Only recognize Shift+Tab in CSI sequences, including modified Tab events.
+priv fn escape_key(prefix: u8, move key: str) -> str {
+    if prefix == 91 && (key == "Z" || key == "1;2Z" || key == "9;2u" || key == "27;2;9~") {
+        return "shift-tab"
+    }
+    move key
+}
+
 priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     // A standalone Escape has no terminating byte. Only wait for a possible
     // arrow / bracketed-paste sequence when the read buffer is exhausted.
@@ -76,7 +84,7 @@ priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sy
         seq.push_byte(b)
         if b >= 64 && b < 127 { break }
     }
-    seq.to_str() ?? ""
+    escape_key(first, seq.to_str() ?? "")
 }
 
 priv fn KeyInput.paste(mut keys: KeyInput) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -217,7 +225,10 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
     }
     let width = cols.saturating_sub(1)
     if c.text.is_empty() && cols >= 16 {
-        let ghost = if cols >= 65 { "Ask Ben anything  ·  @ files  ·  / commands  ·  Ctrl+G editor" }
+        let ghost = if cols >= 80 && !(ui.mode is .ReadOnly) {
+                "Ask Ben anything · @ files · / commands · Ctrl+G editor · Shift+Tab approvals"
+            }
+            else if cols >= 65 { "Ask Ben anything  ·  @ files  ·  / commands  ·  Ctrl+G editor" }
             else if cols >= 44 { "@ files  ·  / commands  ·  Ctrl+G editor" }
             else if cols >= 26 { "@ files  ·  / commands" }
             else { "/ commands" }
@@ -256,7 +267,7 @@ priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
     true
 }
 
-priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, ui: EditorUi, mut c: Composer, mut files: FileMenu) -> Option<str>
+priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, mut ui: EditorUi, mut c: Composer, mut files: FileMenu) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     c.index = history.len()
     let keys = KeyInput {}
@@ -311,6 +322,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = keys.escape()?
+                if seq == "shift-tab" { ui.mode = switch_approval(ui.mode); continue }
                 if file_key(mut files, mut c, seq) { picker = Picker {}; continue }
                 if seq == "esc" {
                     picker = Picker { hidden: true }
@@ -400,7 +412,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
 
 // Never block on an incomplete escape, UTF-8 scalar or paste while a model
 // is running. Keep the unconsumed suffix across ticks.
-priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode) -> str needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     if input_ready(0)? && std.sys.Stdio.read_in_max(mut f.pending, 4096)? == 0 { return "cancel" }
     if f.pending.len() > INPUT_BYTES + 16 { return "cancel" }
     let i: u64 = 0
@@ -443,7 +455,7 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll, 
                     while i < buf.len && buf[i] < 64 && i - from < 32 { i += 1 }
                     if i == buf.len { i = from - 2; break }
                     i += 1
-                    key = std.text.from_utf8_lossy(buf[from..i])
+                    key = escape_key(buf[from - 1], std.text.from_utf8_lossy(buf[from..i]))
                     if key == "200~" { f.pasting = true; continue }
                 } else { key = "esc" }
             }
@@ -455,6 +467,13 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll, 
                 i = end
             }
             _ => continue
+        }
+        if key == "shift-tab" {
+            if f.scroll == 0 {
+                mode = switch_approval(mode)
+                f.notice = ""
+            }
+            continue
         }
         if !f.approval && f.scroll == 0 && file_key(mut f.files, mut f.draft, key) {
             f.notice = ""

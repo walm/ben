@@ -54,7 +54,7 @@ pub fn event(o: Options, kind: str, content: str, name: str = "", usage: Option<
     } else if kind == "answer" {
         let text = if std.sys.Stdio.is_tty(1) { visible(content) } else { content.clone() }
         send_output("$text\n")
-    } else if kind == "tool" && has_approval_preview(o, name) && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) {
+    } else if kind == "tool" && has_approval_preview(approval_mode(o), name) && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) {
         return
     } else {
         let tag = match kind {
