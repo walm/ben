@@ -1,0 +1,193 @@
+namespace ben
+
+// Keep the numbers stable until the next explicit listing. A model change
+// never silently switches a custom endpoint to a hosted provider.
+priv fn model_choices(mut o: Options) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let ids: Vec<str> = []
+    let lines: Vec<str> = []
+    if o.provider == "chatgpt" {
+        let listing = plan_models(o.account)?
+        if !listing.ok { return listing.content }
+        for item in listing.content.lines() {
+            let (id, _) = split_command(item)
+            ids.push("chatgpt:$id")
+        }
+        resolve_model(mut o)?
+    } else { ids.push("${o.provider}:${o.model}") }
+    if o.base.is_empty() {
+        for name in ["openai", "anthropic", "gemini", "openrouter", "chatgpt"] {
+            let opts = Options { provider: name.clone() }
+            if !parse_options(mut opts, []).is_empty() { continue }
+            if name == "chatgpt" {
+                if o.provider == name || home().is_empty() { continue }
+                resolve_model(mut opts)?
+                if opts.model == "auto" { continue }
+            }
+            let id = "$name:${opts.model}"
+            if !ids.contains(id) { ids.push(id) }
+        }
+    }
+    for i in 0..ids.len() { lines.push("  ${i + 1}  ${ids[i]}") }
+    o.menu_models = move ids
+    lines.push("  /model NUMBER or /model provider:model [--save]")
+    std.text.join(lines, "\n")
+}
+
+priv fn choose_model(mut o: Options, choice: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let value = choice.clone()
+    let number: Option<u64> = try std.num.parse_u64(choice)
+    if number is .Some(n) {
+        if n == 0 || n > o.menu_models.len() { return "Run /model --list and choose a listed number." }
+        value = o.menu_models[n - 1].clone()
+    }
+    let next = o.clone()
+    let provider = o.provider.clone()
+    if (try value.find(":")) is .Ok(i) {
+        let prefix = value[..i].clone()
+        let providers: Vec<str> = ["chatgpt", "openai", "anthropic", "gemini", "openrouter"]
+        if providers.contains(prefix) {
+            provider = move prefix
+            value = value[i + 1..].clone()
+        }
+    }
+    if provider != o.provider {
+        if !o.base.is_empty() { return "Restart without a custom API base to switch providers." }
+        next.account = 0
+        next.provider = move provider
+    }
+    if !valid_secret(value) { return "Expected a model ID." }
+    next.model = move value
+    resolve_model(mut next)?
+    o = move next
+    ""
+}
+
+priv fn prompt_edit(mut o: Options, args: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let (verb, text) = split_command(args)
+    match verb {
+        "" | "show" => ()
+        "reset" => { o.system = ""; o.prompt_file = ""; o.append = "" }
+        "file" if !text.is_empty() => {
+            let _ = prompt_text(text)?
+            o.prompt_file = std.sys.Fs.resolve(text)?
+            o.system = ""
+        }
+        "append" if !text.is_empty() => {
+            if !o.append.is_empty() { o.append.push("\n\n") }
+            o.append.push(text)
+        }
+        "file" | "append" | "set" if text.is_empty() => fail std.sys.io(.Invalid, "Expected a value for /prompt $verb")
+        _ => { o.system = if verb == "set" { text.clone() } else { args.clone() }; o.prompt_file = "" }
+    }
+    instructions(o)?
+}
+
+priv fn save_preference(o: Options, command: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let saved = settings()?
+    match command {
+        "/model" => { saved.provider = o.provider.clone(); saved.model = o.model.clone() }
+        "/effort" => saved.effort = o.effort.clone()
+        "/sandbox" => saved.sandbox = o.sandbox
+        "/verbose" => saved.verbose = o.verbose
+        "/tools" => { saved.files = o.files; saved.codemode = o.code; saved.subagent = o.workers }
+        "/prompt" => { saved.system = o.system.clone(); saved.prompt_file = o.prompt_file.clone(); saved.append = o.append.clone() }
+        _ => return
+    }
+    save_settings(saved)?
+}
+
+priv fn preference(mut o: Options, mut session: Session, command: str, rest: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let save = rest == "--save" || rest.ends_with(" --save")
+    if save && o.clean { return "Cannot save with --no-config." }
+    if save && !std.sys.Stdio.is_tty(0) && !o.yes { return "Piped settings changes require --yes." }
+    let args = if save { rest[..rest.len() - 6].trim() } else { rest.clone() }
+    let next = o.clone()
+    let reply = match command {
+        "/model" => {
+            if args == "--list" { return model_choices(mut o)? }
+            if !args.is_empty() {
+                let error = choose_model(mut next, args)?
+                if !error.is_empty() { return error }
+            }
+            "${next.provider} · ${next.model}"
+        }
+        "/tools" => {
+            let names = toggle(mut next, args)
+            if names != tool_names(next) { return names }
+            names
+        }
+        "/effort" => {
+            match args {
+                "default" => next.effort = ""
+                "low" | "medium" | "high" => next.effort = args.clone()
+                "" => ()
+                _ => return "Choose low, medium, high or default."
+            }
+            if next.effort.is_empty() { "Reasoning effort · provider default" } else { "Reasoning effort · ${next.effort}" }
+        }
+        "/sandbox" | "/verbose" => {
+            let current = if command == "/sandbox" { o.sandbox } else { o.verbose }
+            let on = match args {
+                "" => !current,
+                "on" => true,
+                "off" => false,
+                _ => return "Choose on or off."
+            }
+            if command == "/sandbox" { next.sandbox = on } else { next.verbose = on }
+            if on { "$command on" } else { "$command off" }
+        }
+        "/prompt" => prompt_edit(mut next, args)?
+        _ => return "Unknown setting."
+    }
+    if save { save_preference(next, command)? }
+    if next.provider != o.provider || next.model != o.model || command == "/prompt" { session.metrics = Metrics {} }
+    o = move next
+    if save { "$reply\n  Saved" } else { reply }
+}
+
+test "numbered model changes retain custom endpoint and reject invalid providers" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let o = Options { model: "custom", base: "http://localhost/v1", menu_models: ["openai:local", "gemini:flash"] }
+        assert choose_model(mut o, "1")? == "" && o.model == "local"
+        assert !choose_model(mut o, "2")?.is_empty() && o.model == "local"
+        assert !choose_model(mut o, "0")?.is_empty()
+        assert choose_model(mut o, "vendor/name:free")? == "" && o.model == "vendor/name:free"
+        o.base = ""
+        assert choose_model(mut o, "gemini:flash")? == "" && o.provider == "gemini"
+        assert key_name(o) == "GEMINI_API_KEY"
+        assert api_url(o) == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    }
+}
+
+test "only explicitly saved preferences survive and no config skips them" {
+    let vars = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars), std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let o = Options { model: "first" }
+        let s = Session {}
+        assert preference(mut o, mut s, "/model", "anthropic:example --save")?.contains("Saved")
+        assert preference(mut o, mut s, "/effort", "high --save")?.contains("Saved")
+        assert preference(mut o, mut s, "/tools", "enable codemode --save")?.contains("Saved")
+        assert preference(mut o, mut s, "/prompt", "set keep --save")?.contains("Saved")
+        assert preference(mut o, mut s, "/prompt", "append extra --save")?.contains("Saved")
+        let _ = preference(mut o, mut s, "/verbose", "on")?
+        let read = Options {}
+        assert configure(mut read, [])? == ""
+        assert read.provider == "anthropic" && read.model == "example" && read.code && read.effort == "high"
+        assert !read.verbose && read.system == "keep" && read.append == "extra"
+        let clean = Options {}
+        assert configure(mut clean, ["--no-config"])? == "" && !clean.code && clean.effort == ""
+        assert !preference(mut clean, mut s, "/effort", "low --save")?.contains("Saved")
+    }
+}
+
+test "provider-specific effort fields are only present when selected" {
+    assert std.json.Cursor.new(chat_request("m", "", [], [], "low")).field("reasoning_effort")?.as_str()? == "low"
+    assert std.json.Cursor.new(anthropic_request("m", "", [], [], "medium")).field("output_config")?.field("effort")?.as_str()? == "medium"
+    assert std.json.Cursor.new(responses_request("m", "", [], [], "high")).field("reasoning")?.field("effort")?.as_str()? == "high"
+    assert !responses_request("m", "", [], []).contains("effort")
+    assert !chat_request("m", "", [], []).contains("effort")
+    assert !anthropic_request("m", "", [], []).contains("effort")
+}

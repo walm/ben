@@ -12,3 +12,5 @@ node_modules/
 .ben/
 auth.json
 .DS_Store
+
+__pycache__/

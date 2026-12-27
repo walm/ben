@@ -52,9 +52,15 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     let (command, rest) = split_command(text)
     let reply = match command {
         "/help" | "/" => command_help()
-        "/tools" => toggle(mut o, rest)
+        "/tools" | "/prompt" | "/effort" | "/model" | "/sandbox" | "/verbose" => preference(mut o, mut session, command, rest)?
         "/skills" => skills(o.trust, o.clean)
-        "/plugins" => plugin_names(o.trust)
+        "/plugins" | "/mcp" => {
+            let (verb, _) = split_command(rest)
+            if !std.sys.Stdio.is_tty(0) && !o.yes && !verb.is_empty() && verb != "info" && verb != "servers" {
+                return event(o, "error", "Piped integration commands require --yes.")
+            }
+            return respond(o, integration_command(o, command[1..], rest)?)
+        }
         "/login" | "/logout" => {
             if !std.sys.Stdio.is_tty(0) { return event(o, "error", "Use ben login or ben logout outside chat.") }
             let auth = o.clone()
@@ -62,6 +68,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             auth.target = if rest.is_empty() { "chatgpt" } else { rest.clone() }
             let outcome = authenticate(auth)?
             if outcome.ok && command == "/login" && auth.target != "status" {
+                o.menu_models.clear()
                 session.metrics = Metrics {}
                 o.account = 0
                 o.provider = auth.target.clone()
@@ -72,32 +79,21 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             }
             return respond(o, outcome)
         }
-        "/model" => {
-            if rest == "--list" { return respond(o, plan_models(o.account)?) }
-            if !rest.is_empty() {
-                let prior = o.model.clone()
-                o.model = rest.clone()
-                resolve_model(mut o)?
-                if o.model != prior { session.metrics = Metrics {} }
-            }
-            "${o.provider} · ${o.model}"
-        }
-        "/prompt" => {
-            if !rest.is_empty() { session.metrics = Metrics {} }
-            if rest == "reset" { o.system = ""; o.prompt_file = "" }
-            else if !rest.is_empty() { o.system = rest.clone(); o.prompt_file = "" }
-            instructions(o)?
-        }
         "/stats" => session_stats(o, session)
         "/context" => context_info(o, session)
         "/transcript" => transcript_path(session)
-        "/sessions" => sessions()?
-        "/clear" | "/resume" => {
+        "/sessions" => sessions(rest == "--all")?
+        "/clear" => {
+            if o.markdown_width > 0 { std.sys.Stdio.write_err_bytes("\x1b[2J\x1b[H")? }
+            return
+        }
+        "/new" | "/resume" => {
             if command == "/resume" && o.ephemeral { return event(o, "error", "History is disabled.") }
             o.resume = if command == "/resume" { if rest.is_empty() { "latest" } else { rest.clone() } } else { "" }
             let next = open_session(o)?
             let error = refresh(mut next)?
             if !error.is_empty() { return event(o, "error", error) }
+            o.image_paths.clear()
             session = move next
             recap(o, session)
             transcript_path(session)
@@ -179,7 +175,9 @@ pub fn chat(mut o: Options) -> u8
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
-        if persist { let _ = try save_input(raw) }
+        if persist && (try save_input(raw)).is_err() {
+            std.sys.Stdio.eprintln("  Could not save input history.")
+        }
         if o.markdown_width > 0 { o.markdown_width = answer_width() }
         handle(mut o, mut session, text, mut pending) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")

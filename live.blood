@@ -19,13 +19,13 @@ priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
     if !p.painted { return }
     let col = std.text.str_width(p.state.preview)
     let back = if col > 0 { "\x1b[${col}C" } else { "" }
-    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[A\x1b[J\x1b[A$back")
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[A\x1b[J\x1b[A$back") ?? return
     p.painted = false
 }
 
 priv fn leave_page(mut p: LivePane) needs { std.sys.Stdio } {
     if !p.paging { return }
-    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049l")
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049l") ?? return
     send_output(p.held)
     p.held = ""
     p.paging = false

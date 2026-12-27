@@ -7,9 +7,10 @@ test "slash menu scrolls within terminal height and shows usage after completion
     let first = menu_panel(ui, c, p, 79, 10)
     assert first.len() == 7 && first[0].contains("› /help") && first[5].contains("/q")
     assert first[6].contains("Tab complete")
-    move_selection(mut p, 20, true)
+    let total = menu_options(p, c, ui).len()
+    move_selection(mut p, total, true)
     let last = menu_panel(ui, c, p, 79, 4)
-    assert last.len() == 4 && last[2].contains("› /lint") && last[3].contains("20/20")
+    assert last.len() == 4 && last[2].contains("› /lint") && last[3].contains("$total/$total")
     assert menu_panel(ui, c, Picker { hidden: true }, 79, 10).is_empty()
     c.text = "/tools"
     c.at = c.text.len()

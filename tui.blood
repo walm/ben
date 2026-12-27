@@ -13,6 +13,9 @@ priv struct EditorUi {
 
 priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, std.sys.Fs } {
     let labels: Vec<str> = []
+    if !o.effort.is_empty() { labels.push(o.effort.clone()) }
+    if o.sandbox { labels.push("sandbox") }
+    if !o.image_paths.is_empty() { labels.push("${o.image_paths.len()} images") }
     if o.code { labels.push("code mode") }
     if o.workers { labels.push("workers") }
     if o.read_only { labels.push("read only") }

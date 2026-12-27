@@ -13,20 +13,26 @@ priv struct Suggestion {
 priv fn command_catalog() -> Vec<Suggestion> {
     [
         Suggestion { value: "/help", alias: "/h", hint: "Show commands and shortcuts" },
-        Suggestion { value: "/model", alias: "/m", args: "[id | --list]", hint: "Show, switch or list models" },
+        Suggestion { value: "/model", alias: "/m", args: "[id | --list]", hint: "Select number or provider:model · --save" },
         Suggestion { value: "/tools", alias: "/t", args: "[enable|disable name]", hint: "Show or change active tools" },
         Suggestion { value: "/stats", alias: "/s", hint: "Show token usage and speed" },
-        Suggestion { value: "/clear", alias: "/new", hint: "Start fresh and keep saved chats" },
+        Suggestion { value: "/new", hint: "Start fresh and keep saved chats" },
         Suggestion { value: "/quit", alias: "/q", alternate: "/exit", hint: "Leave Ben" },
         Suggestion { value: "/code", args: "<JavaScript>", hint: "Run a script in code mode" },
-        Suggestion { value: "/prompt", args: "[text | reset]", hint: "View or change the system prompt" },
-        Suggestion { value: "/sessions", hint: "List saved chats in this directory" },
+        Suggestion { value: "/prompt", args: "[show|set|file|append|reset]", hint: "View or change the system prompt" },
+        Suggestion { value: "/sessions", args: "[--all]", hint: "List chats here or across projects" },
         Suggestion { value: "/resume", args: "[id]", hint: "Reopen the latest chat or a saved ID" },
-        Suggestion { value: "/transcript", alias: "/context", hint: "Show the editable transcript path" },
+        Suggestion { value: "/transcript", hint: "Show the editable transcript path" },
         Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
         Suggestion { value: "/logout", args: "[provider]", hint: "Sign out or remove a saved key" },
         Suggestion { value: "/skills", hint: "List available skills" },
-        Suggestion { value: "/plugins", hint: "Show installed plugins" },
+        Suggestion { value: "/plugins", args: "[action name]", hint: "List, init, info, enable or disable plugins" },
+        Suggestion { value: "/clear", hint: "Clear the screen, keeping this session" },
+        Suggestion { value: "/context", hint: "Show token limits, edits and instructions" },
+        Suggestion { value: "/effort", alias: "/e", args: "[low|medium|high|default]", hint: "Set reasoning effort" },
+        Suggestion { value: "/verbose", args: "[on|off]", hint: "Expand or collapse tool previews" },
+        Suggestion { value: "/sandbox", args: "[on|off]", hint: "Restrict Bash writes to this workspace" },
+        Suggestion { value: "/mcp", args: "servers|tools|call", hint: "Discover or call external tools" },
         Suggestion { value: "/design", args: "<task>", hint: "Compare designs in read-only mode" },
         Suggestion { value: "/plan", args: "<task>", hint: "Plan a change in read-only mode" },
         Suggestion { value: "/review", args: "<task>", hint: "Review code in read-only mode" },
@@ -72,8 +78,21 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
     let options: Vec<Suggestion> = []
     let command = expand_command(word)
     match command {
-        "/model" => options.push(Suggestion { value: "$word --list", hint: "List ChatGPT models" })
-        "/prompt" => options.push(Suggestion { value: "$word reset", hint: "Restore the default system prompt" })
+        "/model" => options.push(Suggestion { value: "$word --list", hint: "List model choices" })
+        "/effort" => {
+            for level in ["low", "medium", "high", "default"] {
+                options.push(Suggestion { value: "$word $level", hint: "Reasoning effort" })
+            }
+        }
+        "/prompt" | "/plugins" | "/mcp" | "/sandbox" | "/verbose" => {
+            let args: Vec<str> = match command {
+                "/prompt" => ["show", "set", "append", "file", "reset"],
+                "/mcp" => ["servers", "tools", "call"],
+                "/plugins" => ["init", "info", "enable", "disable"],
+                _ => ["on", "off"],
+            }
+            for arg in args { options.push(Suggestion { value: "$word $arg", hint: command[1..].clone() }) }
+        }
         "/tools" => {
             for action in ["enable", "disable"] {
                 let prefix = "$word $action"
@@ -87,7 +106,7 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
             if login { options.push(Suggestion { value: "$word status", hint: "Show connections and key sources" }) }
             let plan = if login { "Sign in with ChatGPT" } else { "Sign out of ChatGPT" }
             options.push(Suggestion { value: "$word chatgpt", hint: plan })
-            for provider in ["openai", "anthropic", "openrouter"] {
+            for provider in ["openai", "anthropic", "openrouter", "gemini"] {
                 let hint = if login { "Save an API key" } else { "Remove the saved key" }
                 options.push(Suggestion { value: "$word $provider", hint })
             }
@@ -146,6 +165,8 @@ priv fn command_help() -> str {
         let gap = std.text.repeat(" ", 34 - std.num.min(usage.len(), 32))
         out.push("  $usage$gap${item.hint}\n")
     }
+    out.push("  Add --save to /model, /effort, /tools, /prompt, /verbose or /sandbox.\n")
+    out.push("  Alt/Shift+Enter newline · Esc stop · Enter queue · PgUp scroll while busy\n")
     out.push("  !command                          Run your own local Bash command")
     out
 }

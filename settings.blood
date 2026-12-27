@@ -8,6 +8,12 @@ priv struct Settings {
     files: bool = false,
     codemode: bool = false,
     subagent: bool = false,
+    sandbox: bool = false,
+    verbose: bool = false,
+    effort: str = "",
+    system: str = "",
+    prompt_file: str = "",
+    append: str = "",
 }
 
 priv fn settings() -> Settings needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -25,6 +31,7 @@ priv fn save_settings(value: Settings) needs { std.sys.Env, std.sys.Fs } fails {
     if dir.is_empty() { fail std.sys.io(.Invalid, "Set HOME or BEN_HOME") }
     std.sys.Fs.make_dir_all(dir)?
     let data = std.json.format_pretty(std.json.encode(value)) ?? fail std.sys.io(.Invalid, "settings.json")
+    if data.len() >= 65_536 { fail std.sys.io(.Invalid, "Settings exceed 64 KiB") }
     std.sys.write_text("$dir/settings.json", "$data\n")?
 }
 
@@ -38,6 +45,14 @@ pub fn configure(mut o: Options, args: Vec<str>) -> str
     o.files = saved.files
     o.code = saved.codemode
     o.workers = saved.subagent
+    o.sandbox = saved.sandbox
+    o.verbose = saved.verbose
+    o.effort = saved.effort.clone()
+    if !args.contains("--system-prompt") && !args.contains("--system-prompt-file") {
+        o.system = saved.system.clone()
+        o.prompt_file = saved.prompt_file.clone()
+    }
+    o.append = saved.append.clone()
     let model_override = !o.model.is_empty() || args.contains("-m") || args.contains("--model")
     let error = parse_options(mut o, args)
     if !error.is_empty() { return error }

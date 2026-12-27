@@ -15,11 +15,13 @@ pub struct Options {
     worker_depth: u64 = 1,
     parallelism: u64 = 2,
     context_window: u64 = 0,
+    catalog_window: u64 = 0,
     input_price: u64 = 0,
     output_price: u64 = 0,
     max_cost: u64 = 0,
     all_sessions: bool = false,
     image_paths: Vec<str> = [],
+    menu_models: Vec<str> = [],
     action: str = "chat",
     target: str = "",
     no_browser: bool = false,
@@ -253,7 +255,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         return "ChatGPT plan credentials cannot be used with --api-base or BEN_API_BASE. Choose an API key provider."
     }
     if o.clean && (o.action == "set-tools" || o.action == "set-model") { return "Cannot save with --no-config." }
-    if !o.json && o.action != "chat" { o.stream = false }
+    if !o.json && o.action != "chat" && o.action != "acp" { o.stream = false }
     if o.json && o.action != "run" { return "Use --json with -p or run." }
     if o.ephemeral && o.resume != "" { return "Cannot resume with --no-session." }
     if o.turns == 0 || o.turns > 200 { return "--max-turns must be between 1 and 200." }
@@ -264,7 +266,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         "openai" => "gpt-4.1",
         "anthropic" => "claude-sonnet-4-6",
         "openrouter" => "openai/gpt-4.1",
-        "gemini" => "gemini-2.5-flash",
+        "gemini" => "gemini-3.5-flash-lite",
         _ => return "Unsupported provider. Use chatgpt, openai, anthropic, gemini or openrouter.",
     }
     if o.model.is_empty() { o.model = move default_model }

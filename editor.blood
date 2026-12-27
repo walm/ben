@@ -199,9 +199,9 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
         }
         while anchor < start {
             let next = anchor + (c.text[anchor..start].find("\n") ?? 0)
-            let prefix = if anchor == 0 { prompt.clone() } else { "│ " }
+            if anchor == 0 { out.push(prompt) } else { out.push("│ ") }
             let part = fit_row(visible(c.text[anchor..next]).replace("\t", "→"), cols.saturating_sub(3))
-            out.push("$prefix$part\r\n")
+            out.push("$part\r\n")
             anchor = next + 1
         }
         out.push(body)
