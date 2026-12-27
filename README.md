@@ -4,7 +4,11 @@ Ben is a terminal coding agent written in [Blood](https://blood-lang.org/). Star
 
 The agent loop, provider adapters, terminal editor, file operations, permissions and session store compile to a native executable. Only the optional code mode bridge needs Node.js.
 
-## Build and try it
+## Install or build
+
+From an unpacked native release for your platform, run `./install.sh`. This places Ben in `~/.local/bin`. Choose a different location with an absolute `PREFIX`. Run `./install.sh --code-mode` to install the optional JavaScript dependencies with npm. Both commands also work from a checkout containing a built `ben` binary.
+
+### Build from source
 
 Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. Use macOS on Apple silicon or a supported Linux host with Bash and curl on `PATH`. ChatGPT sign-in also needs the `openssl` command for ID token verification. The package pins the Blood version.
 
@@ -47,12 +51,13 @@ Credentials are stored in plaintext in `~/.ben/auth.json` with owner-only permis
 
 ### API keys
 
-Run `ben login openai`, `ben login anthropic` or `ben login openrouter` to save a key and select that provider. Paste the key at the hidden prompt or pipe it from a secret manager through stdin. Use `ben logout openai` or the corresponding provider name to remove the saved key. Provider environment variables override saved keys.
+Run `ben login openai`, `ben login anthropic`, `ben login gemini` or `ben login openrouter` to save a key and select that provider. Paste the key at the hidden prompt or pipe it from a secret manager through stdin. Use `ben logout openai` or the corresponding provider name to remove the saved key. Provider environment variables override saved keys.
 
 | Provider | API key environment variable | Default model |
 | --- | --- | --- |
 | `openai` (initial default) | `OPENAI_API_KEY` | `gpt-4.1` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` |
 | `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4.1` |
 
 `ben doctor` checks the current setup offline. Flags (`--provider`, `-m`) override environment variables (`BEN_PROVIDER`, `BEN_MODEL`), which override saved settings. Use `ben --provider anthropic model claude-sonnet-4-6` to save a provider and model together. `--no-config` skips saved preferences and still allows credential lookup.
@@ -63,7 +68,7 @@ For a compatible server, pass `--api-base` or set `BEN_API_BASE` to the root inc
 ben --provider openai --api-base http://127.0.0.1:8080/v1 -m local-model --read-only -p "List the entry points"
 ```
 
-Ben uses curl for transport. It sends credentials and request bodies over stdin. The OpenAI and OpenRouter adapters use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Anthropic uses [Messages](https://platform.claude.com/docs/en/api/messages/create).
+Ben uses curl for transport. It sends credentials and request bodies over stdin. The OpenAI and OpenRouter adapters use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Gemini uses the [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). Anthropic uses [Messages](https://platform.claude.com/docs/en/api/messages/create).
 
 ## Tools and approval
 
@@ -72,14 +77,18 @@ Ben uses curl for transport. It sends credentials and request bodies over stdin.
 | Default | The model gets `bash`. Ben asks before each command. |
 | `--files` | Add `list`, `read`, literal `search`, `write` and exact-match `edit`. |
 | `--read-only` | Remove shell and file mutations, even with `--yes`. |
+| `--sandbox` | Restrict Bash writes to the workspace with macOS sandbox-exec or Linux bubblewrap. |
+| `--worktree` | Start in a detached Git worktree at HEAD. |
+| `--pre-bash-hook PATH` | Let a trusted executable veto shell commands. |
+| `--worker-writes` | Opt into automatic file edits in a separate worktree for each first-level worker. |
 | `--subagents` | Let the coordinator delegate focused questions to fresh read-only workers. |
 | `--code-mode` | Add `codemode` and the file tools allowed by the current policy. |
 | `--trust` | Include project instructions, skills and enabled project plugins for this invocation. |
 | `--yes` | Pre-approve shell commands and file mutations for this invocation. |
 
-Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben`, `auth.json` and `.env`. These checks do not provide OS isolation. **An approved Bash command has your user account's filesystem and network access**, including outside the workspace. Its environment contains a small allowlist of shell variables. Use `--yes` only with tasks and projects you trust. Without a terminal, writes and shell calls are denied unless you specify `--yes`.
+Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben`, `auth.json` and `.env`. These checks do not provide OS isolation. **By default an approved Bash command has your account’s filesystem and network access.** The write sandbox still permits reads and network access. Its environment contains a small allowlist of shell variables. Use `--yes` only with tasks and projects you trust. Without a terminal, writes and shell calls are denied unless you specify `--yes`.
 
-Adjacent independent reads or research requests can run in pairs. Changes run serially. Each worker receives its assignment in a separate process with up to five model calls. The coordinator receives its conclusion. Ben allows four workers per user task and defaults to 20 coordinator calls, adjustable with `--max-turns`.
+Independent reads and worker assignments run in batches of two by default. Change the batch size with `--parallelism 1` through `--parallelism 4`. Coordinator writes run serially. Each worker receives its assignment in a separate process with up to five model calls. The coordinator receives its conclusion. Ben allows four workers per user task and defaults to 20 coordinator calls, adjustable with `--max-turns`.
 
 File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search skips common dependency and build directories. Bash stops after 60 seconds or 1 MiB of output. Results sent to the model are limited to about 32 KiB per tool.
 
@@ -90,7 +99,7 @@ ben tools disable subagent
 ben --no-config tools
 ```
 
-Use `files`, `codemode` and `subagent` as the saved tool names. Trust and automatic approval are never saved.
+Use `files`, `codemode` and `subagent` as the saved tool names. Automatic approval applies to one run. Use `ben trust` and `ben untrust` to control remembered project trust. See [trust, execution and delegation](docs/isolation.md) for worker depth, per-worktree review and the limits of each permission mode.
 
 ## Code mode
 
@@ -125,6 +134,9 @@ Keep `runtime/` beside the executable or set `BEN_CODE_RUNTIME` to the absolute 
 ```sh
 ben                                  # interactive chat
 ben sessions                         # saved chats in this directory
+ben sessions --all                   # include other projects
+ben stats                            # aggregate recorded usage
+ben --image screenshot.png -p "What is wrong with this layout?"
 ben -c                               # continue the latest
 ben resume SESSION_ID                # reopen by ID
 ben run "Explain the latest change"  # same as -p
@@ -139,14 +151,29 @@ Type `/` at the start of a prompt to browse commands and available skills. Keep 
 | Shortcut | Command | What it does |
 | --- | --- | --- |
 | `/h` | `/help` | Show commands and argument syntax |
-| `/m` | `/model` | Show the current model, switch with `/m NAME` or list ChatGPT models with `/m --list` |
+| `/m` | `/model` | Show the model, list choices with `/m --list`, or switch with `/m 2` or `/m provider:model` |
+| `/e` | `/effort` | Select `low`, `medium`, `high` or `default` for compatible models |
+| `/view` | `/image` | Queue an image from a local path, or clear attachments with `/image clear` |
 | `/t` | `/tools` | Show tools or change them for this chat |
-| `/s` | `/stats` | Show the last request and cumulative coordinator usage |
+| `/s` | `/stats` | Show the latest request and cumulative session usage, including worker calls |
 | `/q` | `/quit` | Exit Ben |
 
 Below the prompt, **ctx** shows the last completed model request’s input and output tokens combined. **tok/s** is the number of output tokens divided by the request duration, including time to first token and excluding local tool execution. A dash means no measurement is available. The status line also shows active modes and the approval setting when space allows. Set `NO_COLOR=1` to turn off color or `TERM=dumb` to use a plain prompt.
 
-Chat supports Unicode editing and multiline paste. Ctrl-C clears the draft and Ctrl-D exits at the prompt. Use `/login`, `/login status` and `/logout` to manage connections. Use `/clear` to start fresh. The `!command` shortcut runs your own local command.
+- **At the prompt**, use Alt+Enter to insert a newline, or Shift+Enter when your terminal sends a distinct key sequence. Paste multiline text directly. Ctrl+W deletes a word, Ctrl+U clears to the left, Ctrl+C clears the draft and Ctrl+D exits.
+- **While Ben works**, type a follow-up and press Enter to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input. Esc or Ctrl+C stops the current turn and drops queued prompts. Completed changes stay on disk.
+- **To read earlier output**, use PgUp/PgDn or Shift+↑/↓ during a turn. Esc returns from the scrollback view. Use `/verbose` to toggle future tool argument and result previews. `/clear` clears the terminal view. `/new` starts a fresh conversation.
+- **To manage the session**, use `/login`, `/login status`, `/logout`, `/sessions` and `/resume`. Resume displays prior prompts and replies. The `!command` shortcut runs your own local command.
+
+Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`. The numbered picker lists the current model or signed-in ChatGPT catalog and provider defaults. It accepts explicit model IDs too. Changing providers sends existing conversation content to the selected provider on the next request. Start with `/new` to keep that content separate.
+
+### Context and spending
+
+Use `/context` to see the active instructions, transcript and last measured context. Ben shows percentages and warns at 80% and 95% if your ChatGPT catalog supplies a window or you set `--context-window N`. Use `ben model --list` to refresh an existing plan’s metadata. Add `--input-price` and `--output-price` in USD per million tokens to estimate costs. `--max-cost` checks the session budget between requests and disables delegation. One request can exceed the estimate. See [usage, retries and recovery](docs/reliability.md).
+
+### Images
+
+Use `/image path/to/screenshot.png` before your question or repeat `--image PATH` on the command line. Choose a model that accepts the supplied format. Ben accepts up to four PNG, JPEG, GIF or WebP images totaling 4 MiB per message. It stores a snapshot with the message and sends it with subsequent history. Use `--no-session` for sensitive images. The overall request size limit still applies.
 
 ### Markdown in chat
 
@@ -156,13 +183,13 @@ The renderer works line by line. Opening words of plain prose can appear immedia
 
 ### Automation and history
 
-Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer`. Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
+Headless runs print the answer to stdout and tool activity to stderr. `--json` emits newline-delimited objects with a `type`, `content`, and optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the full `answer` and session `usage` counters. Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
 
-Ben saves completed rounds as editable JSON under `~/.ben/sessions/`. Use `/transcript` to get the exact path. Edit the array between tasks, keeping tool calls and their results paired in order. Ben checks edits before the next task and never replays saved calls. The transcript contains prompts, answers and tool results in plaintext. For ChatGPT it can also include encrypted reasoning items for replay. Use `--no-session` to skip conversation storage or set `BEN_HOME` to an absolute directory to relocate settings and history.
+Ben saves completed rounds as editable JSON under `~/.ben/sessions/`. Use `/transcript` to get the exact path. Edit the array between tasks, keeping tool calls and their results paired in order. Ben checks edits before the next task and never replays saved calls. The transcript contains prompts, answers and tool results in plaintext. For ChatGPT it can also include encrypted reasoning items for replay. Rich chat saves up to 100 recent inputs per project in `history.json` for the arrow keys. Use `--no-session` to skip conversation and input storage or set `BEN_HOME` to an absolute directory to relocate settings and history.
 
 ## Instructions and extensions
 
-Run `ben prompt` to inspect the effective prompt. Replace the base with `~/.ben/prompt.md`, `--system-prompt-file FILE`, `--system-prompt TEXT` or `/prompt TEXT` in chat. Use `--append-system-prompt` to add instructions. With `--trust`, Ben also reads `AGENTS.md` from the current directory.
+Run `ben prompt` to inspect the effective prompt. Replace the base with `~/.ben/prompt.md`, `--system-prompt-file FILE`, `--system-prompt TEXT` or `/prompt TEXT` in chat. Use `--append-system-prompt` to add instructions. In chat, try `/prompt show`, `/prompt set TEXT`, `/prompt append TEXT`, `/prompt file PATH` and `/prompt reset`. With `--trust`, Ben also reads `AGENTS.md` from the current directory.
 
 Built-in `/design`, `/plan` and `/review` tasks use read-only tools. `/build` uses the active permissions. Add a skill in `~/.ben/skills/NAME/SKILL.md` or a trusted project's `.ben/skills/NAME/SKILL.md`, then invoke it with `/NAME task` or `$NAME task`. Names use lowercase letters, digits, hyphens and underscores.
 
@@ -177,7 +204,11 @@ A plugin can bundle prompt text and skills. Place a `plugin.json` in `~/.ben/plu
 }
 ```
 
-Paths are relative to the plugin folder. Set `enabled` to false to disable a plugin. Trusted project plugins override same-named user plugins. Use `ben plugins` and `ben skills` to inspect discovery. This version supports declarative extensions only. It does not host MCP servers or executable hooks.
+Paths are relative to the plugin folder. Set `enabled` to false to disable a plugin. Trusted project plugins override same-named user plugins. Use `ben plugins` and `ben skills` to inspect discovery. Use `ben plugins init NAME`, `info NAME`, `enable NAME` or `disable NAME` to manage plugins. Plugins may also supply MCP server definitions.
+
+### External tools and editors
+
+Use `ben mcp servers`, `ben mcp tools SERVER` and `ben mcp call SERVER TOOL '{}'` with configured stdio or Streamable HTTP servers. These actions are available under `/mcp` in chat. Launch `ben acp` from an ACP-compatible editor for text prompts, streaming, tool approvals and cancellation. See the [integration guide](docs/integrations.md) for configuration and protocol limits.
 
 ## Development
 
@@ -188,11 +219,13 @@ blood test --release
 blood build -o ben
 npm ci --prefix runtime --ignore-scripts
 npm test --prefix runtime
-node --test tests/provider.mjs tests/login.mjs
+node --test tests/*.mjs
 python3 tests/terminal.py
+python3 tests/live.py
+./scripts/package.sh               # native release and checksum in dist/
 ```
 
-The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. The Python standard-library test runs the compiled binary in a pseudo-terminal and checks keyboard input, resizing and status updates against a simulated model. Tests never require a live account.
+The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. The Python standard-library suite runs the compiled binary in a pseudo-terminal and checks keyboard input, resizing and status updates against a simulated model. Tests never require a live account.
 
 ## Credits
 

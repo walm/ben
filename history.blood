@@ -16,7 +16,7 @@ priv fn load_inputs() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     history
 }
 
-// Merge simultaneous terminals under the same lock. History is optional and
+// Merge concurrent terminals under the same lock. History is optional and
 // independent of editable transcripts. Never store responses to login/approval.
 priv fn save_input(value: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let dir = root_dir()?

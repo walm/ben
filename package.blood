@@ -1,6 +1,6 @@
 Package {
     name: "ben"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.24"
     entry: "ben.main"
     ffi: Ffi { symbols: ["chdir"] }
