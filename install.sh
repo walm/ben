@@ -13,7 +13,7 @@ case "${1-}" in
   *) echo "Usage: ./install.sh [--code-mode]" >&2; exit 1 ;;
 esac
 if [ ! -x ./ben ]; then
-  echo "Missing native binary. Run blood build -o ben or unpack a release." >&2
+  echo "Missing native binary. Run ./scripts/build.sh or unpack a release." >&2
   exit 1
 fi
 version=$(./ben --version)

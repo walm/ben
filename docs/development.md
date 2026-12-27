@@ -36,6 +36,10 @@ node --test tests/*.mjs
 
 ## Package for the current host
 
+`./scripts/build.sh` builds the small release executable. It uses `--release --opt=z` and full link-time optimization (LTO). On Linux, install `ld.lld` for full LTO. If it is missing, the script keeps size optimization and skips LTO. The plain `blood build -o ben` command above is quicker for development.
+
+To package the optimized executable with the installer and guides, run
+
 ```sh
 ./scripts/package.sh
 ```

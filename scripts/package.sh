@@ -2,8 +2,7 @@
 # Make a native release for the current host without publishing it.
 set -eu
 cd "$(dirname "$0")/.."
-blood pkg fetch
-blood build -o ben
+./scripts/build.sh
 version=$(./ben --version)
 name="ben-${version#Ben }-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 stage=$(mktemp -d)

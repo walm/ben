@@ -7,8 +7,7 @@ Ben is a terminal coding agent written in [Blood](https://blood-lang.org/). Ask 
 Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. From the repository root, build Ben and sign in with ChatGPT.
 
 ```sh
-blood pkg fetch
-blood build -o ben
+./scripts/build.sh
 ./ben login
 ./ben --read-only
 ```

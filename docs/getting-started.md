@@ -9,13 +9,12 @@ Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) 
 Run these commands from the root of the Ben checkout.
 
 ```sh
-blood pkg fetch
-blood build -o ben
+./scripts/build.sh
 ./ben --help
 ./ben tools
 ```
 
-The first command uses Git to fetch the BloodJS revision pinned in `package.lock`. Code mode is built into the native executable. You can [try a local script](code-mode.md#run-a-script) before signing in.
+The build script uses Git to fetch the BloodJS revision pinned in `package.lock` and compiles a size-optimized executable. Code mode is built in. You can [try a local script](code-mode.md#run-a-script) before signing in.
 
 ## Install Ben
 
