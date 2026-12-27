@@ -1,0 +1,48 @@
+namespace ben
+
+test "slash menu scrolls within terminal height and shows usage after completion" {
+    let ui = EditorUi { model: "test-model", skills: "/lint" }
+    let c = Composer { index: 0, text: "/", at: 1 }
+    let p = Picker {}
+    let first = menu_panel(ui, c, p, 79, 10)
+    assert first.len() == 7 && first[0].contains("› /help") && first[5].contains("/q")
+    assert first[6].contains("Tab complete")
+    move_selection(mut p, 20, true)
+    let last = menu_panel(ui, c, p, 79, 4)
+    assert last.len() == 4 && last[2].contains("› /lint") && last[3].contains("20/20")
+    assert menu_panel(ui, c, Picker { hidden: true }, 79, 10).is_empty()
+    c.text = "/tools"
+    c.at = c.text.len()
+    let usage = menu_panel(ui, c, Picker {}, 79, 10)
+    assert usage.len() == 1 && usage[0].contains("enable|disable")
+    c.text = "/no-such-command"
+    c.at = c.text.len()
+    assert menu_panel(ui, c, Picker {}, 79, 10)[0].contains("No matching")
+}
+
+test "status shows model, last request numbers, mode and no untrusted controls" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let o = Options { model: "model\x1b[2J\nfake", read_only: true, code: true }
+        let ui = ui_for(o, Metrics { context: 12345, speed: "25.6" })
+        assert !ui.model.contains("\x1b") && !ui.model.contains("\n")
+        ui.color = false
+        let line = status_line(ui, 90)
+        assert !line.contains("\x1b") && line.contains("model")
+        assert line.contains("ctx 12,345") && line.contains("25.6 tok/s") && line.contains("code mode · read only")
+        assert count_label(2_000_000_000) == "2,000,000,000"
+    }
+}
+
+test "small panels fit the available cells without cutting a grapheme" {
+    let ui = EditorUi { model: "👩‍💻-test-語-long-model-id", tags: "workers · ask first" }
+    let c = Composer { index: 0, text: "/", at: 1 }
+    assert fit_row("👩‍💻語!", 3) == "👩‍💻…"
+    for width in 0..96 {
+        assert std.text.str_width(status_line(ui, width)) <= width
+        for line in menu_panel(ui, c, Picker {}, width, 3) {
+            assert std.text.str_width(line) <= width
+        }
+    }
+    assert menu_panel(ui, c, Picker {}, 40, 0).is_empty()
+    assert menu_panel(ui, c, Picker {}, 40, 1).len() == 1
+}

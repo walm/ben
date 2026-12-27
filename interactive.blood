@@ -125,20 +125,27 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
 }
 
 pub fn chat(mut o: Options) -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let session = open_session(o)?
     let error = refresh(mut session)?
     if !error.is_empty() { event(o, "error", error); return 1 }
     let title = accent("Ben")
     let mode = if o.read_only { "read only" } else if o.yes { "auto-approve" } else { "ask before changes" }
-    let dir = visible(std.sys.Fs.resolve(".")?)
-    std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(o.model)}   ·   $mode\n  $dir\n  ${tool_names(o)}   ·   /help")
+    let dir = std.sys.Fs.resolve(".")?
+    if std.sys.Env.var_non_empty("HOME") is .Some(root) && dir.starts_with("$root/") {
+        dir = "~${dir[root.len()..]}"
+    }
+    let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
+    let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
+    let info = if rich { "/h help   /q quit" } else { visible(o.model) }
+    std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $mode   ·   $info")
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
         std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
     }
     if o.provider == "chatgpt" {
-        std.sys.Stdio.eprintln("  ChatGPT ${plan_status(o.account)?} · $USAGE")
+        let status = plan_status(o.account)?
+        if status != "plan enabled" { std.sys.Stdio.eprintln("  ChatGPT $status") }
     } else if o.base.is_empty() && provider_key(o)?.is_empty() {
         std.sys.Stdio.eprintln("  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
     }
@@ -147,7 +154,8 @@ pub fn chat(mut o: Options) -> u8
     let history: Vec<str> = []
     loop {
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("") }
-        let .Some(raw) = edit_line(prompt, mut history) else { break }
+        let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
+        let .Some(raw) = edit_line(prompt, mut history, ui) else { break }
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }

@@ -1,0 +1,146 @@
+namespace ben
+
+// Capture the model and available skills once per prompt. Rendering the menu
+// never opens a file or makes a provider request.
+priv struct EditorUi {
+    model: str = "",
+    metrics: Metrics = Metrics {},
+    tags: str = "",
+    skills: str = "",
+    color: bool = false,
+    plain: bool = false,
+}
+
+priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, std.sys.Fs } {
+    let labels: Vec<str> = []
+    if o.code { labels.push("code mode") }
+    if o.workers { labels.push("workers") }
+    if o.read_only { labels.push("read only") }
+    else if o.yes { labels.push("auto-approve") }
+    else { labels.push("ask first") }
+    EditorUi {
+        model: visible(o.model).replace("\n", " ").replace("\t", " "),
+        tags: std.text.join(labels, " · "),
+        skills: skills(o.trust, o.clean),
+        metrics: metrics.clone(), color: std.sys.Env.var("NO_COLOR").is_none(),
+    }
+}
+
+// Measure plain text before adding styling. Leave a cell free at the right
+// edge so terminal auto-wrap never moves the input cursor onto the next row.
+priv fn fit_row(text: str, width: u64) -> str {
+    if width == 0 { return "" }
+    if std.text.str_width(text) <= width { return text.clone() }
+    let end: u64 = 0
+    let used: u64 = 0
+    while end < text.len() {
+        let next = text.next_grapheme(end)
+        used += std.text.grapheme_width(text[end..next])
+        if used >= width { break }
+        end = next
+    }
+    "${text[..end]}…"
+}
+
+priv fn tint(text: str, style: str, color: bool) -> str {
+    if color { "\x1b[${style}m$text\x1b[0m" } else { text.clone() }
+}
+
+priv fn aligned(left: str, right: str, width: u64) -> str {
+    let used = std.text.str_width(left) + std.text.str_width(right)
+    if right.is_empty() || used + 2 > width { return fit_row(left, width) }
+    "$left${std.text.repeat(" ", width - used)}$right"
+}
+
+priv fn count_label(n: u64) -> str {
+    if n == 0 { return "—" }
+    let digits = "$n"
+    let text = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { text.push(",") }
+        text.push(digits[i..i + 1])
+    }
+    text
+}
+
+priv fn status_line(ui: EditorUi, width: u64) -> str {
+    let count = count_label(ui.metrics.context)
+    let rate = if ui.metrics.speed.is_empty() { "—" } else { ui.metrics.speed.clone() }
+    let details = "  ·  ctx $count  ·  $rate tok/s"
+    if width < 52 { details = " · ctx $count · $rate tok/s" }
+    if width < std.text.str_width(details) + 10 { details = " · ctx $count" }
+    let cells = std.text.str_width(details)
+    let size = if width >= cells + 10 { width - cells } else { width }
+    let model = fit_row("  ${ui.model}", size)
+    if width < cells + 10 { return tint(model, "1;36", ui.color) }
+    let rest = aligned(details, "${ui.tags} ", width - std.text.str_width(model))
+    let label = tint(model, "1;36", ui.color)
+    let suffix = tint(rest, "2", ui.color)
+    "$label$suffix"
+}
+
+@derive(Copy)
+priv struct Picker {
+    index: u64 = 0,
+    moved: bool = false,
+    hidden: bool = false,
+}
+
+priv fn menu_options(p: Picker, c: Composer, ui: EditorUi) -> Vec<Suggestion> {
+    if p.hidden || c.at != c.text.len() { return [] }
+    suggestions(c.text, ui.skills)
+}
+
+// An exact command shows usage text. Only a visible list consumes the arrows.
+priv fn has_choices(items: Vec<Suggestion>, text: str) -> bool {
+    items.len() > 1 || (items.len() == 1 && items[0].value != text)
+}
+
+priv fn menu_row(item: Suggestion, selected: bool, width: u64, name_width: u64, alias_width: u64, color: bool) -> str {
+    let marker = if selected { "  › " } else { "    " }
+    let name = item.value.clone()
+    name.push(std.text.repeat(" ", name_width.saturating_sub(name.len()) + 2))
+    if alias_width > 0 {
+        name.push(item.alias)
+        name.push(std.text.repeat(" ", alias_width.saturating_sub(item.alias.len()) + 2))
+    }
+    let line = fit_row("$marker$name${item.hint}", width)
+    if selected { tint(line, "1;36", color) } else { line }
+}
+
+priv fn menu_panel(ui: EditorUi, c: Composer, p: Picker, width: u64, limit: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if limit == 0 || !c.text.starts_with("/") || p.hidden || c.at != c.text.len() { return lines }
+    let options = menu_options(p, c, ui)
+    let n = options.len()
+    if !has_choices(options, c.text) {
+        let line = if command_info(c.text, ui.skills) is .Some(info) {
+            let syntax = "  ${info.value}"
+            if !info.args.is_empty() { syntax.push(" ${info.args}") }
+            if !info.alias.is_empty() { syntax.push("  ${info.alias}") }
+            "$syntax  ·  ${info.hint}"
+        } else { "  No matching command   ·   /help shows all commands" }
+        lines.push(tint(fit_row(line, width), "2", ui.color))
+        return lines
+    }
+    let selected = std.num.min(n - 1, p.index)
+    let size = std.num.min(n, std.num.min(6, if limit > 1 { limit - 1 } else { 1 }))
+    let first = std.num.min(n - size, selected.saturating_sub(size / 2))
+    let longest: u64 = 0
+    let alias_width: u64 = 0
+    for i in first..first + size {
+        let item = options[i]
+        alias_width = std.num.max(alias_width, item.alias.len())
+        longest = std.num.max(longest, item.value.len())
+    }
+    if width < longest + alias_width + 16 { alias_width = 0 }
+    for i in first..first + size {
+        lines.push(menu_row(options[i], i == selected, width, std.num.min(longest, width / 2), alias_width, ui.color))
+    }
+    if size < limit {
+        let keys = if width >= 51 { "    ↑↓ select   Tab complete   Esc close" } else { "  ↑↓  Tab  Esc" }
+        let page = if n > 1 { "${selected + 1}/$n " } else { "" }
+        lines.push(tint(aligned(keys, page, width), "2", ui.color))
+    }
+    lines
+}

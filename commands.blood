@@ -137,15 +137,15 @@ priv fn suggestions(text: str, skill_names: str) -> Vec<Suggestion> {
 }
 
 priv fn command_help() -> str {
-    let out = ""
+    let out = "  / commands   ↑↓ select   Tab complete   Esc close   Ctrl-C clear draft\n\n"
     for item in command_catalog() {
         let usage = item.value.clone()
         if !item.alias.is_empty() { usage.push(", ${item.alias}") }
         if !item.alternate.is_empty() { usage.push(", ${item.alternate}") }
         if !item.args.is_empty() { usage.push(" ${item.args}") }
-        let gap = std.text.repeat(" ", 32 - std.num.min(usage.len(), 30))
+        let gap = std.text.repeat(" ", 34 - std.num.min(usage.len(), 32))
         out.push("  $usage$gap${item.hint}\n")
     }
-    out.push("  !command                        Run your own local Bash command")
+    out.push("  !command                          Run your own local Bash command")
     out
 }

@@ -10,16 +10,16 @@ priv struct Composer {
 }
 
 /// The prompt occupies two terminal cells, excluding color escapes.
-pub fn edit_line(prompt: str, mut history: Vec<str>) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Tty } {
-    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
+priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } {
+    if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
     let saved = std.sys.Tty.raw_mode(stdin) ?? return line(prompt)
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, prompt, history) ?? return .None
+    let input = compose_line(stdin, prompt, history, ui) ?? return .None
     if input is .Some(value) {
         if value.len() <= 16_384 && !value.trim().is_empty()
             && (history.is_empty() || history[history.len() - 1] != value) {
@@ -49,11 +49,25 @@ priv fn KeyInput.byte(mut keys: KeyInput) -> u8 needs { std.sys.Stdio } fails { 
     keys.bytes.view_of()[keys.pos - 1]
 }
 
-priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn escape_pending() -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let queue = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut queue) }
+    std.sys.Poll.register(mut queue, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut queue, mut events, .Some(45_000_000))? > 0
+}
+
+priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    // A standalone Escape has no terminating byte. Only wait for a possible
+    // arrow / bracketed-paste sequence when the read buffer is exhausted.
+    if keys.pos == keys.bytes.len() {
+        let ready = escape_pending() ?? false
+        if !ready { return "esc" }
+    }
     let first = keys.byte()?
     if first != 91 && first != 79 {
         keys.pos -= 1
-        return ""
+        return "esc"
     }
     let seq = std.bytes.Bytes.new()
     while seq.len() < 32 {
@@ -123,8 +137,9 @@ priv fn Composer.navigate(mut c: Composer, key: str, history: Vec<str>) {
 
 // Use one physical row. Tabs and newlines from pasted prompts each display as
 // one cell but stay intact in the submitted text.
-priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> str {
-    let width = if cols > 3 { cols - 3 } else { 1 }
+priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> (str, u64) {
+    if cols <= 3 { return ("", 0) }
+    let width = cols - 3
     let start = c.at
     let used: u64 = 0
     while start > 0 {
@@ -144,32 +159,80 @@ priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> str {
         end = next
     }
     let body = visible(c.text[start..end]).replace("\n", "↵").replace("\t", "→")
-    "\r\x1b[2K$prompt$body\r\x1b[${cursor}C"
+    ("$prompt$body", cursor)
 }
 
-priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+// Paint the transient rows below the input, then move back to the caret.
+// Starting at column zero and clearing down also removes a shrinking menu.
+priv fn Composer.draw(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64) -> str {
+    let (row, cursor) = c.frame(prompt, cols)
+    let out = "\r\x1b[J$row"
+    let width = cols.saturating_sub(1)
+    if c.text.is_empty() && cols >= 16 {
+        let ghost = if cols >= 43 { "Ask Ben anything, or type / for commands" } else { "/ commands" }
+        out.push(tint(ghost, "2", ui.color))
+    }
+    let lines = menu_panel(ui, c, picker, width, rows.saturating_sub(2))
+    if rows >= 2 && !ui.model.is_empty() { lines.push(status_line(ui, width)) }
+    for line in lines { out.push("\r\n$line") }
+    if !lines.is_empty() { out.push("\x1b[${lines.len()}A") }
+    out.push("\r")
+    if cursor > 0 { out.push("\x1b[${cursor}C") }
+    out
+}
+
+priv fn move_selection(mut p: Picker, count: u64, up: bool) {
+    if count == 0 { return }
+    p.index = if up { (p.index + count - 1) % count } else { (p.index + 1) % count }
+    p.moved = true
+}
+
+// Selecting a completion edits the draft. It cannot run an incomplete
+// command, approve a tool, or discard a suffix to the right of the caret.
+priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
+    if c.at != c.text.len() { return false }
+    p.hidden = false
+    let matches = menu_options(p, c, ui)
+    if p.index >= matches.len() { return false }
+    let item = matches[p.index]
+    let value = item.value.clone()
+    if value == c.text && !item.args.is_empty() { value.push(" ") }
+    c.text = move value
+    c.at = c.text.len()
+    p = Picker {}
+    true
+}
+
+priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>, ui: EditorUi) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
     let c = Composer { index: history.len() }
     let keys = KeyInput {}
+    let picker = Picker {}
     let cols: u64 = 80
+    let rows: u64 = 24
+    // Restore a single transcript row even on a failed or incomplete paste.
+    let final = ""
+    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J$final") }
     loop {
         if keys.pos == keys.bytes.len() {
-            let size = try std.sys.Tty.winsize(stdin)
-            if size is .Ok(s) && s.cols > 0 { cols = s.cols.to_u64() }
-            std.sys.Stdio.write_err_bytes_no_sigpipe(c.frame(prompt, cols))?
+            if (try std.sys.Tty.winsize(stdin)) is .Ok(s) {
+                if s.cols > 0 { cols = s.cols.to_u64() }
+                if s.rows > 0 { rows = s.rows.to_u64() }
+            }
+            std.sys.Stdio.write_err_bytes_no_sigpipe(c.draw(prompt, ui, picker, cols, rows))?
         }
         let b = keys.byte()?
         match b {
-            3 => {
-                std.sys.Stdio.write_err_bytes_no_sigpipe("^C")?
-                return .Some("")
-            }
+            3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
+            9 => {
+                let _ = fill_match(mut picker, mut c, ui)
+                continue
+            }
             10 | 13 => {
-                // A paste and Enter can arrive in the same buffered read.
-                if keys.pos > 1 {
-                    std.sys.Stdio.write_err_bytes_no_sigpipe(c.frame(prompt, cols))?
-                }
+                if picker.moved && fill_match(mut picker, mut c, ui) { continue }
+                let (row, _) = c.frame(prompt, cols)
+                final = move row
                 return .Some(c.text)
             }
             1 => c.at = 0
@@ -177,6 +240,20 @@ priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>) -> Option
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = keys.escape()?
+                if seq == "esc" {
+                    picker = Picker { hidden: true }
+                    continue
+                }
+                if seq == "A" || seq == "B" {
+                    let matches = menu_options(picker, c, ui)
+                    if rows > 2 && has_choices(matches, c.text) {
+                        move_selection(mut picker, matches.len(), seq == "A")
+                    } else {
+                        c.navigate(seq, history)
+                        picker = Picker { hidden: true }
+                    }
+                    continue
+                }
                 if seq == "200~" { c.insert(keys.paste()?) }
                 else { c.navigate(seq, history) }
             }
@@ -188,6 +265,7 @@ priv fn compose_line(stdin: std.os.Fd, prompt: str, history: Vec<str>) -> Option
             }
             _ => ()
         }
+        picker = Picker {}
         if c.text.len() > INPUT_BYTES { return .Some("") }
     }
 }
