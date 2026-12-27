@@ -3,6 +3,7 @@ namespace ben
 priv struct StreamState {
     reply: Reply = Reply {},
     markdown: Markdown = Markdown {},
+    preview: str = "",
     done: bool = false,
     reason: str = "",
     index: u64 = 0,
@@ -28,7 +29,7 @@ priv fn chunk(mut state: StreamState, o: Options, raw: [u8]) needs { std.sys.Std
         state.reply.streamed = true
         if o.json { event(o, "delta", piece) }
         else if state.markdown.width > 0 {
-            let rendered = md_feed(mut state.markdown, piece)
+            let rendered = live_markdown(mut state, piece)
             if !rendered.is_empty() { send_output(rendered) }
         } else { send_output(visible(piece)) }
     }
@@ -54,7 +55,7 @@ priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState
     if o.stream && !o.json && o.markdown_width > 0 { state.markdown = markdown_for(o) }
     defer {
         if state.reply.streamed && !o.json {
-            if state.markdown.width > 0 { send_output(md_finish(mut state.markdown)) }
+            if state.markdown.width > 0 { send_output(live_markdown(mut state, "", true)) }
             else { send_output("\n") }
         }
     }
@@ -83,4 +84,53 @@ priv fn streamed_body(body: str, o: Options) -> str {
     }
     out.push("}")
     out
+}
+
+// Display the first words of ordinary prose without waiting for a newline.
+// Keep the preview to one row. A following table delimiter can still turn
+// what looked like prose into a header, in which case we replace that row.
+priv fn live_markdown(mut state: StreamState, piece: str, final: bool = false) -> str {
+    let output = if final { md_finish(mut state.markdown) } else { md_feed(mut state.markdown, piece) }
+    if !output.is_empty() && !state.preview.is_empty() {
+        if output.starts_with(state.preview) { output = output[state.preview.len()..].clone() }
+        else { output = "\r\x1b[2K$output" }
+        state.preview = ""
+    }
+    let md = state.markdown
+    if final || !md.fence.is_empty() || !md.table.is_empty() || md.line.is_empty()
+        || md.line.len() >= std.num.min(md.width, 512) { return output }
+    let text = md.line
+    let first = text.byte(0)
+    if first < 128 && !(first >= 'A' && first <= 'Z') && !(first >= 'a' && first <= 'z') { return output }
+    let end: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 32 { end = i }
+        if b < 32 || b == 96 || b == '*' || b == '_' || b == '[' || b == '|' || b == '~' || b == 92 { break }
+    }
+    let prefix = visible(text[..end]).trim_end()
+    if prefix.len() > state.preview.len() && prefix.starts_with(state.preview) && std.text.str_width(prefix) < md.width {
+        output.push(prefix[state.preview.len()..])
+        state.preview = move prefix
+    }
+    output
+}
+
+test "plain words stream promptly without repeating the rendered line" {
+    let s = StreamState { markdown: Markdown { width: 60 } }
+    assert live_markdown(mut s, "Hello ") == "Hello"
+    assert live_markdown(mut s, "there **bo") == " there"
+    assert live_markdown(mut s, "ld**\n") == " bold\n"
+    assert live_markdown(mut s, "Last line") == "Last"
+    assert live_markdown(mut s, "", true) == " line\n"
+}
+
+test "streamed table headers can replace a plain preview and controls never reach it" {
+    let s = StreamState { markdown: Markdown { width: 60, color: true } }
+    assert live_markdown(mut s, "File ") == "File"
+    assert live_markdown(mut s, "| Result\n--- | ---\napi | ok\n").is_empty()
+    let table = live_markdown(mut s, "\n")
+    assert table.starts_with("\r\x1b[2K") && table.contains("┼")
+    assert !live_markdown(mut s, "A\x1b[2J and more ").contains("\x1b[2J")
+    assert !live_markdown(mut s, "", true).contains("\x1b[2J")
 }

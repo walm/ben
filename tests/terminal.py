@@ -140,6 +140,13 @@ class TerminalTest(unittest.TestCase):
                     self.assertEqual(plain.count(text), 1, reply)
                 self.assertNotIn("## Release", plain)
                 self.assertNotIn("```", plain)
+                resumed = send(b"/resume\r", b"fixture-model", new_prompt=True)
+                preview = resumed.partition(RESTORED)[2].partition(EDITING)[0]
+                self.assertIn(b"Release", preview)
+                self.assertNotIn(b"## Release", preview)
+                self.assertIn(b"**literal**", preview)
+                instructions = send(b"/prompt ## Keep **source**\r", b"fixture-model", new_prompt=True)
+                self.assertIn(b"## Keep **source**", instructions.partition(RESTORED)[2])
                 quit_chat()
 
                 path, = Path(fixture["cwd"]).rglob("transcript.json")
