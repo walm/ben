@@ -125,7 +125,7 @@ pub fn chat(mut o: Options) -> u8
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
         std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
     }
-    if o.base.is_empty() && std.sys.Env.var_non_empty(key_name(o)).is_none() {
+    if o.base.is_empty() && provider_key(o)?.is_empty() {
         std.sys.Stdio.eprintln("  Set ${key_name(o)} for model requests. Local commands are available.")
     }
     recap(session)

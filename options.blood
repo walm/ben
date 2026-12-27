@@ -2,6 +2,7 @@ namespace ben
 
 pub struct Options {
     action: str = "chat",
+    target: str = "",
     model: str = "",
     provider: str = "openai",
     base: str = "",
@@ -32,6 +33,9 @@ Ben  ·  terminal coding agent
   ben sessions                  List conversations for this directory
   ben resume ID                 Reopen a conversation
   ben doctor                    Check setup without contacting a model
+  ben login PROVIDER            Save an API key from the terminal or stdin
+  ben login status              List connections without exposing tokens
+  ben logout PROVIDER           Remove a saved API key
   ben model [NAME]              Show the active model or save a default
   ben tools [enable|disable X]  List tools or save files, codemode, subagent
   ben prompt                    Print resolved instructions
@@ -89,6 +93,13 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--read-only" => o.read_only = true
             "-c" | "--continue" => o.resume = "latest"
             "chat" | "doctor" | "sessions" | "prompt" | "skills" | "plugins" => o.action = arg.clone()
+            "login" | "logout" => {
+                o.action = arg.clone()
+                if i < args.len() && !flag(args[i]) {
+                    o.target = args[i].clone()
+                    i += 1
+                }
+            }
             "tools" => {
                 o.action = "tools"
                 if i < args.len() && !flag(args[i]) {

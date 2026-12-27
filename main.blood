@@ -27,6 +27,15 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "help" => std.sys.Stdio.write_out("$HELP\n")?
         "version" => std.sys.Stdio.write_out("Ben $VERSION\n")?
         "doctor" => return doctor(o)?
+        "login" | "logout" => {
+            if o.target == "status" && o.action == "login" {
+                std.sys.Stdio.write_out("${visible(login_status()?)}\n")?
+                return 0
+            }
+            let result = key_login(o.target, o.action == "logout")?
+            if !result.ok { return fatal(result.content) }
+            event(o, "answer", result.content)
+        }
         "model" | "set-model" => std.sys.Stdio.write_out("${o.provider} · ${visible(o.model)}\n")?
         "tools" | "set-tools" => std.sys.Stdio.write_out("${tool_names(o)}\n")?
         "prompt" => std.sys.Stdio.write_out("${visible(instructions(o)?)}\n")?
@@ -59,7 +68,8 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     let bash = std.sys.which("bash", .BinaryOnly) ?? ""
     let key = key_name(o)
     let auth = if std.sys.Env.var_non_empty(key).is_some() { "set" }
-        else if o.base != "" { "unset · custom endpoint" } else { "missing" }
+        else if o.base != "" { "unset · custom endpoint" }
+        else if !provider_key(o)?.is_empty() { "saved" } else { "missing" }
     let node = std.sys.which("node", .BinaryOnly) ?? ""
     let bridge = bridge_path()
     let dir = std.path.parent(bridge) ?? ""

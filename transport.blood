@@ -53,12 +53,12 @@ priv fn http_body(raw: str) -> Outcome {
 }
 
 pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>) -> Reply
-    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let key = std.sys.Env.var_non_empty(key_name(o)) ?? ""
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let key = provider_key(o) ?? return Reply { error: "Cannot read credentials. Run ben doctor." }
     if key.is_empty() && o.base.is_empty() {
-        return Reply { error: "Set ${key_name(o)} or supply --api-base for a compatible server." }
+        return Reply { error: "Run ben login ${o.provider}, set ${key_name(o)} or supply --api-base." }
     }
-    if key.contains("\n") || key.contains("\r") { return Reply { error: "Invalid API key." } }
+    if !key.is_empty() && !valid_secret(key) { return Reply { error: "Invalid API key." } }
     let anthropic = o.provider == "anthropic"
     let body = if anthropic { anthropic_request(o.model, system, history, tools) }
         else { chat_request(o.model, system, history, tools) }
