@@ -83,6 +83,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             auth.target = if rest.is_empty() { "chatgpt" } else { rest.clone() }
             let outcome = authenticate(auth)?
             if outcome.ok && command == "/login" && auth.target != "status" {
+                o.account = 0
                 o.provider = auth.target.clone()
                 o.model = ""
                 let error = parse_options(mut o, [])
@@ -92,8 +93,8 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             return respond(o, outcome)
         }
         "/model" => {
-            if rest == "--list" { return respond(o, plan_models()?) }
-            if !rest.is_empty() { o.model = rest.clone() }
+            if rest == "--list" { return respond(o, plan_models(o.account)?) }
+            if !rest.is_empty() { o.model = rest.clone(); resolve_model(mut o)? }
             "${o.provider} · ${o.model}"
         }
         "/prompt" => {
@@ -148,7 +149,7 @@ pub fn chat(mut o: Options) -> u8
         std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
     }
     if o.provider == "chatgpt" {
-        std.sys.Stdio.eprintln("  ChatGPT ${plan_status()?} · $USAGE")
+        std.sys.Stdio.eprintln("  ChatGPT ${plan_status(o.account)?} · $USAGE")
     } else if o.base.is_empty() && provider_key(o)?.is_empty() {
         std.sys.Stdio.eprintln("  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
     }

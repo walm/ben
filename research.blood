@@ -16,6 +16,7 @@ priv fn launch(o: Options, args: str) -> std.sys.PipeChild
     let turns = std.num.min(o.turns, 5)
     cmd.args = ["-p", "-", "--read-only", "--no-config", "--no-session", "--max-turns", "$turns",
         "--provider", o.provider.clone(), "--model", o.model.clone(), "--system-prompt", RESEARCHER.clone()]
+    if o.account > 0 { cmd.args.push("--account"); cmd.args.push("${o.account}") }
     if !o.base.is_empty() { cmd.args.push("--api-base"); cmd.args.push(o.base.clone()) }
     cmd.timeout_ns = 300_000_000_000
     let child = std.sys.spawn_stdin(cmd)?

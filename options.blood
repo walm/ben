@@ -39,7 +39,7 @@ Ben  ·  terminal coding agent
   ben login [chatgpt]           Sign in with your ChatGPT account
     --no-browser                Print the link without opening a browser
     --new-account               Register another ChatGPT account
-    --account N                 Select an existing account for login or logout
+  --account N                   Choose a ChatGPT account for this run, login or logout
   ben login PROVIDER            Save an API key from the terminal or stdin
   ben login status              List connections without exposing tokens
   ben logout [chatgpt]          Revoke the session and remove local tokens
@@ -161,10 +161,15 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     }
     let auth = o.action == "login" || o.action == "logout"
     if auth && o.target.is_empty() { o.target = "chatgpt" }
-    if o.new_account || o.account > 0 || o.no_browser {
-        if !auth || o.target != "chatgpt" { return "Account and browser options require ChatGPT login or logout." }
-        if o.action == "logout" && (o.new_account || o.no_browser) { return "Use ben logout [--account N]." }
-        if o.new_account && o.account > 0 { return "Choose --new-account or --account N." }
+    if (o.new_account || o.no_browser) && (o.action != "login" || o.target != "chatgpt") {
+        return "Use --new-account or --no-browser with ben login."
+    }
+    if o.account > 0 {
+        if o.new_account { return "Choose --new-account or --account N." }
+        if (auth && o.target != "chatgpt") || (!auth && o.provider != "chatgpt") {
+            return "--account requires ChatGPT. Use --provider chatgpt."
+        }
+        if o.action == "set-model" { return "Use -m to select a model for one account." }
     }
     if !auth && o.provider == "chatgpt" && !o.base.is_empty() {
         return "ChatGPT plan credentials cannot be used with --api-base or BEN_API_BASE. Choose an API key provider."

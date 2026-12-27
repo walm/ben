@@ -41,7 +41,7 @@ pub fn configure(mut o: Options, args: Vec<str>) -> str
     let model_override = !o.model.is_empty() || args.contains("-m") || args.contains("--model")
     let error = parse_options(mut o, args)
     if !error.is_empty() { return error }
-    if !model_override && o.provider == saved.provider && !saved.model.is_empty() && o.action != "set-model" {
+    if !model_override && o.account == 0 && o.provider == saved.provider && !saved.model.is_empty() && o.action != "set-model" {
         o.model = saved.model.clone()
     }
     if o.action == "set-model" {

@@ -56,9 +56,9 @@ priv fn visible_models(body: str) -> Vec<PlanModel> {
     models
 }
 
-priv fn plan_models() -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+priv fn plan_models(number: u64) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
     fails { std.sys.IoError } {
-    let access = plan_access()?
+    let access = plan_access(number)?
     if !access.ok { return access }
     let reply = oauth_http(CATALOG, "", access.content)?
     if reply.status != 200 { return problem("Could not list ChatGPT models (HTTP ${reply.status}).") }
@@ -171,17 +171,20 @@ priv fn authenticate(o: Options) -> Outcome
 }
 
 priv fn resolve_model(mut o: Options) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    if o.provider != "chatgpt" || o.model != "auto" { return }
+    if o.provider != "chatgpt" { return }
+    // A login in another terminal must not switch accounts mid-conversation.
     let data = credentials()?
-    if data.active > 0 && !data.accounts[data.active - 1].model.is_empty() {
-        o.model = data.accounts[data.active - 1].model.clone()
-    }
+    if o.account == 0 { o.account = data.active }
+    if o.account == 0 { return }
+    if o.account > data.accounts.len() { fail std.sys.io(.Invalid, "Unknown account. Run ben login status") }
+    let saved = data.accounts[o.account - 1].model
+    if o.model == "auto" && !saved.is_empty() { o.model = saved.clone() }
 }
 
-priv fn plan_status() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn plan_status(number: u64) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let data = credentials()?
-    if data.active == 0 { return "missing · run ben login" }
-    let a = data.accounts[data.active - 1]
+    if number == 0 || number > data.accounts.len() { return "missing · run ben login" }
+    let a = data.accounts[number - 1]
     if a.access_token.is_empty() || !a.scope.split(" ").contains(PLAN_SCOPE) { return "${account_status(a)} · run ben login" }
     "plan enabled"
 }

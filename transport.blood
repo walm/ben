@@ -66,7 +66,7 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
     let plan = o.provider == "chatgpt"
     let key = if plan {
         if !o.base.is_empty() { return Reply { error: "ChatGPT plan credentials cannot be used with a custom API base." } }
-        let access = plan_access() catch {
+        let access = plan_access(o.account) catch {
             std.sys.IoError { kind, .. } => return Reply { error: "ChatGPT sign-in failed (${kind.message()}). Run ben doctor." }
         }
         if !access.ok { return Reply { error: access.content } }

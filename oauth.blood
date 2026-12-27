@@ -165,14 +165,16 @@ priv fn clear_tokens(mut a: Account) {
     a.scope = ""
 }
 
-priv fn plan_access() -> Outcome
+priv fn plan_access(number: u64) -> Outcome
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let lock = auth_lock()?
     defer std.sys.Fs.Lock.release(move lock)
     // Read after locking. Another worker may just have rotated the credential.
     let data = credentials()?
-    if data.active == 0 { return problem("Sign in first with ben login.") }
-    let i = data.active - 1
+    let selected = if number == 0 { data.active } else { number }
+    if selected == 0 { return problem("Sign in first with ben login.") }
+    if selected > data.accounts.len() { return problem("Unknown account. Run ben login status.") }
+    let i = selected - 1
     let a = data.accounts[i].clone()
     if a.subject.is_empty() || a.access_token.is_empty() { return problem("Signed out. Run ben login.") }
     if !a.scope.split(" ").contains(PLAN_SCOPE) {

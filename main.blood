@@ -31,7 +31,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "version" => std.sys.Stdio.write_out("Ben $VERSION\n")?
         "doctor" => return doctor(o)?
         "login" | "logout" | "list-models" => {
-            let result = if o.action == "list-models" { plan_models()? } else { authenticate(o)? }
+            let result = if o.action == "list-models" { plan_models(o.account)? } else { authenticate(o)? }
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
@@ -67,8 +67,8 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     let bash = std.sys.which("bash", .BinaryOnly) ?? ""
     let plan = o.provider == "chatgpt"
     let openssl = std.sys.which("openssl", .BinaryOnly) ?? ""
-    let key = if plan { "ChatGPT" } else { key_name(o) }
-    let auth = if plan { plan_status()? }
+    let key = if plan { if o.account > 0 { "ChatGPT #${o.account}" } else { "ChatGPT" } } else { key_name(o) }
+    let auth = if plan { plan_status(o.account)? }
         else if std.sys.Env.var_non_empty(key).is_some() { "set" }
         else if o.base != "" { "unset · custom endpoint" }
         else if !provider_key(o)?.is_empty() { "saved" } else { "missing" }
