@@ -1,0 +1,141 @@
+namespace ben
+
+// Change directory only once during startup, before any task or editor is
+// started. Worker processes get their own cwd via Command.cwd.
+priv extern service Workspace {
+    fn enter(@ptr path: [u8]) -> i32 = "chdir";
+}
+
+@derive(std.Json)
+priv struct TrustedProject {
+    path: str,
+    dev: u64,
+    inode: u64,
+}
+
+priv fn trusted_projects(path: str) -> Vec<TrustedProject>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return [] }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1_048_576)?
+    std.json.decode_bytes<Vec<TrustedProject>>(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+}
+
+priv fn remember_project(enable: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let dir = home()
+    if !dir.starts_with("/") { fail std.sys.io(.Invalid, "Set HOME or use an absolute BEN_HOME") }
+    std.sys.Fs.make_dir_all(dir)?
+    let path = "$dir/trusted.json"
+    let lock = std.sys.Fs.lock_path(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let cwd = std.sys.Fs.resolve(".")?
+    let info = std.sys.Fs.stat(cwd)?
+    let kept: Vec<TrustedProject> = []
+    for project in trusted_projects(path)? {
+        if project.path != cwd { kept.push(project.clone()) }
+    }
+    if enable { kept.push(TrustedProject { path: cwd.clone(), dev: info.dev, inode: info.inode }) }
+    let data = std.json.encode(kept)
+    if data.len() > 1_048_576 { fail std.sys.io(.Invalid, "Trust list full") }
+    std.sys.write_text(path, data)?
+    let action = if enable { "Trusted" } else { "Removed trust for" }
+    std.sys.Stdio.write_out("$action ${visible(cwd)}\n")?
+}
+
+priv fn trusted_here(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !dir.starts_with("/") { return false }
+    let projects = trusted_projects("$dir/trusted.json")?
+    if projects.is_empty() { return false }
+    let cwd = std.sys.Fs.resolve(".")?
+    let info = std.sys.Fs.stat(cwd)?
+    for project in projects {
+        if project.path == cwd && project.dev == info.dev && project.inode == info.inode { return true }
+    }
+    false
+}
+
+// Use an absolute, generated path. Never interpolate an assignment or the
+// user's prompt into Git arguments. Keep even failed workers' changes.
+priv fn create_worktree(dir: str, env: Vec<str>) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if !dir.starts_with("/") { fail std.sys.io(.Invalid, "Worktrees require HOME or an absolute BEN_HOME") }
+    let root = "$dir/worktrees"
+    std.sys.Fs.make_dir_all(root)?
+    let (pid, nonce) = std.sys.Fs.temp_seed("worktree")
+    let target = "$root/ben-$pid-$nonce"
+    let cmd = std.sys.command("git")
+    cmd.args = ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", target.clone(), "HEAD"]
+    cmd.env = .Some(env.clone())
+    cmd.timeout_ns = 60_000_000_000
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != std.sys.Exit.Code(0) {
+        fail std.sys.io(.Invalid, "Unable to create Git worktree. ${clipped(out.stderr.trim(), 600)}")
+    }
+    std.sys.Fs.resolve(target)?
+}
+
+pub fn prepare_workspace(mut o: Options) -> bool
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, Workspace } fails { std.sys.IoError } {
+    if o.action == "help" || o.action == "version" { return false }
+    if o.parallelism == 0 || o.parallelism > 4 { fail std.sys.io(.Invalid, "Use --parallelism 1 to 4") }
+    if o.worker_depth == 0 || o.worker_depth > 3 { fail std.sys.io(.Invalid, "Use --worker-depth 1 to 3") }
+    if o.worker_writes && o.read_only { fail std.sys.io(.Invalid, "Cannot use --worker-writes in read-only mode") }
+    if !o.pre_bash_hook.is_empty() && !o.pre_bash_hook.starts_with("/") {
+        fail std.sys.io(.Invalid, "--pre-bash-hook requires an absolute executable path")
+    }
+    if o.worktree {
+        if (o.action != "run" && o.action != "chat" && o.action != "code") || !o.resume.is_empty() {
+            fail std.sys.io(.Invalid, "Use --worktree with a new chat, task or code command")
+        }
+        let path = create_worktree(home(), child_env())?
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(path)
+        bytes.push_byte(0)
+        if Workspace.enter(bytes.view_of()) != 0 { fail std.sys.io(.Invalid, "Cannot enter worktree $path") }
+        std.sys.Stdio.eprintln("  Git worktree · ${visible(path)}")
+    }
+    if o.action == "trust" || o.action == "untrust" {
+        if o.clean { fail std.sys.io(.Invalid, "Cannot save trust with --no-config") }
+        remember_project(o.action == "trust")?
+        return true
+    }
+    if !o.clean && !o.trust && (o.action == "run" || o.action == "chat" || o.action == "doctor"
+        || o.action == "prompt" || o.action == "skills" || o.action == "plugins") {
+        o.trust = trusted_here(home())?
+    }
+    false
+}
+
+priv const SANDBOX_PROFILE: str = r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "ROOT")) (literal "/dev/null"))"#
+
+// Both launchers get paths as separate arguments, never in policy source.
+priv fn confined_bash(root: str, os: std.os.Os) -> std.sys.Command fails { std.sys.IoError } {
+    if !root.starts_with("/") || root == "/" { fail std.sys.io(.Invalid, "Unsafe sandbox root") }
+    if os is .MacOs {
+        let cmd = std.sys.command("/usr/bin/sandbox-exec")
+        cmd.args = ["-D", "ROOT=$root", "-p", SANDBOX_PROFILE.clone(), "/bin/bash"]
+        return cmd
+    }
+    if os is .Linux {
+        let cmd = std.sys.command("/usr/bin/bwrap")
+        cmd.args = ["--die-with-parent", "--new-session", "--unshare-pid", "--ro-bind", "/", "/",
+            "--proc", "/proc", "--dev", "/dev", "--bind", root.clone(), root.clone(),
+            "--chdir", root.clone(), "--", "/bin/bash"]
+        return cmd
+    }
+    fail std.sys.io(.Invalid, "Unsupported sandbox platform")
+}
+
+test "sandbox passes unusual path characters as data and rejects filesystem root" {
+    let path = "/work/(sample) \"quoted\""
+    let mac = confined_bash(path, .MacOs)?
+    assert !mac.args[3].contains(path)
+    assert mac.args[1] == "ROOT=$path"
+    let linux = confined_bash(path, .Linux)?
+    assert linux.args.contains("--ro-bind") && linux.args.contains(path)
+    assert (try confined_bash("/", .MacOs)).is_err()
+    assert (try confined_bash(path, .Windows)).is_err()
+}

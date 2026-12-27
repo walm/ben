@@ -14,7 +14,7 @@ priv fn spec(name: str, description: str, fields: Vec<str>, required: Vec<str>) 
 
 pub fn local_tools(o: Options) -> Vec<Tool> {
     let tools: Vec<Tool> = []
-    if !o.read_only {
+    if !o.read_only && !o.worker_job {
         tools.push(spec("bash", "Run a Bash command in the workspace with a 60 second limit. Use {command}.",
             ["command"], ["command"]))
     }
@@ -47,6 +47,7 @@ pub fn offered(tools: Vec<Tool>, name: str) -> bool {
 // Never take an approval from piped input, a JSON client or the model.
 priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Stdio } {
     if o.yes { return true }
+    if o.interactive { return turn_approval(name, details) }
     if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
     let preview = visible(details)
     let reply = line("  $name  $preview\n  Allow once? [y/N] ") ?? return false
@@ -55,18 +56,20 @@ priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Std
 }
 
 pub fn local_call(o: Options, call: Invocation) -> Outcome
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Poll } {
+    if interrupted(o) { return problem("Interrupted.") }
     if !offered(local_tools(o), call.name) { return problem("Tool denied or disabled.") }
     if inspection(call.name) { return file_tool(call.name, call.arguments) }
     let denied = "Permission denied. Ask the user before retrying."
     if call.name == "bash" {
         let input = std.json.decode<ShellInput>(call.arguments) ?? return problem("Expected {command: string}.")
         if !approve(o, "bash", input.command) { return problem(denied) }
-        return shell(input.command)
+        return shell(input.command, o)
     }
     let args = std.json.decode<FileArgs>(call.arguments) ?? return problem("Invalid file arguments.")
     let canonical = std.json.encode(args)
     if !approve(o, call.name, canonical) { return problem(denied) }
+    if interrupted(o) { return problem("Interrupted.") }
     file_tool(call.name, call.arguments)
 }
 
@@ -84,17 +87,46 @@ pub fn child_env() -> Vec<str> needs { std.sys.Env } {
     vars
 }
 
-pub fn shell(command: str) -> Outcome needs { std.sys.Env, std.sys.Process } {
+// A hook can veto a command, never approve or rewrite it. Its only input is
+// the exact Bash source on stdin. A timeout, missing hook or crash denies.
+priv fn hook_allows(path: str, command: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    if !path.starts_with("/") { return false }
+    let cmd = std.sys.command(path)
+    cmd.env = .Some(child_env())
+    cmd.timeout_ns = 5_000_000_000
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let child = std.sys.spawn_stdin(cmd) ?? return false
+    if (try child.write_all(command)).is_err() {
+        std.sys.PipeChild.abort(move child)
+        return false
+    }
+    let out = std.sys.PipeChild.close(move child) ?? return false
+    out.status == std.sys.Exit.Code(0)
+}
+
+pub fn shell(command: str, o: Options) -> Outcome
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll } {
+    if o.read_only || o.worker_job { return problem("Shell disabled.") }
     if command.trim().is_empty() || command.contains("\0") { return problem("Invalid Bash command.") }
-    run_bash(command) catch {
+    if !o.pre_bash_hook.is_empty() && !hook_allows(o.pre_bash_hook, command) {
+        return problem("Bash denied by pre-execution hook. Check the command and hook permissions.")
+    }
+    if interrupted(o) { return problem("Interrupted.") }
+    run_bash(command, o) catch {
         std.sys.IoError { kind: .TimedOut, .. } => problem("Bash exceeded 60 seconds."),
-        std.sys.IoError { kind, .. } => problem("Bash failed (${kind.message()})."),
+        std.sys.IoError { kind, .. } => {
+            if o.sandbox { return problem("Sandboxed Bash failed (${kind.message()}). Check sandbox-exec or bubblewrap.") }
+            problem("Bash failed (${kind.message()}).")
+        }
     }
 }
 
-priv fn run_bash(command: str) -> Outcome needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("bash")
-    cmd.args = ["--noprofile", "--norc", "-c", command.clone()]
+priv fn run_bash(command: str, o: Options) -> Outcome
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    let cmd = if o.sandbox { confined_bash(std.sys.Fs.resolve(".")?, std.os.target())? }
+        else { std.sys.command("bash") }
+    for arg in ["--noprofile", "--norc", "-c", command.clone()] { cmd.args.push(arg.clone()) }
     cmd.env = .Some(child_env())
     cmd.timeout_ns = 60_000_000_000
     cmd.stderr = .MergeStdout
@@ -102,7 +134,7 @@ priv fn run_bash(command: str) -> Outcome needs { std.sys.Env, std.sys.Process }
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
     while true {
-        let n = child.read_some(mut bytes) catch {
+        let n = controlled_read(o, mut child, mut bytes) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }
         }
         if n == 0 { break }
@@ -133,9 +165,9 @@ test "read only tools exclude shell, writers and recursion" {
 
 test "bash captures both streams and reports nonzero status" {
     provide { std.sys.Host } {
-        let result = shell("echo first; echo second >&2; exit 7")
+        let result = shell("echo first; echo second >&2; exit 7", Options {})
         assert !result.ok && result.content == "Exit 7\nfirst\nsecond\n"
-        assert shell("printf hello").content == "hello"
+        assert shell("printf hello", Options {}).content == "hello"
     }
 }
 
