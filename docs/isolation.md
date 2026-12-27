@@ -1,6 +1,6 @@
 # Trust and execution
 
-Ben asks for approval before running model-proposed Bash commands and file changes. Code mode uses the same approval path. `--yes` approves these actions for this invocation. `--read-only` leaves only file inspection and optional read-only research. Use that mode to explore an unfamiliar repository.
+Start with `ben --read-only` to explore an unfamiliar repository. Decide whether to load its instructions, where Bash can write and whether workers can make changes.
 
 ## Project trust
 
@@ -41,3 +41,5 @@ ben --worker-writes --sandbox --files
 - `--parallelism` ranges from 1 to 4, with a default of 2. Ben batches adjacent file inspections and worker requests in call order. Coordinator writes and scripts run separately. Each agent can delegate up to four assignments per task.
 - `--worker-depth` ranges from 1 to 3, with a default of 1. At depth 1 workers cannot delegate. At greater depths descendants can inspect their parent's files. Parallelism applies per agent, so increasing depth can multiply model calls and costs.
 - Usage from completed workers counts toward session totals. `--max-cost` disables delegation because independent requests could exceed a shared limit. Interrupting a supervised turn also signals its workers. Completed edits stay on disk.
+
+[Tools and approvals](tools.md) · [All guides](README.md)

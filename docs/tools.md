@@ -1,0 +1,57 @@
+# Tools and approvals
+
+By default, Ben gives the model a Bash tool and asks before each command. For a first look at a repository, use `ben --read-only`. For direct file edits, use `ben --files`.
+
+## Review an action
+
+Ben shows the command or proposed file contents before asking for approval. A `↪` marks a wrapped line. Edits show removed lines with `-` and added lines with `+`.
+
+- Type **y** and press **Enter** to allow one action.
+- Press **Enter** with an empty answer to deny it.
+- Press **Esc** in chat to stop the turn.
+
+Press **Shift+Tab** at the prompt or during a turn to switch between **ask before changes** and **auto-approve**, even if you started with `--yes`. The new mode applies to future requests until you switch again or exit Ben. Any question already on screen still needs your answer. Read-only sessions and read-only skills stay locked.
+
+**By default an approved Bash command has your account’s filesystem and network access.** Bash receives a small allowlist of shell variables. The write sandbox still permits reads and network access. Use `--yes` only with tasks and projects you trust. Without a terminal, Ben denies model requests to write files or run shell commands unless you specify `--yes`.
+
+## Choose a tool set
+
+| Option | Effect |
+| --- | --- |
+| `--files` | Add `list`, `read`, literal `search`, `write` and exact-match `edit`. |
+| `--read-only` | Allow file inspection while disabling shell and file mutations, even with `--yes`. |
+| `--code-mode` | Add [code mode](code-mode.md) and the file tools allowed by the current policy. |
+| `--yes` | Pre-approve shell commands and file mutations for this invocation. |
+| `--sandbox` | Restrict Bash writes to the workspace with macOS sandbox-exec or Linux bubblewrap. |
+| `--worktree` | Start in a detached Git worktree at HEAD. |
+| `--pre-bash-hook PATH` | Let a trusted executable veto shell commands. |
+| `--subagents` | Delegate focused questions to separate read-only workers. |
+| `--worker-writes` | Opt into automatic file edits in a separate worktree for each first-level worker. |
+| `--trust` | Include project instructions, skills and enabled project plugins for this invocation. |
+
+Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben`, `auth.json` and `.env`. These checks do not provide OS isolation.
+
+File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search skips common dependency and build directories. Bash stops after 60 seconds or 1 MiB of output. Results sent to the model are limited to about 32 KiB per tool.
+
+By default the coordinator can make 20 model calls per task. Set `--max-turns N` to change this. See [Trust and execution](isolation.md) for project trust, worktree review, worker depth and parallelism.
+
+## Save tool preferences
+
+Run `ben tools` to check active tools. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
+
+```sh
+ben tools enable codemode
+ben tools enable subagent
+ben tools disable subagent
+ben --no-config tools
+```
+
+## Instructions and skills
+
+Run `ben prompt` to inspect the effective prompt. Replace the base with `~/.ben/prompt.md`, `--system-prompt-file FILE`, `--system-prompt TEXT` or `/prompt TEXT` in chat. Use `--append-system-prompt TEXT` to add instructions. In chat, try `/prompt show`, `/prompt set TEXT`, `/prompt append TEXT`, `/prompt file PATH` and `/prompt reset`.
+
+When you [trust a project](isolation.md#project-trust), Ben also reads `AGENTS.md` from the current directory. Built-in `/design`, `/plan` and `/review` tasks use read-only tools. `/build` uses the active permissions.
+
+Add a skill in `~/.ben/skills/NAME/SKILL.md` or a trusted project's `.ben/skills/NAME/SKILL.md`. Use lowercase letters, digits, hyphens and underscores for names, up to 64 characters. Run `ben skills` to see available names, then invoke a skill with `/NAME task` or `$NAME task`. [Plugins](integrations.md#plugins) can also supply skills and prompt text.
+
+[All guides](README.md)

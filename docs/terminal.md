@@ -1,0 +1,91 @@
+# Terminal guide
+
+Run `ben` in the project you want to work on. Type a request, then press **Enter**. Try `ben --read-only` for a session limited to inspection.
+
+## Find a command
+
+Type `/` at the start of a prompt and keep typing to filter commands and available skills. Use **↑** and **↓** to select a match. **Tab** fills in the draft. Try typing `/t enable c` and pressing **Tab** to complete `/t enable codemode`.
+
+After you move the selection, **Enter** fills the draft so you can review it. Press **Enter** again to submit. **Esc** closes the menu and restores history navigation.
+
+| Shortcut | Command | What it does |
+| --- | --- | --- |
+| `/h` | `/help` | Browse commands by task, with aliases, argument syntax and shortcuts. |
+| `/m` | `/model` | Show the model, list choices with `/m --list`, or switch with `/m 2` or `/m provider:model`. |
+| `/e` | `/effort` | Select `low`, `medium`, `high` or `default` for compatible models. |
+| `/view` | `/image` | Queue an image from a local path, or clear attachments with `/image clear`. |
+| `/t` | `/tools` | Show tools or change them for this chat. |
+| `/s` | `/stats` | Show the latest request and cumulative session usage, including worker calls. |
+| `/q` | `/quit` | Exit Ben. |
+
+Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`. The numbered model menu shows the current model or signed-in ChatGPT catalog and provider defaults. It also accepts explicit model IDs.
+
+**Changing providers sends the existing conversation to the selected provider on the next request.** Start with `/new` to keep that content separate.
+
+## Reference project files
+
+Type `@` at the start of a word, including in a follow-up while Ben works. Try `Review @rdme` to find `README.md`. Matching ignores case and finds letters in order anywhere in the path. Use **↑** and **↓** to choose, then **Tab** or **Enter** to insert the path. **Esc** closes the picker and keeps your text.
+
+You can reference multiple files in a prompt.
+
+```text
+Compare @src/api.ts with @"docs/API notes.md"
+```
+
+Only the selected paths go into your prompt. Ben can inspect the files through its enabled tools under the usual permissions. The picker scans once per draft, up to 20,000 files or about 4 MiB of paths. It skips protected paths, symlinks and common build and dependency directories. In Git projects it lists tracked files and untracked files that Git allows. Outside Git it recognizes common `.gitignore` patterns.
+
+## Edit a draft
+
+| Key | Action |
+| --- | --- |
+| **Ctrl+G** | Open the draft in your editor. Also works on follow-ups while Ben is busy. |
+| **Alt+Enter** | Insert a newline. **Shift+Enter** also works when your terminal sends a distinct sequence. |
+| **Ctrl+W** | Delete a word. |
+| **Ctrl+U** | Clear text to the left of the cursor. |
+| **Ctrl+C** | Clear an idle draft, or stop the running turn. |
+| **Ctrl+D** | Exit at the prompt. |
+
+Paste multiline text directly or use **Ctrl+G** for longer prompts. Ben tries `$EDITOR`, then `$VISUAL`, then `vim` or `vi`. Choose an editor that waits until you close the file. Quoted arguments are supported.
+
+```sh
+EDITOR=nvim ben
+EDITOR="code --wait" ben
+```
+
+Save and exit (in Vim, `:wq`) to return to the prompt. Press **Enter** in Ben when ready to send. Exit without saving (`:q!` in Vim) to keep the original draft. Ben passes a private temporary Markdown file to the editor and removes it on return. A failed edit leaves the draft intact. Approval prompts ignore **Ctrl+G**.
+
+## While Ben works
+
+Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input.
+
+- Use **PgUp/PgDn** or **Shift+↑/↓** to scroll during a turn. **Esc** returns from scrollback to live output.
+- At live output, **Esc** or **Ctrl+C** stops the current turn and drops queued prompts. Completed changes stay on disk.
+- Use `/verbose` to toggle future tool argument and result previews. `/clear` clears the terminal view while keeping the chat.
+- Use `/sessions` and `/resume` to find and reopen conversations. `/resume` displays earlier prompts and replies. See [Automation and history](automation.md).
+- Manage accounts with `/login`, `/login status` and `/logout`. Use `!command` to run a local shell command yourself.
+
+## Read the status bar
+
+The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben highlights **auto-approve** in red. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.
+
+**ctx** shows the last completed request's input and output tokens combined. **tok/s** measures output tokens per second, including time to first token and excluding local tool execution. A dash means no measurement is available. See [Context, usage and recovery](reliability.md) for context limits, warnings and spending controls.
+
+## Images
+
+Use `/image path/to/screenshot.png` before your question or repeat `--image PATH` on the command line. Choose a model that accepts the supplied format. Ben accepts up to four PNG, JPEG, GIF or WebP images totaling 4 MiB per message.
+
+```sh
+ben --image screenshot.png -p "What is wrong with this layout?"
+```
+
+Ben stores a snapshot with the message and sends it with subsequent history. Use `--no-session` for sensitive images. The overall request size limit still applies.
+
+## Markdown in chat
+
+Ben formats model replies and conversation previews automatically in an interactive terminal. Headings, emphasis, links, lists, checkboxes, quotes and pipe tables use a terminal layout. Fenced code keeps its indentation and literal Markdown. A `diff` fence highlights added and removed lines. Link destinations stay visible.
+
+The renderer works line by line. Opening words of plain prose can appear immediately. Tables wait for the rows so Ben can size the columns. Set `NO_COLOR=1` to keep the layout without colors or text styles. Use `TERM=dumb` for a plain prompt with the approval mode in the startup banner.
+
+Shell and local script output stay literal. Saved transcripts, redirected output, `-p` and `--json` keep the model's Markdown source.
+
+[All guides](README.md)

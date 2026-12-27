@@ -32,3 +32,5 @@ Ben retries selected transient connection errors, timeouts, rate limits and serv
 Saved conversations use plaintext files under `$BEN_HOME/sessions` (default `~/.ben/sessions`). Each directory contains the editable `transcript.json`, the latest checkpoint in `accepted.json`, and the project path and cumulative counters in `usage.json`. These files may include sensitive prompts and tool results. Use `--no-session` to disable conversation and usage storage.
 
 Ben rejects malformed transcripts and mismatched tool results before making a request. If a valid edit is followed by HTTP 400 or 422 on the first request, Ben restores the last checkpoint when available and preserves the edit as `rejected-<id>.json`. A rejection may have another cause, so review both copies before continuing. Ben stops on conflicting disk changes and never replays saved tool calls.
+
+[Automation and history](automation.md) · [All guides](README.md)

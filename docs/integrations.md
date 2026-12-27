@@ -105,3 +105,5 @@ Ben supports `initialize`, `session/new`, `session/prompt`, `session/update`, `s
 Start the editor agent in the target directory when using `--trust`, `--yes` or a pre-Bash hook. Sessions require an absolute `cwd` and use the local filesystem. Use `mcpServers: []` in session requests and configure external tools inside Ben. The agent refuses editor-provided server commands.
 
 This version accepts text prompts up to a 1 MiB JSON line, runs one prompt at a time and keeps up to 32 independent sessions in memory for the life of the connection. Closing the editor connection discards these conversations. Configure authentication outside the protocol.
+
+[All guides](README.md)
