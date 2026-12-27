@@ -65,8 +65,18 @@ priv fn count_label(n: u64) -> str {
 
 priv fn status_line(ui: EditorUi, width: u64) -> str {
     let count = count_label(ui.metrics.context)
+    if ui.metrics.context > 0 && ui.metrics.window > 0 {
+        count.push(" (${context_percent(ui.metrics)}%)")
+    }
     let rate = if ui.metrics.speed.is_empty() { "—" } else { ui.metrics.speed.clone() }
     let details = "  ·  ctx $count  ·  $rate tok/s"
+    if ui.metrics.elapsed_ms > 0 {
+        let extra = "  ·  ${ui.metrics.elapsed_ms} ms"
+        if !ui.metrics.cost.is_empty() { extra.push("  ·  ${ui.metrics.cost}") }
+        if std.text.str_width(details) + std.text.str_width(extra) + std.text.str_width(ui.model) + 2 <= width {
+            details.push(extra)
+        }
+    }
     if width < 52 { details = " · ctx $count · $rate tok/s" }
     if width < std.text.str_width(details) + 10 { details = " · ctx $count" }
     let cells = std.text.str_width(details)

@@ -32,11 +32,11 @@ priv fn recap(o: Options, session: Session) needs { std.sys.Stdio, std.sys.Env }
     let n = session.messages.len()
     if n == 0 { return }
     std.sys.Stdio.eprintln("  Resumed $n messages")
-    for i in 0..n {
-        let msg = session.messages[n - i - 1]
-        if msg.role == "assistant" && !msg.content.is_empty() {
-            std.sys.Stdio.eprintln("\n${model_display(o, clipped(msg.content, 900))}")
-            break
+    for msg in session.messages {
+        if msg.role == "user" {
+            std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}")
+        } else if msg.role == "assistant" && !msg.content.is_empty() {
+            std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}")
         }
     }
 }
@@ -47,7 +47,7 @@ priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio
 }
 
 priv fn handle(mut o: Options, mut session: Session, text: str)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
     let reply = match command {
@@ -88,13 +88,8 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             else if !rest.is_empty() { o.system = rest.clone(); o.prompt_file = "" }
             instructions(o)?
         }
-        "/stats" => {
-            let plan = if o.provider == "chatgpt" { "\nChatGPT usage · $USAGE" } else { "" }
-            let totals = "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages"
-            let ctx = if session.metrics.context == 0 { "—" } else { "${session.metrics.context} tokens" }
-            let speed = if session.metrics.speed.is_empty() { "—" } else { "${session.metrics.speed} tok/s" }
-            "${o.provider} · ${o.model}\nLast request · context $ctx · output $speed\n$totals$plan"
-        }
+        "/stats" => session_stats(o, session)
+        "/context" => context_info(o, session)
         "/transcript" => transcript_path(session)
         "/sessions" => sessions()?
         "/clear" | "/resume" => {
@@ -115,7 +110,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             if text.starts_with("!") {
                 if o.read_only { return event(o, "error", "Shell disabled in read-only mode.") }
                 if !std.sys.Stdio.is_tty(0) && !o.yes { return event(o, "error", "Piped commands require --yes.") }
-                return respond(o, shell(text[1..].clone()))
+                return respond(o, shell(text[1..].clone(), o))
             }
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
             let result = submit(o, text, mut session)?
@@ -163,7 +158,8 @@ pub fn chat(mut o: Options) -> u8
     }
     recap(o, session)
     let prompt = accent("❯ ")
-    let history: Vec<str> = []
+    let persist = rich && !o.ephemeral
+    let history: Vec<str> = if persist { load_inputs() } else { [] }
     loop {
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("") }
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
@@ -171,6 +167,7 @@ pub fn chat(mut o: Options) -> u8
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
+        if persist { let _ = try save_input(raw) }
         if o.markdown_width > 0 { o.markdown_width = answer_width() }
         handle(mut o, mut session, text) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")

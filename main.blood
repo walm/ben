@@ -3,7 +3,7 @@ namespace ben
 pub const VERSION: str = "0.1.0"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Workspace } {
         try {
             start()?
         } catch {
@@ -18,12 +18,14 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll, Workspace }
     fails { std.sys.IoError, std.Malformed } {
+    if std.os.args() == ["--turn-pipe"] { return supervised_turn()? }
     let o = options()
     let error = configure(mut o, std.os.args())?
     if !error.is_empty() { return fatal(error) }
-    if o.action == "chat" || o.action == "doctor" || o.action == "run" || o.action == "model" {
+    if prepare_workspace(mut o)? { return 0 }
+    if o.action == "acp" || o.action == "chat" || o.action == "doctor" || o.action == "run" || o.action == "model" {
         resolve_model(mut o)?
     }
     match o.action {
@@ -38,7 +40,11 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "model" | "set-model" => std.sys.Stdio.write_out("${o.provider} · ${visible(o.model)}\n")?
         "tools" | "set-tools" => std.sys.Stdio.write_out("${tool_names(o)}\n")?
         "prompt" => std.sys.Stdio.write_out("${visible(instructions(o)?)}\n")?
-        "plugins" => std.sys.Stdio.write_out("${plugin_names(o.trust)}\n")?
+        "plugins" | "mcp" => {
+            let result = integration_command(o, o.action, o.prompt)?
+            if !result.ok { return fatal(result.content) }
+            event(o, "answer", result.content)
+        }
         "skills" => std.sys.Stdio.write_out("${skills(o.trust, o.clean)}\n")?
         "code" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(262144)?.to_str()? }
@@ -47,7 +53,8 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
-        "sessions" => std.sys.Stdio.write_out(sessions()?)?
+        "sessions" => std.sys.Stdio.write_out(sessions(o.all_sessions)?)?
+        "stats" => std.sys.Stdio.write_out(usage_report()?)?
         "run" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(1_048_576)?.to_str()? }
             if o.prompt.trim().is_empty() { return fatal("Empty prompt.") }

@@ -51,7 +51,7 @@ test "ChatGPT SSE is consumed without printing deltas in buffered output mode" {
 // of one Unicode scalar across different reads. Keep the bounded HTTP body
 // for status checking and for servers that return JSON despite stream=true.
 priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState) -> str
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } fails { std.sys.IoError } {
     if o.stream && !o.json && o.markdown_width > 0 { state.markdown = markdown_for(o) }
     defer {
         if state.reply.streamed && !o.json {
@@ -63,8 +63,9 @@ priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState
     let start: u64 = 0
     while true {
         let before = bytes.len()
-        if child.read_some(mut bytes)? == 0 { break }
+        if controlled_read(o, mut child, mut bytes)? == 0 { break }
         if bytes.len() > 8_388_616 { fail std.sys.io(.Invalid, "Response too large") }
+        if !o.stream && o.provider != "chatgpt" { continue }
         let view = bytes.view_of()
         for i in before..bytes.len() {
             if view[i] == 10 {

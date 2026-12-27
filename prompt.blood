@@ -23,6 +23,7 @@ pub fn instructions(o: Options) -> str needs { std.sys.Fs, std.sys.Env } fails {
         text.push("\n\nProject guidance (AGENTS.md)\n$project")
     }
     if !o.clean {
+        if !o.read_only { text.push(mcp_hint(o)) }
         let snippets = plugin_prompt(o.trust)
         if !snippets.is_empty() { text.push("\n\n$snippets") }
     }
@@ -96,7 +97,7 @@ pub fn split_command(text: str) -> (str, str) {
 }
 
 pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
     let active = o.clone()
     let prompt = text.clone()

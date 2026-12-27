@@ -1,6 +1,25 @@
 namespace ben
 
+@derive(std.Json)
 pub struct Options {
+    // Set only for a supervised turn. No credentials travel in Options.
+    control: bool = false,
+    interactive: bool = false,
+    worker_job: bool = false,
+    verbose: bool = false,
+    effort: str = "",
+    sandbox: bool = false,
+    worktree: bool = false,
+    pre_bash_hook: str = "",
+    worker_writes: bool = false,
+    worker_depth: u64 = 1,
+    parallelism: u64 = 2,
+    context_window: u64 = 0,
+    input_price: u64 = 0,
+    output_price: u64 = 0,
+    max_cost: u64 = 0,
+    all_sessions: bool = false,
+    image_paths: Vec<str> = [],
     action: str = "chat",
     target: str = "",
     no_browser: bool = false,
@@ -35,7 +54,11 @@ Ben  ·  terminal coding agent
   ben                           Start a conversation in this directory
   ben -p "task"                 Print one answer (- reads standard input)
   ben run "task"                Same as -p
-  ben sessions                  List conversations for this directory
+  ben sessions [--all]          List conversations here or across projects
+  ben stats                     Summarize saved session usage
+  ben trust | ben untrust       Remember or revoke trust in this directory
+  ben mcp servers               Discover MCP servers (also tools, call)
+  ben acp                       Serve the editor protocol on standard I/O
   ben resume ID                 Reopen a conversation
   ben doctor                    Check setup without contacting a model
   ben login [chatgpt]           Sign in with your ChatGPT account
@@ -51,12 +74,18 @@ Ben  ·  terminal coding agent
   ben tools [enable|disable X]  List tools or save files, codemode, subagent
   ben prompt                    Print resolved instructions
   ben skills                    List available skills
-  ben plugins                   Show installed plugins and activation
+  ben plugins [ACTION NAME]     List, init, info, enable or disable plugins
   ben code "return ALL_TOOLS"   Run a code mode script locally (- for stdin)
 
   -m, --model NAME              Override BEN_MODEL
-  --provider NAME               chatgpt, openai, anthropic or openrouter
+  --provider NAME               chatgpt, openai, anthropic, gemini or openrouter
   --api-base URL                API root including /v1, uses BEN_API_KEY
+  --effort LEVEL                low, medium, high or default
+  --image PATH                  Attach a local image to the next prompt
+  --context-window N            Show usage relative to N tokens
+  --input-price USD             Input price per million tokens
+  --output-price USD            Output price per million tokens
+  --max-cost USD                Stop before the next request at this estimate
   --max-turns N                 Model calls per task (default 20)
   -c, --continue                Resume latest here
   --no-session                  Do not read or save conversation history
@@ -67,7 +96,14 @@ Ben  ·  terminal coding agent
   --trust                       Load project instructions and skills
   --files                       Enable list, read, search, write and edit
   --read-only                   Only allow file inspection
+  --verbose                     Show command and result previews
+  --sandbox                     Restrict Bash writes to the workspace
+  --worktree                    Start in a fresh detached Git worktree
+  --pre-bash-hook PATH          Allow an absolute executable to veto Bash
   --subagents                   Enable read-only research workers
+  --worker-writes               Allow file changes in isolated Git worktrees
+  --worker-depth N              Worker levels (1–3, default 1)
+  --parallelism N               Concurrent workers (1–4, default 2)
   --code-mode                   Enable JavaScript over the tool set
   -y, --yes                     Approve shell commands and writes automatically
   --json                        Stream JSON lines with -p or run
@@ -92,6 +128,11 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         match arg {
             "-h" | "--help" | "help" => { o.action = "help"; return "" }
             "-v" | "--version" => { o.action = "version"; return "" }
+            "--all" => o.all_sessions = true
+            "--sandbox" => o.sandbox = true
+            "--verbose" => o.verbose = true
+            "--worktree" => o.worktree = true
+            "--worker-writes" => { o.worker_writes = true; o.workers = true }
             "--no-browser" => o.no_browser = true
             "--new-account" => o.new_account = true
             "--files" => o.files = true
@@ -105,7 +146,16 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "-y" | "--yes" => o.yes = true
             "--read-only" => o.read_only = true
             "-c" | "--continue" => o.resume = "latest"
-            "chat" | "doctor" | "sessions" | "prompt" | "skills" | "plugins" => o.action = arg.clone()
+            "chat" | "doctor" | "sessions" | "prompt" | "skills" | "trust" | "untrust" | "stats" | "acp" => o.action = arg.clone()
+            "plugins" | "mcp" => {
+                o.action = arg.clone()
+                if i < args.len() && !flag(args[i]) {
+                    let tail: Vec<str> = []
+                    for part in args[i..] { tail.push(part.clone()) }
+                    o.prompt = std.text.join(tail, " ")
+                    i = args.len()
+                }
+            }
             "login" | "logout" => {
                 o.action = arg.clone()
                 if i < args.len() && !flag(args[i]) {
@@ -133,6 +183,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     i += 1
                 }
             }
+            "--parallelism" | "--worker-depth" | "--pre-bash-hook" | "--effort" | "--image" |
+            "--context-window" | "--input-price" | "--output-price" | "--max-cost" |
             "--account" | "-m" | "--model" | "--api-base" | "--provider" | "--max-turns" |
             "--system-prompt" | "--append-system-prompt" | "--system-prompt-file" |
             "-p" | "--print" | "run" | "resume" | "code" => {
@@ -142,6 +194,24 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                 let s = args[i].clone()
                 i += 1
                 match arg {
+                    "--effort" => o.effort = move s
+                    "--image" => o.image_paths.push(move s)
+                    "--parallelism" => o.parallelism = std.num.parse_u64(s) ?? 0
+                    "--worker-depth" => o.worker_depth = std.num.parse_u64(s) ?? 0
+                    "--pre-bash-hook" => o.pre_bash_hook = move s
+                    "--context-window" => {
+                        o.context_window = std.num.parse_u64(s) ?? 0
+                        if o.context_window == 0 || o.context_window > 1_000_000_000 { return "Invalid context window." }
+                    }
+                    "--max-cost" => {
+                        o.max_cost = budget_units(s)
+                        if o.max_cost == 0 { return "Invalid spending limit." }
+                    }
+                    "--input-price" | "--output-price" => {
+                        let amount = price_units(s)
+                        if amount == 0 { return "Invalid token price." }
+                        if arg == "--input-price" { o.input_price = amount } else { o.output_price = amount }
+                    }
                     "--account" => {
                         o.account = std.num.parse_u64(s) ?? 0
                         if o.account == 0 { return "Use a positive account number from ben login status." }
@@ -160,6 +230,12 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             }
             _ => return "Unknown option or command '$arg'. Try ben --help."
         }
+    }
+    if o.all_sessions && o.action != "sessions" { return "Use --all with ben sessions." }
+    if !o.image_paths.is_empty() && o.action != "chat" && o.action != "run" { return "Use --image with chat or run." }
+    if o.effort == "default" { o.effort = "" }
+    if !o.effort.is_empty() && o.effort != "low" && o.effort != "medium" && o.effort != "high" {
+        return "Choose low, medium, high or default."
     }
     let auth = o.action == "login" || o.action == "logout"
     if auth && o.target.is_empty() { o.target = "chatgpt" }
@@ -188,14 +264,15 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         "openai" => "gpt-4.1",
         "anthropic" => "claude-sonnet-4-6",
         "openrouter" => "openai/gpt-4.1",
-        _ => return "Unsupported provider. Use chatgpt, openai, anthropic or openrouter.",
+        "gemini" => "gemini-2.5-flash",
+        _ => return "Unsupported provider. Use chatgpt, openai, anthropic, gemini or openrouter.",
     }
     if o.model.is_empty() { o.model = move default_model }
     if !o.base.is_empty() && !endpoint_ok(o.base) {
         return "Use an HTTP(S) API base URL with a host and no credentials, query or fragment."
     }
     while o.base.ends_with("/") { o.base = o.base[..o.base.len() - 1].clone() }
-    ""
+    billing_error(o)
 }
 
 priv fn flag(s: str) -> bool {
@@ -220,6 +297,7 @@ pub fn key_name(o: Options) -> str {
     match o.provider {
         "anthropic" => "ANTHROPIC_API_KEY",
         "openrouter" => "OPENROUTER_API_KEY",
+        "gemini" => "GEMINI_API_KEY",
         _ => "OPENAI_API_KEY",
     }
 }
@@ -229,6 +307,7 @@ pub fn api_url(o: Options) -> str {
     let base = if !o.base.is_empty() { o.base.clone() } else {
         match o.provider {
             "anthropic" => "https://api.anthropic.com/v1",
+            "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai",
             "openrouter" => "https://openrouter.ai/api/v1",
             _ => "https://api.openai.com/v1",
         }

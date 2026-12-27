@@ -33,7 +33,7 @@ priv struct ClaudeRequest {
     @std.Json(omit_empty) tools: Vec<ClaudeTool> = [],
 }
 
-pub fn anthropic_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>) -> str {
+pub fn anthropic_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "") -> str {
     let request = ClaudeRequest { model: model.clone(), system: system.clone() }
     for tool in tools {
         request.tools.push(ClaudeTool {
@@ -69,7 +69,9 @@ pub fn anthropic_request(model: str, system: str, messages: Vec<Message>, tools:
         }
         request.messages.push(move turn)
     }
-    std.json.encode(request)
+    let body = std.json.encode(request)
+    if effort.is_empty() { return body }
+    "${body[..body.len() - 1]},\"output_config\":{\"effort\":${std.json.encode(effort)}}}"
 }
 
 pub fn anthropic_reply(body: str) -> Reply {
@@ -82,6 +84,7 @@ priv fn claude_usage(mut reply: Reply, usage: std.json.Cursor) fails { std.json.
     if usage.opt_u64("input_tokens")? is .Some(input) {
         let read = usage.u64_or("cache_read_input_tokens", 0)?
         let written = usage.u64_or("cache_creation_input_tokens", 0)?
+        reply.cached = read
         reply.input = input.saturating_add(read).saturating_add(written)
     }
     reply.output = usage.u64_or("output_tokens", reply.output)?

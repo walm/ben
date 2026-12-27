@@ -1,0 +1,79 @@
+namespace ben
+
+// Each interactive turn has one private, duplex connection to its supervisor.
+// First send a bounded length-prefixed job, then only explicit approval replies.
+// Closing the writer signals cancellation, even when no response is streaming.
+@derive(std.Json)
+priv struct TurnJob { options: Options, text: str, session: Session }
+
+@derive(std.Json)
+priv struct TurnResult { session: Session, outcome: Outcome }
+
+priv const TURN_LIMIT: u64 = 134_217_728
+
+priv fn start_turn(o: Options, text: str, session: Session, cwd: str = "") -> std.sys.PipeChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["--turn-pipe"]
+    cmd.cwd = cwd.clone()
+    let job = TurnJob { options: o.clone(), text: text.clone(), session: session.clone() }
+    let raw = std.json.encode(job)
+    if raw.len() > TURN_LIMIT { fail std.sys.io(.Invalid, "Turn exceeds transport limit") }
+    let child = std.sys.spawn_stdin(cmd)?
+    try {
+        child.write_all("${raw.len()}\n")?
+        child.write_all(raw)?
+    } catch {
+        e => { std.sys.PipeChild.abort(move child); fail e }
+    }
+    move child
+}
+
+priv fn supervised_turn() -> u8
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.sys.Poll }
+    fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { return 1 }
+    let n = std.num.parse_u64((line("") ?? return 1).trim()) ?? return 1
+    if n == 0 || n > TURN_LIMIT { return 1 }
+    let raw = std.bytes.Bytes.new()
+    while raw.len() < n {
+        let left = n - raw.len()
+        if std.sys.Stdio.read_in_max(mut raw, std.num.min(left, 65536))? == 0 { return 1 }
+    }
+    let job = std.json.decode_bytes<TurnJob>(raw.view_of()) ?? return 1
+    let o = job.options
+    o.control = true
+    o.json = true
+    o.markdown_width = 0
+    let session = job.session
+    let outcome = submit(o, job.text, mut session) catch {
+        std.sys.IoError { path, kind } => problem("$path · ${kind.message()}")
+    }
+    let result = TurnResult { session, outcome }
+    event(o, "finish", std.json.encode(result))
+    0
+}
+
+priv fn turn_approval(name: str, details: str) -> bool needs { std.sys.Stdio } {
+    let msg = Event { kind: "approval", name: name.clone(), content: details.clone() }
+    std.sys.Stdio.write_out("${std.json.encode(msg)}\n") ?? return false
+    (line("") ?? return false).trim() == "allow"
+}
+
+priv fn interrupted(o: Options) -> bool needs { std.sys.Poll } {
+    if !o.control { return false }
+    input_ready(0) ?? true
+}
+
+priv fn controlled_read(o: Options, mut child: std.sys.PipeChild, mut bytes: std.bytes.Bytes) -> u64
+    needs { std.sys.Process, std.sys.Poll } fails { std.sys.IoError } {
+    if !o.control { return child.read_some(mut bytes)? }
+    loop {
+        if interrupted(o) { fail std.sys.io(.Other { code: std.os.ECANCELED }, "Interrupted") }
+        let count = child.read_within(mut bytes, 50_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            e => fail e
+        }
+        return count
+    }
+}

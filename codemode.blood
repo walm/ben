@@ -32,7 +32,7 @@ pub fn bridge_path() -> str needs { std.sys.Process, std.sys.Env } {
 }
 
 pub fn code_mode(o: Options, code: str, mut state: str) -> Outcome
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } {
     if !o.code { return problem("Code mode is disabled.") }
     if code.len() > 262144 { return problem("Script exceeds 256 KiB.") }
     let bridge = bridge_path()
@@ -58,7 +58,7 @@ pub fn code_mode(o: Options, code: str, mut state: str) -> Outcome
 }
 
 priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state: str) -> Outcome
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } fails { std.sys.IoError } {
     let script = Script { code: code.clone(), state: state.clone() }
     for tool in local_tools(o) {
         script.tools.push(CodeTool { name: tool.name.clone(), description: tool.description.clone() })
@@ -69,7 +69,7 @@ priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state:
     for _ in 0..33 {
         let bytes = std.bytes.Bytes.new()
         while true {
-            if child.read_some(mut bytes)? == 0 { return problem("Code mode exited without a result.") }
+            if controlled_read(o, mut child, mut bytes)? == 0 { return problem("Code mode exited without a result.") }
             if bytes.len() > 262144 { return problem("Code mode message exceeds 256 KiB.") }
             if bytes.view_of()[bytes.len() - 1] == 10 { break }
         }

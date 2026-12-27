@@ -107,7 +107,7 @@ priv fn replay(msg: Message, mut input: Vec<std.json.Value>) -> bool {
     true
 }
 
-pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>) -> str {
+pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "") -> str {
     let request = ResponseRequest { model: model.clone(), instructions: system.clone() }
     if !tools.is_empty() {
         let group = ResponseNamespace {}
@@ -128,7 +128,9 @@ pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools:
         if !msg.content.is_empty() { request.input.push(message_item(msg.role, msg.content)) }
         for call in msg.tool_calls { request.input.push(call_item(call)) }
     }
-    std.json.encode(request)
+    let body = std.json.encode(request)
+    if effort.is_empty() { return body }
+    "${body[..body.len() - 1]},\"reasoning\":{\"effort\":${std.json.encode(effort)}}}"
 }
 
 priv fn response_error(err: std.json.Cursor) -> str fails { std.json.Bad } {
@@ -199,6 +201,7 @@ priv fn completed_response(response: std.json.Cursor, pending: Vec<std.json.Valu
     }
     if response.opt_field("usage")? is .Some(usage) {
         reply.input = usage.u64_or("input_tokens", 0)?
+        reply.cached = cache_hits(usage, "input_tokens_details")
         reply.output = usage.u64_or("output_tokens", 0)?
     }
     reply

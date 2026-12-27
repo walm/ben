@@ -2,7 +2,7 @@ namespace ben
 
 // The transcript uses Chat Completions messages. Only the system instructions
 // are transient so a resumed session honors the current trust settings.
-pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>) -> str {
+pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "") -> str {
     let turns: Vec<str> = []
     for msg in messages {
         if msg.response_items.is_empty() { turns.push(std.json.encode(msg)) }
@@ -27,6 +27,7 @@ pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<
         let joined = std.text.join(defs, ",")
         body.push(",\"tools\":[$joined]")
     }
+    if !effort.is_empty() { body.push(",\"reasoning_effort\":${std.json.encode(effort)}") }
     body.push("}")
     body
 }
@@ -60,6 +61,7 @@ priv fn parse_chat(body: str) -> Reply fails { std.json.Bad } {
     let answer = Reply { message: Message { role: "assistant", content: text, tool_calls: calls } }
     if doc.opt_field("usage")? is .Some(usage) {
         answer.input = usage.u64_or("prompt_tokens", 0)?
+        answer.cached = cache_hits(usage, "prompt_tokens_details")
         answer.output = usage.u64_or("completion_tokens", 0)?
     }
     answer

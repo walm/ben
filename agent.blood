@@ -5,8 +5,10 @@ pub fn available(o: Options) -> Vec<Tool> {
     if o.code {
         tools.push(spec("codemode", "Run {code}, an async JavaScript body in QuickJS. Use await tools.read({path}), tools.list({}), etc. Each resolves to text or throws. Emit only selected data via text(value) or return. ALL_TOOLS lists methods. store(key,value) and load(key) share small JSON values within this process. No Node, network or filesystem globals. 32 calls, 30 seconds.", ["code"], ["code"]))
     }
-    if o.workers {
-        tools.push(spec("subagent", "Send {task} to a fresh read-only researcher. Include all relevant context. Up to four workers per user task. Independent requests may run in parallel.", ["task"], ["task"]))
+    if can_delegate(o) {
+        let mode = if writable_worker(o) { "a file editor in a fresh detached Git worktree at HEAD. Review the returned path before integrating changes" }
+            else { "a fresh read-only researcher" }
+        tools.push(spec("subagent", "Send {task} to $mode. Include all relevant context. Up to four workers per task. Independent requests may run in parallel.", ["task"], ["task"]))
     }
     tools
 }
@@ -16,80 +18,83 @@ priv fn result_message(call: Call, result: Outcome) -> Message {
     Message { role: "tool", tool_call_id: call.id.clone(), content: clipped(text, 33_000) }
 }
 
-priv fn report(o: Options, call: Call, result: Outcome, mut history: Vec<Message>)
+priv fn report(o: Options, call: Call, result: Outcome, mut session: Session)
     needs { std.sys.Stdio, std.sys.Env } {
     let summary = if result.ok { "ok · ${result.content.len()} bytes" }
         else { clipped(result.content, 150) }
+    if call.function.name == "subagent" && result.content.starts_with("Git worktree · ") {
+        let end = result.content.find("\n") ?? result.content.len()
+        summary.push(" · ${result.content[..end]}")
+    }
     event(o, "result", summary, call.function.name)
-    history.push(result_message(call, result))
+    if result.usage is .Some(data) { session.add_usage(data) }
+    session.messages.push(result_message(call, result))
 }
 
 @derive(std.Json)
 priv struct ScriptInput { code: str }
 
-priv fn pair(o: Options, a: Invocation, b: Invocation) -> (Outcome, Outcome)
-    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    if a.name == "subagent" { return research(o, a, .Some(b.clone())) }
-    if b.name == "subagent" {
-        let (y, x) = research(o, b, .Some(a.clone()))
-        return (x, y)
-    }
-    all { file_tool(a.name, a.arguments), file_tool(b.name, b.arguments) }
-}
-
 priv fn independent(o: Options, f: Invocation, remaining: u64) -> bool {
-    (inspection(f.name) && (o.files || o.read_only)) || (o.workers && f.name == "subagent" && remaining > 0)
+    (inspection(f.name) && (o.files || o.read_only)) || (can_delegate(o) && f.name == "subagent" && remaining > 0)
 }
 
 priv fn announce(o: Options, f: Invocation) needs { std.sys.Env, std.sys.Stdio } {
     event(o, "tool", clipped(f.arguments.replace("\n", " "), 160), f.name)
 }
 
-// Pair only adjacent inspections. Writes, scripts and Bash form barriers, and
-// results always follow the assistant's original call order.
+// A batch contains only adjacent inspections and independent workers.
+// Coordinator writes, scripts and Bash form barriers. par_map returns in
+// request order even when later jobs finish before earlier ones.
 priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remaining: u64)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Poll, std.sys.Clock } {
     let i: u64 = 0
     while i < calls.len() {
+        if interrupted(o) {
+            for j in i..calls.len() { report(o, calls[j], problem("Interrupted."), mut session) }
+            return
+        }
         let a = calls[i].function
-        announce(o, a)
         if independent(o, a, remaining) {
-            if a.name == "subagent" { remaining -= 1 }
-            if i + 1 < calls.len() && independent(o, calls[i + 1].function, remaining) {
-                let b = calls[i + 1].function
-                announce(o, b)
-                if b.name == "subagent" { remaining -= 1 }
-                let (x, y) = pair(o, a, b)
-                report(o, calls[i], x, mut session.messages)
-                report(o, calls[i + 1], y, mut session.messages)
-                i += 2
-                continue
+            let batch: Vec<Invocation> = []
+            let width = std.num.clamp(o.parallelism, 1, 4)
+            while i + batch.len() < calls.len() && batch.len() < width {
+                let f = calls[i + batch.len()].function
+                if !independent(o, f, remaining) { break }
+                announce(o, f)
+                if f.name == "subagent" { remaining -= 1 }
+                batch.push(f.clone())
             }
-            let result = if a.name == "subagent" {
-                let (answer, _) = research(o, a, .None)
-                answer
-            } else { file_tool(a.name, a.arguments) }
-            report(o, calls[i], result, mut session.messages)
+            let root = if writable_worker(o) { home() } else { "" }
+            let env: Vec<str> = if writable_worker(o) { child_env() } else { [] }
+            let results = std.tasks.par_map(batch.view_of()) { item => investigate(o, item, root, env) }
+            for result in results {
+                report(o, calls[i], result, mut session)
+                i += 1
+            }
+            continue
         } else {
+            announce(o, a)
             let result = if a.name == "codemode" && o.code {
                 match try std.json.decode<ScriptInput>(a.arguments) {
                     .Ok(script) => code_mode(o, script.code, mut session.store),
                     .Err(_) => problem("Expected {code: string}."),
                 }
             } else if a.name == "subagent" && o.workers {
-                problem("Worker limit reached.")
+                if o.max_cost > 0 { problem("Workers disabled under --max-cost.") } else { problem("Worker limit reached.") }
             } else { local_call(o, a) }
-            report(o, calls[i], result, mut session.messages)
+            report(o, calls[i], result, mut session)
         }
         i += 1
     }
 }
 
 pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
     let error = refresh(mut session)?
     if !error.is_empty() { return problem(error) }
+    let stopped = budget_stop(o, session.totals)
+    if !stopped.is_empty() { return problem(stopped) }
     let tools = available(o)
     let remaining: u64 = 4
     session.messages.push(Message { role: "user", content: prompt.clone() })
@@ -97,19 +102,39 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
         let timer = std.time.Timer.start()
         let reply = request(o, system, session.messages, tools)
         if !reply.error.is_empty() {
-            if turn == 0 { let _ = session.messages.pop() ?? return problem(reply.error) }
+            if turn == 0 {
+                let _ = session.messages.pop() ?? return problem(reply.error)
+                if reply.rejected && session.edited {
+                    let note = rollback_edit(mut session)?
+                    if !note.is_empty() { return problem("${reply.error}\n$note") }
+                }
+            }
             return problem(reply.error)
         }
-        session.record(reply, timer.elapsed_ms())
+        let prior = context_percent(session.metrics)
+        session.record(reply, timer.elapsed_ms(), o)
+        let warning = context_warning(prior, session.metrics)
+        if !warning.is_empty() { event(o, "progress", warning) }
+        let limit = budget_stop(o, session.totals)
+        if !limit.is_empty() { event(o, "progress", limit) }
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {
             checkpoint(mut session)?
             if reply.streamed && !o.json { return Outcome { ok: true, content: "" } }
             return Outcome { ok: true, content: reply.message.content }
         }
+        if !limit.is_empty() {
+            // Complete each pair without dispatching tools, even on --yes.
+            for call in reply.message.tool_calls {
+                session.messages.push(result_message(call, problem(limit)))
+            }
+            checkpoint(mut session)?
+            return problem(limit)
+        }
         if !reply.streamed && !reply.message.content.is_empty() { event(o, "progress", reply.message.content) }
         execute(o, reply.message.tool_calls, mut session, mut remaining)
         checkpoint(mut session)?
+        if interrupted(o) { return problem("Interrupted.") }
     }
     problem("Reached the ${o.turns} turn limit. Check results before continuing.")
 }
