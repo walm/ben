@@ -139,3 +139,35 @@ test("worker write access is opt-in and does not apply to nested researchers", a
   assert.equal(readFileSync(join(cwd, "tracked"), "utf8"), "committed");
   assert.match(run(["stats"]).stdout, /6 model calls · 60 in · 12 out/);
 });
+
+test("interrupting a supervised turn closes an in-flight worker request", async t => {
+  const { cwd, env } = fixture(t);
+  let requests = 0;
+  let disconnected = false;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {} // Drain the request before simulating a stalled model.
+    if (++requests === 1) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null,
+        tool_calls: [{ id: "worker", type: "function", function: { name: "subagent", arguments: '{"task":"inspect"}' } }]
+      } }] }));
+    } else {
+      res.on("close", () => { disconnected = true; });
+      pending.child.stdin.end(); // EOF is the supervisor's cancellation signal.
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = "http://127.0.0.1:" + server.address().port + "/v1";
+  const frame = JSON.stringify({ options: { base, workers: true, model: "fixture", stream: false, ephemeral: true },
+    session: {}, text: "coordinate" });
+  const pending = promisify(execFile)(binary, ["--turn-pipe"], { cwd, env, timeout: 5000 });
+  pending.child.stdin.write(Buffer.byteLength(frame) + "\n" + frame);
+  const { stdout } = await pending;
+  const final = JSON.parse(stdout.trim().split("\n").at(-1));
+  assert.equal(final.type, "finish");
+  assert.match(JSON.parse(final.content).outcome.content, /interrupt/i);
+  assert.equal(requests, 2);
+  assert.equal(disconnected, true, "worker left its provider request open");
+});

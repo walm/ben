@@ -1,0 +1,148 @@
+"""Exercise the active terminal against a gated curl fixture. No network."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+import tempfile
+import time
+import unittest
+
+import terminal
+
+
+# The fixture waits for specific signals instead of relying on the terminal
+# and simulated model running at a particular relative speed.
+PROVIDER = r'''
+import json
+from pathlib import Path
+import sys
+import time
+
+line = next(s for s in sys.stdin if s.startswith("data-binary = "))
+request = json.loads(json.loads(line.split(" = ", 1)[1]))
+messages = request["messages"]
+last = messages[-1]
+with open("requests.jsonl", "a") as log:
+    print(json.dumps(last), file=log)
+
+def answer(text):
+    return {"role": "assistant", "content": text}
+
+def call(name, **args):
+    function = {"name": name, "arguments": json.dumps(args)}
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "test-call", "type": "function", "function": function}
+    ]}
+
+prompt = last["content"]
+if last["role"] == "tool":
+    msg = answer("Result received.")
+else:
+    if prompt in {"first", "propose", "stall"}:
+        Path("waiting").touch()
+        until = time.monotonic() + 10
+        while not Path("release").exists() and time.monotonic() < until:
+            time.sleep(.01)
+    if prompt in {"propose", "allow"}:
+        msg = call("write", path="result.txt", content="changed")
+    elif prompt == "long task":
+        msg = call("bash", command="echo $$ > running; /bin/sleep 10")
+    else:
+        msg = answer("Received " + prompt + ".")
+
+finish = "tool_calls" if "tool_calls" in msg else "stop"
+print(json.dumps({"choices": [{"message": msg, "finish_reason": finish}],
+                  "usage": {"prompt_tokens": 15, "completion_tokens": 5}}))
+sys.stdout.write("200")
+'''
+
+
+class LiveTest(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.root = Path(home.name)
+        env = dict(HOME=home.name, PATH=home.name + ":/bin:/usr/bin",
+                   TERM="xterm-256color", OPENAI_API_KEY="fixture", NO_COLOR="1")
+        (self.root / "provider.py").write_text(PROVIDER)
+        curl = self.root / "curl"
+        curl.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " provider.py\n")
+        curl.chmod(0o700)
+        args = [os.getenv("BEN_TEST_BINARY", terminal.BEN), "--no-config", "--files",
+                "--provider", "openai", "-m", "fixture-model"]
+        self.send, self.quit_chat, _ = terminal.TerminalTest.terminal(
+            self, dict(args=args, cwd=home.name, env=env))
+
+    def wait_for(self, name):
+        until = time.monotonic() + 3
+        while not (self.root / name).exists():
+            if time.monotonic() > until:
+                self.fail(f"Timed out waiting for fixture signal {name!r}")
+            time.sleep(.01)
+
+    def requests(self):
+        return [json.loads(row) for row in (self.root / "requests.jsonl").read_text().splitlines()]
+
+    def test_queue_and_preserve_unsubmitted_draft(self):
+        self.send(b"first\r", b"Esc stop")
+        self.wait_for("waiting")
+        self.send(b"\x1b[5~", b"PgUp/PgDn")
+        self.send(b"\x1b", b"\x1b[?1049l")  # Escape exits scrollback first.
+        self.send(b"second\rthird\rdraft", b"draft")
+        (self.root / "release").touch()
+        reply = self.send(b"", b"fixture-model")
+        self.assertIn(b"Received third.", reply)
+        self.send(b" completed\r", b"fixture-model")
+        self.assertEqual([r["content"] for r in self.requests()],
+                         ["first", "second", "third", "draft completed"])
+        self.quit_chat()
+
+    def test_escape_during_model_clears_queue_and_keeps_chat_alive(self):
+        self.send(b"stall\r", b"Esc stop")
+        self.wait_for("waiting")
+        self.send(b"drop me\r", b"1 queued")
+        cancelled = self.send(b"\x1b", b"fixture-model")
+        self.assertIn(b"Interrupted", cancelled)
+        self.send(b"continue\r", b"fixture-model")
+        self.assertEqual([r["content"] for r in self.requests()], ["stall", "continue"])
+        self.quit_chat()
+
+    def test_escape_during_bash_restores_the_editor(self):
+        self.send(b"long task\r", b"Allow once?")
+        self.send(b"y\r", b"Esc stop")
+        self.wait_for("running")
+        cancelled = self.send(b"\x1b", b"fixture-model")
+        self.assertIn(b"Interrupted", cancelled)
+        self.send(b"continue\r", b"fixture-model")
+        self.assertEqual(self.requests()[-1]["content"], "continue")
+        shell_pid = int((self.root / "running").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(shell_pid, 0)  # Check that Bash was reaped without sending a signal.
+        self.quit_chat()
+
+    def test_queued_y_and_bracketed_paste_cannot_grant_approval(self):
+        self.send(b"propose\r", b"Esc stop")
+        self.wait_for("waiting")
+        self.send(b"y\r", b"1 queued")
+        (self.root / "release").touch()
+        self.send(b"", b"Allow once?")
+        self.send(b"\x1b[200~yes\r\x1b[201~\r", b"fixture-model")
+        self.assertFalse((self.root / "result.txt").exists())
+        self.assertIn("Permission denied", self.requests()[1]["content"])
+        self.assertEqual(self.requests()[-1]["content"], "y")
+        self.quit_chat()
+
+    def test_explicit_approval_applies_once(self):
+        self.send(b"allow\r", b"Allow once?")
+        self.send(b"yes\r", b"fixture-model")
+        self.assertEqual((self.root / "result.txt").read_text(), "changed")
+        self.send(b"allow\r", b"Allow once?")
+        self.send(b"n\r", b"fixture-model")
+        self.assertIn("Permission denied", self.requests()[-1]["content"])
+        self.quit_chat()
+
+
+if __name__ == "__main__":
+    unittest.main()
