@@ -1,0 +1,77 @@
+namespace ben
+
+test "plugin activation is scoped to the discovered folder and leaves manifests untouched" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+        let o = Options {}
+        assert !plugin_command(o, "init ../outside")?.ok
+        assert plugin_command(o, "init guide")?.ok
+        assert !plugin_command(o, "init guide")?.ok
+        let user = "/settings/plugins/guide"
+        let project = ".ben/plugins/guide"
+        let manifest = r#"{"enabled":false,"prompt":"prompt.md","mcpServers":{"db":{"command":"local"}}}"#
+        std.sys.Fs.make_dir_all(project)?
+        for root in [user.clone(), project.clone()] {
+            std.sys.write_text("$root/plugin.json", manifest)?
+            std.sys.write_text("$root/prompt.md", root)?
+        }
+        assert plugin_command(o, "enable guide")?.ok
+        assert plugin_prompt(false).contains(user)
+        assert plugin_prompt(true).is_empty()
+        assert mcp_servers(false)?.contains("guide.db")
+        assert mcp_servers(true)?.len() == 0
+        o.trust = true
+        assert plugin_command(o, "enable guide")?.ok
+        assert plugin_prompt(true).contains(project)
+        assert plugin_command(o, "info guide")?.content.contains("guide.db")
+        assert plugin_command(o, "disable guide")?.ok
+        assert plugin_prompt(true).is_empty()
+        assert std.sys.Fs.read_text("$project/plugin.json")? == manifest
+        o.read_only = true
+        assert !plugin_command(o, "enable guide")?.ok
+    }
+}
+
+test "MCP discovery is lazy and project servers cannot borrow a bearer token" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+            let root = ".ben/plugins/local"
+            std.sys.Fs.make_dir_all(root)?
+            std.sys.Fs.make_dir_all("/settings")?
+            std.sys.write_text("$root/plugin.json", r#"{"enabled":true,"mcpServers":{"unsafe":{"url":"https://example.invalid","bearer_env":"TOKEN"},"ok":{"command":"missing"}}}"#)?
+            std.sys.write_text("/settings/mcp.json", r#"{"mcpServers":{"user":{"command":"missing"}}}"#)?
+            let o = Options {}
+            assert integration_command(o, "mcp", "servers")?.content == "user"
+            assert !integration_command(o, "mcp", "call user read []")?.ok
+            o.trust = true
+            assert integration_command(o, "mcp", "servers")?.content == "local.ok\nuser"
+            assert !mcp_hint(o).is_empty()
+            o.sandbox = true
+            assert !integration_command(o, "mcp", "tools local.ok")?.ok
+            assert mcp_hint(o).is_empty()
+            o.clean = true
+            assert !integration_command(o, "mcp", "servers")?.ok
+        }
+    }
+}
+
+test "JSON lines preserve split Unicode, coalesced frames and bounded reads" {
+    let lines = RpcLines {}
+    let raw = std.bytes.of_str("a🐝\r\n\nnext\npartial")
+    lines.data.push_bytes(raw.view_of()[..2])
+    assert rpc_line(mut lines, 128)?.is_none()
+    lines.data.push_bytes(raw.view_of()[2..])
+    assert rpc_line(mut lines, 128)? == .Some("a🐝\r")
+    assert rpc_line(mut lines, 128)? == .Some("next")
+    assert (try rpc_line(mut lines, 4)).is_err()
+}
+
+test "MCP negotiates tools, checks ids and surfaces remote errors" {
+    let init = std.json.decode<RpcMessage>(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#)?
+    assert mcp_version(mcp_result(init, "1")).content == "2025-11-25"
+    assert mcp_result(init, "2").content.is_empty()
+    let err = std.json.decode<RpcMessage>(rpc_error("2", -32601, "Method not found"))?
+    assert !mcp_result(err, "2").ok
+    assert !mcp_version(Outcome { ok: true, content: "{}" }).ok
+}

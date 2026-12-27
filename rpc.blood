@@ -1,0 +1,45 @@
+namespace ben
+
+// Both stdio protocols use UTF-8 JSON lines. Preserve partial scalar bytes
+// between reads and process all complete frames even when writes coalesce.
+priv struct RpcLines {
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pos: u64 = 0,
+    start: u64 = 0,
+}
+
+priv fn rpc_line(mut lines: RpcLines, limit: u64, keep_empty: bool = false) -> Option<str> fails { std.sys.IoError } {
+    while lines.pos < lines.data.len() {
+        let i = lines.pos
+        if i - lines.start > limit { fail std.sys.io(.Invalid, "RPC message too large") }
+        lines.pos += 1
+        if lines.data.view_of()[i] != 10 { continue }
+        let line = std.text.from_utf8_slice(lines.data.view_of()[lines.start..i]) ?? fail std.sys.io(.Invalid, "RPC encoding")
+        lines.start = lines.pos
+        if keep_empty || !line.trim().is_empty() { return .Some(move line) }
+    }
+    if lines.start > 0 {
+        let tail = std.bytes.Bytes.new()
+        tail.push_bytes(lines.data.view_of()[lines.start..])
+        lines = RpcLines { data: tail }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct RpcMessage {
+    jsonrpc: str,
+    id: std.json.Value = .Null,
+    method: str = "",
+    params: std.json.Value = .Null,
+    result: std.json.Value = .Null,
+    error: std.json.Value = .Null,
+}
+
+priv fn rpc_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn rpc_result(id: str, result: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}

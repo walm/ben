@@ -6,12 +6,26 @@ priv struct Manifest {
     description: str = "",
     prompt: str = "",
     skills_dir: str = "",
+    @std.Json(rename: "mcpServers")
+    servers: Map<str, McpServer> = Map.new(),
 }
 
 priv struct Plugin {
     name: str,
     scope: str,
+    key: str,
     manifest: Manifest,
+}
+
+// Keep activation in the user's configuration, away from version-controlled
+// manifests. A project and a user plugin with the same name are independent.
+priv fn plugin_states() -> Map<str, bool> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = home()
+    if !dir.starts_with("/") { return Map.new() }
+    let path = "$dir/plugin-state.json"
+    if !std.sys.Fs.exists(path)? { return Map.new() }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 65_536)?
+    std.json.decode_bytes<Map<str, bool>>(raw.view_of()) ?? fail std.sys.io(.Invalid, path)
 }
 
 priv fn plugin_component(name: str) -> bool {
@@ -50,6 +64,7 @@ priv fn discover_plugins(trust: bool) -> Vec<Plugin> needs { std.sys.Env, std.sy
     if user.starts_with("/") { dirs.push(move user) }
 
     let found: Vec<Plugin> = []
+    let states = plugin_states() ?? return found
     let taken: Vec<str> = []
     for dir in dirs {
         let root = "$dir/plugins"
@@ -68,16 +83,67 @@ priv fn discover_plugins(trust: bool) -> Vec<Plugin> needs { std.sys.Env, std.sy
             let manifest = std.json.decode_bytes<Manifest>(data.view_of()) ?? continue
             // A disabled project plugin still shadows its user counterpart.
             taken.push(name.clone())
+            let key = std.sys.Fs.resolve(folder) ?? continue
+            if states.lookup(key) is .Some(state) { manifest.enabled = state }
             if manifest.enabled {
                 manifest.prompt = plugin_path(folder, manifest.prompt, .File)
                 manifest.skills_dir = plugin_path(folder, manifest.skills_dir, .Dir)
             }
             let scope = if dir == ".ben" { "project" } else { "user" }
-            found.push(Plugin { name: name, scope: scope, manifest: manifest })
+            found.push(Plugin { name: name, scope: scope, key: key, manifest: manifest })
             if found.len() == 16 { return found }
         }
     }
     found
+}
+
+priv fn plugin_command(o: Options, args: str) -> Outcome
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let (verb, name) = split_command(args.trim())
+    let states = plugin_states()?
+    if (verb.is_empty() || verb == "list") && name.is_empty() {
+        return Outcome { ok: true, content: plugin_names(o.trust) }
+    }
+    let help = "Use plugins list, init NAME, info NAME, enable NAME or disable NAME."
+    if !plugin_component(name) { return problem(help) }
+    let dir = home()
+    if verb != "info" {
+        if o.clean || o.read_only { return problem("Plugin changes require writable configuration.") }
+        if !dir.starts_with("/") { return problem("Set HOME or an absolute BEN_HOME.") }
+    }
+    if verb == "init" {
+        let path = "$dir/plugins/$name"
+        std.sys.Fs.make_dir_all(dir)?
+        if !plugin_dir(dir) { return problem("Check BEN_HOME.") }
+        std.sys.Fs.make_dir_all("$dir/plugins")?
+        if !plugin_dir("$dir/plugins") { return problem("Check plugins directory.") }
+        if std.sys.Fs.exists(path)? { return problem("Plugin directory already exists.") }
+        std.sys.Fs.make_dir_all(path)?
+        if !plugin_dir(path) { return problem("Check plugin directory.") }
+        let template = r#"{"enabled":false,"description":"","prompt":"prompt.md","skills_dir":"skills","mcpServers":{}}"#
+        std.sys.write_text("$path/plugin.json", "$template\n")?
+        std.sys.Fs.make_dir_all("$path/skills")?
+        std.sys.write_text("$path/prompt.md", "")?
+        return Outcome { ok: true, content: "Created $path. Edit plugin.json and run ben plugins enable $name." }
+    }
+    for plugin in discover_plugins(o.trust) {
+        if plugin.name != name { continue }
+        if verb == "info" {
+            let m = plugin.manifest
+            let servers: Vec<str> = []
+            for server in m.servers.keys_view() { servers.push("$name.$server") }
+            let info = "$name · ${plugin.scope} · enabled=${m.enabled}\n${plugin.key}\n${m.description}\nPrompt  ${m.prompt}\nSkills  ${m.skills_dir}\nMCP  ${std.text.join(servers, ", ")}"
+            return Outcome { ok: true, content: visible(info) }
+        }
+        if verb != "enable" && verb != "disable" { return problem(help) }
+        states.insert(plugin.key.clone(), verb == "enable")
+        let encoded = std.json.encode(states)
+        if encoded.len() >= 65_536 { return problem("Plugin state exceeds 64 KiB.") }
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/plugin-state.json", "$encoded\n")?
+        return Outcome { ok: true, content: "$name · ${plugin.scope} · ${verb}d" }
+    }
+    problem("No plugin named $name. Check ben plugins and project trust.")
 }
 
 pub fn plugin_names(trust: bool) -> str needs { std.sys.Env, std.sys.Fs } {

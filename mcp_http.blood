@@ -1,0 +1,103 @@
+namespace ben
+
+// Streamable HTTP sends a separate POST for each RPC message. Retain the
+// session header only for the lifetime of this command, scoped to one URL.
+priv struct McpConnection {
+    url: str,
+    token: str,
+    session: str = "",
+    version: str = "",
+}
+
+priv fn mcp_http(server: McpServer, request: str) -> Outcome
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let url = server.url
+    if !endpoint_ok(url) { return problem("Invalid MCP URL. Use an HTTP(S) URL without credentials or query.") }
+    if url.starts_with("http://") {
+        let host = url[7..].clone().split("/")[0].split(":")[0]
+        if host != "127.0.0.1" && host != "localhost" { return problem("Use HTTPS for remote MCP servers.") }
+    }
+    let conn = McpConnection { url: url.clone(), token: "" }
+    defer std.text.zeroize(mut conn.token)
+    if !server.bearer_env.is_empty() {
+        conn.token = std.sys.Env.var(server.bearer_env) ?? ""
+        if !valid_secret(conn.token) { return problem("Missing or invalid MCP bearer token.") }
+    }
+    let version = mcp_version(conn.post(mcp_init(), "1")?)
+    if !version.ok { return version }
+    conn.version = move version.content
+    let ready = conn.post(MCP_READY, "")?
+    if !ready.ok { return ready }
+    conn.post(request, "2")?
+}
+
+priv fn McpConnection.post(mut conn: McpConnection, request: str, expected: str) -> Outcome
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    cmd.timeout_ns = 32_000_000_000
+    cmd.args = ["-q", "--silent", "--globoff", "--include", "--suppress-connect-headers", "--no-buffer",
+        "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "4194304", "--proto", "=https,http",
+        "--header", "Content-Type: application/json", "--header", "Accept: application/json, text/event-stream",
+        "--header", "Expect:", "--url", conn.url.clone(), "--config", "-"]
+    let data = "data-binary = ${std.json.encode(request)}\n"
+    defer std.text.zeroize(mut data)
+    if !conn.token.is_empty() { data.push("header = ${std.json.encode("Authorization: Bearer ${conn.token}")}\n") }
+    if !conn.version.is_empty() { data.push("header = \"MCP-Protocol-Version: ${conn.version}\"\n") }
+    if !conn.session.is_empty() { data.push("header = ${std.json.encode("Mcp-Session-Id: ${conn.session}")}\n") }
+    let child = std.sys.spawn_stdin(cmd)?
+    defer std.sys.PipeChild.abort(move child)
+    child.write_all(data)?
+    child.close_stdin()
+    let lines = RpcLines {}
+    let header = true
+    let status: u64 = 0
+    let sse = false
+    let body = ""
+    let total: u64 = 0
+    loop {
+        if rpc_line(mut lines, 4_194_304, true)? is .Some(raw) {
+            let text = raw.trim()
+            if header {
+                if text.starts_with("HTTP/") {
+                    let parts = text.split(" ")
+                    if parts.len() > 1 { status = std.num.parse_u64(parts[1]) ?? 0 }
+                } else if text.is_empty() {
+                    if status >= 100 && status < 200 { continue }
+                    if status < 200 || status >= 300 { return problem("MCP HTTP $status") }
+                    if expected.is_empty() { return Outcome { ok: true, content: "" } }
+                    header = false
+                } else {
+                    let i = text.find(":") ?? continue
+                    let key = std.text.ascii_lower_str(text[..i].clone())
+                    let value = text[i + 1..].trim()
+                    if key == "mcp-session-id" && expected == "1" {
+                        if !valid_secret(value) { return problem("Invalid MCP session header.") }
+                        conn.session = move value
+                    } else if key == "content-type" {
+                        sse = std.text.ascii_lower_str(value).starts_with("text/event-stream")
+                    }
+                }
+            } else if !sse {
+                body.push("$raw\n")
+            } else if text.starts_with("data:") {
+                body.push("${text[5..]}\n")
+            } else if text.is_empty() && !body.trim().is_empty() {
+                let msg = std.json.decode<RpcMessage>(body) ?? return problem("Invalid MCP event.")
+                let result = mcp_result(msg, expected)
+                if !result.ok || !result.content.is_empty() { return result }
+                body = ""
+            }
+            continue
+        }
+        let count = child.read_some(mut lines.data)?
+        if count == 0 { break }
+        total += count
+        if total > 4_259_840 { return problem("MCP response too large.") }
+    }
+    if header { return problem("MCP connection failed. Check URL, TLS and credentials.") }
+    body.push(lines.data.to_str() ?? return problem("Invalid MCP HTTP response encoding."))
+    let msg = std.json.decode<RpcMessage>(body) ?? return problem("Invalid MCP HTTP response.")
+    let result = mcp_result(msg, expected)
+    if result.ok && result.content.is_empty() { return problem("MCP server disconnected without answering.") }
+    result
+}
