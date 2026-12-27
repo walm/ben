@@ -2,15 +2,15 @@
 # Make a native release for the current host without publishing it.
 set -eu
 cd "$(dirname "$0")/.."
+blood pkg fetch
 blood build -o ben
 version=$(./ben --version)
 name="ben-${version#Ben }-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/$name/runtime" "$stage/$name/docs" dist
+mkdir -p "$stage/$name/docs" dist
 cp ben README.md install.sh "$stage/$name/"
-cp docs/*.md "$stage/$name/docs/"
-cp runtime/codemode.mjs runtime/package.json runtime/package-lock.json "$stage/$name/runtime/"
+cp docs/*.md docs/LICENSE.bloodjs "$stage/$name/docs/"
 COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
 cd dist
 if command -v shasum >/dev/null 2>&1; then

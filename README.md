@@ -2,17 +2,18 @@
 
 Ben is a terminal coding agent written in [Blood](https://blood-lang.org/). Start a conversation in a project, send a task from a pipe, or give the model a small JavaScript environment to combine tool calls and filter their output.
 
-The agent loop, provider adapters, terminal editor, file operations, permissions and session store compile to a native executable. Only the optional code mode bridge needs Node.js.
+Ben ships as a single native executable, including the [BloodJS](https://github.com/bona-sh/bloodjs) JavaScript engine for code mode. You can build, install and run Ben without Node.js or npm.
 
 ## Install or build
 
-From an unpacked native release for your platform, run `./install.sh`. This places Ben in `~/.local/bin`. Choose a different location with an absolute `PREFIX`. Run `./install.sh --code-mode` to install the optional JavaScript dependencies with npm. Both commands also work from a checkout containing a built `ben` binary.
+From an unpacked native release for your platform, run `./install.sh`. This places Ben in `~/.local/bin`. Choose a different location with an absolute `PREFIX`. The same installer works from a checkout containing a built `ben` binary. Code mode is included automatically.
 
 ### Build from source
 
-Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. Use macOS on Apple silicon or a supported Linux host with Bash and curl on `PATH`. ChatGPT sign-in also needs the `openssl` command for ID token verification. The package pins the Blood version.
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16 or newer. Use macOS on Apple silicon or a supported Linux host with Bash and curl on `PATH`. ChatGPT sign-in also needs the `openssl` command for ID token verification. The package pins the Blood version. The first build uses Git to fetch the BloodJS revision in `package.lock`.
 
 ```sh
+blood pkg fetch
 blood build -o ben
 ./ben --help
 ./ben tools
@@ -24,7 +25,7 @@ Sign in with an eligible ChatGPT Plus or Pro account, or [configure an API key](
 ./ben login
 ./ben doctor
 ./ben --read-only -p "Where does this project handle permissions?"
-./ben --files --code-mode --subagents   # after installing code mode below
+./ben --files --code-mode --subagents
 ```
 
 To use this checkout from another directory, add it to your current shell's path with `export PATH="$PWD:$PATH"`. Run `ben` in the project you want to work on. The working directory determines the workspace and the session list.
@@ -103,10 +104,9 @@ Use `files`, `codemode` and `subagent` as the saved tool names. Automatic approv
 
 ## Code mode
 
-Install Node.js 22.19 or newer and the pinned dependencies in the checkout. The following example runs entirely locally without a provider key.
+Use `ben code` to run a JavaScript function body locally. It supports `await` and `Promise.all`. Write plain JavaScript without TypeScript annotations or module imports. This example runs from the Ben checkout without a provider key.
 
 ```sh
-npm ci --prefix runtime --ignore-scripts
 ./ben --read-only code 'const file = await tools.read({path: "package.blood"}); return file.split("\n").filter(line => line.includes("toolchain"))'
 ```
 
@@ -122,12 +122,12 @@ JS
 
 Start `ben --code-mode` to let a model run scripts. For example, ask it to find the three largest modules and return only filenames and line counts. In chat, `/code return ALL_TOOLS` runs a script directly.
 
-- Each script runs as an async function in a fresh QuickJS sandbox. It has no direct Node, filesystem or network APIs.
-- `await tools.read({path})` and the other listed tools resolve to text or throw on error. Nested calls go through Blood's normal permission checks. The bridge serializes calls, including those submitted with `Promise.all`.
+- Each script runs in a fresh BloodJS VM in a separate Ben process with an empty environment. The script has no direct filesystem, process or network APIs.
+- `await tools.read({path})` and the other listed tools resolve to text or throw on error. Nested calls go through Blood's normal permission checks. Ben handles calls one at a time, including those submitted with `Promise.all`.
 - Only script output and errors return to the model. Use `text(value)`, `console.log` or `return` to select output. Use `store(key, value)` and `load(key)` for small JSON values within the running conversation. State resets on restart or transcript reload.
-- Limits are 32 nested calls, 30 seconds including approval time, 64 MiB of VM memory, 32 KiB of state and 16 KiB of output. An error discards pending store changes. Completed file and shell operations still take effect.
+- Limits are 32 nested calls, 30 seconds of elapsed time, 50 million VM steps, 64 MiB of VM memory, 32 KiB of state and 16 KiB of output. Waiting for a tool or approval counts toward the deadline. The VM memory budget excludes parsing and host overhead. An error discards pending store changes. Completed file and shell operations still take effect.
 
-Keep `runtime/` beside the executable or set `BEN_CODE_RUNTIME` to the absolute path of a trusted `codemode.mjs` with its dependencies installed.
+To lower the time or output limit for one script, put a comment such as `// @options: {"timeout_ms": 5000, "max_output_tokens": 1000}` on its first line. Ben budgets four UTF-8 bytes per output token.
 
 ## Conversations and automation
 
@@ -228,9 +228,7 @@ blood check
 blood lint
 blood test --release
 blood build -o ben
-npm ci --prefix runtime --ignore-scripts
-npm test --prefix runtime
-node --test tests/*.mjs
+python3 tests/codemode.py
 python3 tests/terminal.py
 python3 tests/live.py
 python3 tests/external_editor.py
@@ -238,8 +236,8 @@ python3 tests/mentions.py
 ./scripts/package.sh               # native release and checksum in dist/
 ```
 
-The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. The Python standard-library suite runs the compiled binary in a pseudo-terminal and checks keyboard input, resizing and status updates against a simulated model. Tests never require a live account.
+The optional provider and protocol integration suite uses Node.js as its test runner. Run it with `node --test tests/*.mjs`. The integration tests use temporary workspaces, synthetic credentials and loopback sockets. They cover browser callbacks, signed identities, concurrent refresh, revocation, three provider protocols, streaming, permissions, code mode, workers and session recovery. The Python standard-library suite runs the compiled binary in a pseudo-terminal and checks keyboard input, resizing and status updates against a simulated model. Tests never require a live account.
 
 ## Credits
 
-[Neo](https://neoharness.dev/) inspired Ben's minimal Bash-first interface, optional workers and editable conversations. Code mode uses [Pi's standalone QuickJS runtime](https://github.com/earendil-works/pi/tree/main/packages/codemode).
+[Neo](https://neoharness.dev/) inspired Ben's minimal Bash-first interface, optional workers and editable conversations. [Pi](https://github.com/earendil-works/pi/tree/main/packages/codemode) inspired the code mode interface. The embedded engine is [BloodJS](https://github.com/bona-sh/bloodjs/tree/v0.5.1) ([MIT license](docs/LICENSE.bloodjs)).

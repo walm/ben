@@ -7,6 +7,7 @@ case "$prefix" in
   /*) ;;
   *) echo "Use an absolute PREFIX" >&2; exit 1 ;;
 esac
+# Accept the old --code-mode flag for scripts. Code mode is built in.
 case "${1-}" in
   ""|--code-mode) ;;
   *) echo "Usage: ./install.sh [--code-mode]" >&2; exit 1 ;;
@@ -30,17 +31,12 @@ if [ -e "$link" ] || [ -L "$link" ]; then
   esac
 fi
 mkdir -p "$prefix/bin" "$root"
-if [ -L "$target" ] || [ -L "$target/runtime" ]; then
+if [ -L "$target" ] || [ -L "$target/ben" ] || [ -L "$target/LICENSE.bloodjs" ]; then
   echo "Refusing a symbolic link under $target" >&2
   exit 1
 fi
-mkdir -p "$target/runtime"
+mkdir -p "$target"
+install -m 644 docs/LICENSE.bloodjs "$target/LICENSE.bloodjs"
 install -m 755 ./ben "$target/ben"
-for file in codemode.mjs package.json package-lock.json; do
-  install -m 644 "runtime/$file" "$target/runtime/$file"
-done
-if [ "${1-}" = --code-mode ]; then
-  npm ci --prefix "$target/runtime" --ignore-scripts --no-audit --no-fund
-fi
 ln -sfn "$target/ben" "$link"
 printf 'Installed Ben %s at %s\n' "$version" "$link"
