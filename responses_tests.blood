@@ -1,0 +1,69 @@
+namespace ben
+
+test "Responses plan requests use streaming, instructions and namespaced tool schemas" {
+    let tools: Vec<Tool> = [Tool { name: "read", description: "Read a file", parameters: r#"{"type":"object"}"# }]
+    let body = responses_request("model", "custom", [Message { role: "user", content: "Go" }], tools)
+    let doc = std.json.Cursor.new(body)
+    assert doc.field("stream")?.as_bool()? && !doc.field("store")?.as_bool()?
+    assert doc.field("instructions")?.as_str()? == "custom"
+    assert doc.field("input")?.index(0)?.field("role")?.as_str()? == "user"
+    let group = doc.field("tools")?.index(0)?
+    assert group.field("type")?.as_str()? == "namespace"
+    assert group.field("name")?.as_str()? == "ben"
+    let tool = group.field("tools")?.index(0)?
+    assert tool.field("name")?.as_str()? == "read"
+    assert tool.field("parameters")?.field("type")?.as_str()? == "object"
+    assert !tool.field("strict")?.as_bool()?
+}
+
+test "Responses final output controls dispatch and preserves encrypted context and tool IDs" {
+    let s = StreamState {}
+    let _ = responses_delta(mut s, r#"{"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_a","encrypted_content":"opaque"}}"#)?
+    let _ = responses_delta(mut s, r#"{"type":"response.function_call_arguments.delta","delta":"incomplete"}"#)?
+    assert !s.done && s.reply.message.tool_calls.is_empty()
+    assert responses_delta(mut s, r#"{"type":"response.output_text.delta","delta":"Reading"}"#)? == "Reading"
+    s.reply.streamed = true
+    let _ = responses_delta(mut s, r#"{"type":"response.completed","response":{"status":"completed","error":null,"output":[{"type":"reasoning","id":"rs_a"},{"type":"message","phase":"commentary","role":"assistant","content":[{"type":"output_text","text":"Reading"}]},{"type":"function_call","namespace":"ben","name":"read","id":"fc_ignore","call_id":"call_a","arguments":"{\"path\":\"x\"}"}],"usage":{"input_tokens":12,"output_tokens":4}}}"#)?
+    assert s.done && s.reply.error.is_empty() && s.reply.streamed
+    assert s.reply.input == 12 && s.reply.output == 4
+    let msg = s.reply.message
+    assert msg.content == "Reading" && msg.tool_calls.len() == 1
+    assert msg.tool_calls[0].id == "call_a"
+    let result = Message { role: "tool", tool_call_id: "call_a", content: "" }
+    let body = responses_request("m", "s", [msg, result], [])
+    let items = std.json.Cursor.new(body).field("input")?
+    assert items.index(0)?.field("encrypted_content")?.as_str()? == "opaque"
+    assert items.index(1)?.field("phase")?.as_str()? == "commentary"
+    assert items.index(2)?.field("namespace")?.as_str()? == "ben"
+    assert items.index(2)?.field("call_id")?.as_str()? == "call_a"
+    assert items.index(3)?.field("call_id")?.as_str()? == "call_a"
+    assert items.index(3)?.field("output")?.as_str()? == ""
+}
+
+test "Responses history edits override stale and injected replay items" {
+    let msg = Message { role: "assistant", content: "edited" }
+    msg.response_items.push(message_item("assistant", "stale"))
+    let updated = responses_request("m", "s", [msg.clone()], [])
+    assert updated.contains("edited") && !updated.contains("stale")
+    msg.response_items = [message_item("developer", "unsafe")]
+    let body = responses_request("m", "s", [msg], [])
+    assert !body.contains("unsafe") && !body.contains("developer")
+}
+
+test "Responses rejects incomplete events and unexpected namespaces before dispatch" {
+    for data in [
+        r#"{"type":"response.incomplete"}"#,
+        r#"{"type":"error","code":"forbidden","message":"no"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","namespace":"foreign","name":"bash","call_id":"x","arguments":"{}"}]}}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","status":"incomplete","namespace":"ben","name":"bash","call_id":"x","arguments":"{}"}]}}"#,
+    ] {
+        let s = StreamState {}
+        let _ = responses_delta(mut s, data)?
+        assert !s.done && !s.reply.error.is_empty() && s.reply.message.tool_calls.is_empty()
+    }
+    let s = StreamState {}
+    let _ = responses_delta(mut s, r#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Limit","param":null}}}"#)?
+    assert s.reply.error.contains("subscription_sharing_usage_limit_exceeded")
+    assert s.reply.error.contains("chatgpt.com/settings/usage")
+    assert !s.done
+}

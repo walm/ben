@@ -1,0 +1,243 @@
+namespace ben
+
+@derive(std.Json)
+priv struct ResponseTool {
+    @std.Json(rename: "type") kind: str = "function",
+    name: str,
+    description: str,
+    parameters: std.json.Value,
+    strict: bool = false,
+}
+
+@derive(std.Json)
+priv struct ResponseNamespace {
+    @std.Json(rename: "type") kind: str = "namespace",
+    name: str = "ben",
+    description: str = "Ben's local coding tools for the current workspace.",
+    tools: Vec<ResponseTool> = [],
+}
+
+@derive(std.Json)
+priv struct ResponseRequest {
+    model: str,
+    instructions: str,
+    input: Vec<std.json.Value> = [],
+    stream: bool = true,
+    store: bool = false,
+    @std.Json(omit_empty) tools: Vec<ResponseNamespace> = [],
+}
+
+priv fn message_item(role: str, content: str, phase: str = "") -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", .Str("message"))
+    item.push("role", .Str(role.clone()))
+    item.push("content", .Str(content.clone()))
+    if phase == "commentary" || phase == "final_answer" { item.push("phase", .Str(phase.clone())) }
+    std.json.ObjectBuilder.finish(move item)
+}
+
+priv fn call_item(call: Call) -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", .Str("function_call"))
+    item.push("namespace", .Str("ben"))
+    item.push("name", .Str(call.function.name.clone()))
+    item.push("arguments", .Str(call.function.arguments.clone()))
+    item.push("call_id", .Str(call.id.clone()))
+    std.json.ObjectBuilder.finish(move item)
+}
+
+priv fn result_item(msg: Message) -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", .Str("function_call_output"))
+    item.push("call_id", .Str(msg.tool_call_id.clone()))
+    item.push("output", .Str(msg.content.clone()))
+    std.json.ObjectBuilder.finish(move item)
+}
+
+priv fn encrypted_item(id: str, payload: str) -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", .Str("reasoning"))
+    item.push("id", .Str(id.clone()))
+    item.push("summary", .List(std.buf.new<std.json.Value>()))
+    item.push("encrypted_content", .Str(payload.clone()))
+    std.json.ObjectBuilder.finish(move item)
+}
+
+priv fn item_text(item: std.json.Value, key: str) -> str {
+    let .Some(v) = item.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+// Saved history is editable. Only reconstruct known assistant items, and fall
+// back to the visible transcript when an edit invalidates their text or calls.
+priv fn replay(msg: Message, mut input: Vec<std.json.Value>) -> bool {
+    if msg.role != "assistant" || msg.response_items.is_empty() { return false }
+    let items: Vec<std.json.Value> = []
+    let text = ""
+    let i: u64 = 0
+    for v in msg.response_items {
+        match item_text(v, "type") {
+            "message" => {
+                if item_text(v, "role") != "assistant" { return false }
+                let content = item_text(v, "content")
+                if !text.is_empty() { text.push("\n") }
+                text.push(content)
+                items.push(message_item("assistant", content, item_text(v, "phase")))
+            }
+            "function_call" => {
+                if i >= msg.tool_calls.len() { return false }
+                let call = msg.tool_calls[i]
+                if item_text(v, "call_id") != call.id || item_text(v, "namespace") != "ben"
+                    || item_text(v, "name") != call.function.name
+                    || item_text(v, "arguments") != call.function.arguments { return false }
+                items.push(call_item(call))
+                i += 1
+            }
+            "reasoning" => {
+                let id = item_text(v, "id")
+                let payload = item_text(v, "encrypted_content")
+                if id.is_empty() || payload.is_empty() { return false }
+                items.push(encrypted_item(id, payload))
+            }
+            _ => return false
+        }
+    }
+    if i != msg.tool_calls.len() || text != msg.content { return false }
+    for item in items { input.push(item.clone()) }
+    true
+}
+
+pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>) -> str {
+    let request = ResponseRequest { model: model.clone(), instructions: system.clone() }
+    if !tools.is_empty() {
+        let group = ResponseNamespace {}
+        for tool in tools {
+            group.tools.push(ResponseTool {
+                name: tool.name.clone(), description: tool.description.clone(),
+                parameters: std.json.Value.parse(tool.parameters) ?? .Null,
+            })
+        }
+        request.tools.push(move group)
+    }
+    for msg in messages {
+        if msg.role == "tool" {
+            request.input.push(result_item(msg))
+            continue
+        }
+        if replay(msg, mut request.input) { continue }
+        if !msg.content.is_empty() { request.input.push(message_item(msg.role, msg.content)) }
+        for call in msg.tool_calls { request.input.push(call_item(call)) }
+    }
+    std.json.encode(request)
+}
+
+priv fn response_error(err: std.json.Cursor) -> str fails { std.json.Bad } {
+    let code = err.str_or("code", "response_failed")?
+    let message = err.str_or("message", "The model request failed.")?
+    let param = err.str_or("param", "")?
+    let detail = "$code · $message"
+    if !param.is_empty() { detail.push(" ($param)") }
+    if code == "subscription_sharing_usage_limit_exceeded" {
+        detail.push(" Manage usage at $USAGE")
+    }
+    detail
+}
+
+// The terminal output array determines what may execute. Earlier argument
+// deltas are previews and never become dispatchable calls on their own.
+priv fn completed_response(response: std.json.Cursor, pending: Vec<std.json.Value>) -> Reply fails { std.json.Bad } {
+    if response.opt_field("error")? is .Some(err) { return Reply { error: response_error(err)? } }
+    if response.field("status")?.as_str()? != "completed" { return Reply { error: "Unexpected response status." } }
+    let reply = Reply {}
+    let output = response.field("output")?
+    while output.next_elem()? is .Some(item) {
+        let kind = item.field("type")?.as_str()?
+        if item.str_or("status", "completed")? != "completed" {
+            return Reply { error: "Unfinished response item ($kind)." }
+        }
+        match kind {
+            "message" => {
+                if item.field("role")?.as_str()? != "assistant" { return Reply { error: "Expected an assistant message." } }
+                let parts = item.field("content")?
+                let content = ""
+                while parts.next_elem()? is .Some(part) {
+                    match part.field("type")?.as_str()? {
+                        "output_text" => content.push(part.field("text")?.as_str()?),
+                        "refusal" => content.push(part.field("refusal")?.as_str()?),
+                        _ => return Reply { error: "Unsupported response content." },
+                    }
+                }
+                if !reply.message.content.is_empty() { reply.message.content.push("\n") }
+                reply.message.content.push(content)
+                reply.message.response_items.push(message_item("assistant", content, item.str_or("phase", "")?))
+            }
+            "function_call" => {
+                if item.str_or("namespace", "")? != "ben" { return Reply { error: "Unexpected tool namespace." } }
+                let args = item.field("arguments")?.as_str()?
+                if !std.json.Value.parse(args)?.is_object() { return Reply { error: "Expected object arguments." } }
+                let call = Call {
+                    id: item.field("call_id")?.as_str()?,
+                    function: Invocation { name: item.field("name")?.as_str()?, arguments: args },
+                }
+                reply.message.response_items.push(call_item(call))
+                reply.message.tool_calls.push(move call)
+            }
+            "reasoning" => {
+                let id = item.str_or("id", "")?
+                let payload = item.str_or("encrypted_content", "")?
+                if !id.is_empty() && payload.is_empty() {
+                    for prior in pending {
+                        if item_text(prior, "id") == id { payload = item_text(prior, "encrypted_content"); break }
+                    }
+                }
+                if !id.is_empty() && !payload.is_empty() {
+                    reply.message.response_items.push(encrypted_item(id, payload))
+                }
+            }
+            _ => return Reply { error: "Unsupported response item ($kind)." }
+        }
+    }
+    if response.opt_field("usage")? is .Some(usage) {
+        reply.input = usage.u64_or("input_tokens", 0)?
+        reply.output = usage.u64_or("output_tokens", 0)?
+    }
+    reply
+}
+
+priv fn responses_delta(mut s: StreamState, data: str) -> str fails { std.json.Bad } {
+    if !s.reply.error.is_empty() { return "" }
+    if s.done { s.reply.error = "Unexpected data after response.completed."; return "" }
+    let source = std.json.Cursor.new(data)
+    let .Some(event) = source.next_doc()? else { s.reply.error = "Empty Responses event."; return "" }
+    if !source.at_end() { s.reply.error = "Unexpected data after Responses event."; return "" }
+    match event.field("type")?.as_str()? {
+        "response.output_text.delta" | "response.refusal.delta" => return event.field("delta")?.as_str()?
+        "response.output_item.added" => {
+            if event.field("item")?.field("type")?.as_str()? == "message" {
+                if s.started { return "\n" }
+                s.started = true
+            }
+        }
+        "response.output_item.done" => {
+            // Some streams only provide the finished encrypted item here.
+            let item = event.field("item")?
+            if item.field("type")?.as_str()? == "reasoning" {
+                let body = item.str_or("encrypted_content", "")?
+                if !body.is_empty() {
+                    s.reply.message.response_items.push(encrypted_item(item.field("id")?.as_str()?, body))
+                }
+            }
+        }
+        "response.completed" => {
+            let final = completed_response(event.field("response")?, s.reply.message.response_items)?
+            final.streamed = s.reply.streamed
+            s.reply = move final
+            s.done = s.reply.error.is_empty()
+        }
+        "response.failed" => s.reply.error = response_error(event.field("response")?.field("error")?)?
+        "response.incomplete" => s.reply.error = "Incomplete response. No tool calls were run."
+        "error" => s.reply.error = response_error(event)?
+        _ => {}
+    }
+    ""
+}
