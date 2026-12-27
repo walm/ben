@@ -1,0 +1,196 @@
+namespace ben
+
+// The first @ in a draft takes a snapshot of names only. Keep the original
+// spelling for display and insertion, and fold case once for fuzzy matching.
+priv struct FileName {
+    path: str,
+    folded: str,
+    leaf: u64,
+}
+
+@derive(Copy)
+priv struct FileHit {
+    slot: u64,
+    cost: u64,
+}
+
+priv struct FileMenu {
+    open: bool = false,
+    start: u64 = 0,
+    indexed: bool = false,
+    names: Vec<FileName> = [],
+    hits: Vec<FileHit> = [],
+    query: Option<str> = .None,
+    selection: Picker = Picker {},
+}
+
+priv fn index_files(mut menu: FileMenu, paths: Vec<str>) {
+    for path in paths {
+        let folded = std.text.lower(path)
+        let leaf = if (try folded.rfind("/")) is .Ok(pos) { pos + 1 } else { 0 }
+        menu.names.push(FileName { path: path.clone(), folded, leaf })
+    }
+    menu.indexed = true
+}
+
+// Match whole Unicode scalars in order. Prefer adjacent letters over gaps
+// and the beginning of a name over a match buried in its extension.
+priv fn fuzzy_cost(name: str, query: str) -> Option<u64> {
+    let j: u64 = 0
+    let cost: u64 = 0
+    for ch in name.chars() {
+        if ch == std.text.scalar_at(query, j) {
+            j += std.text.scalar_len(query.byte(j))
+            if j == query.len() { return .Some(cost) }
+        } else {
+            cost += if j == 0 { 2 } else { 1 }
+        }
+    }
+    .None
+}
+
+priv fn match_cost(name: FileName, query: str) -> Option<u64> {
+    let path = name.folded
+    if query.is_empty() { return .Some(if name.leaf == 0 { 0 } else { 1 }) }
+    if path.len() < query.len() { return .None }
+    let leaf = path[name.leaf..]
+    if path == query { return .Some(0) }
+    if leaf == query { return .Some(1) }
+    if leaf.starts_with(query) { return .Some(2) }
+    if path.starts_with(query) { return .Some(3) }
+    if leaf.contains(query) { return .Some(4) }
+    if path.contains(query) { return .Some(5) }
+    if fuzzy_cost(leaf, query) is .Some(cost) { return .Some(6 + cost) }
+    if name.leaf > 0 && fuzzy_cost(path, query) is .Some(cost) { return .Some(12 + cost) }
+    .None
+}
+
+priv fn filter_files(mut menu: FileMenu, raw: str) {
+    if menu.query is .Some(q) && q == raw { return }
+    let query = std.text.lower(if raw.starts_with("./") { raw[2..].clone() } else { raw.clone() })
+    menu.query = .Some(raw.clone())
+    menu.selection = Picker {}
+    menu.hits.clear()
+    for i in 0..menu.names.len() {
+        if match_cost(menu.names[i], query) is .Some(cost) {
+            menu.hits.push(FileHit { slot: i, cost })
+        }
+    }
+    // Paths are already sorted so equal scores stay in lexical order.
+    menu.hits.sort_by { a, b =>
+        if a.cost != b.cost { std.Ord.cmp(a.cost, b.cost) }
+        else { std.Ord.cmp(a.slot, b.slot) }
+    }
+}
+
+// Arm only on a typed @ at a word boundary. Pasting, recalling a prompt,
+// editing an email address or returning from Ctrl+G must not capture Enter.
+priv fn start_reference(mut menu: FileMenu, c: Composer) {
+    if c.at > 0 {
+        let before = c.text[c.text.prev_grapheme(c.at)..c.at]
+        if before != "(" && before != "[" && !path_whitespace(before) { return }
+    }
+    let prefix = c.text[..c.at].trim_start()
+    if prefix.starts_with("!") { return }
+    // Skill arguments are prompts. Local commands have their own syntax.
+    if command_info(prefix, "") is .Some(info) && built_in(info.value[1..]).is_empty() { return }
+    menu.open = true
+    menu.start = c.at
+    menu.selection = Picker {}
+}
+
+priv fn path_whitespace(text: str) -> bool {
+    for ch in text.chars() {
+        if std.text.is_whitespace(ch) { return true }
+    }
+    false
+}
+
+priv fn refresh_files(mut menu: FileMenu, c: Composer) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !menu.open { return }
+    if c.at <= menu.start || c.at - menu.start > 4097 || c.text.byte(menu.start) != 64 {
+        menu.open = false
+        return
+    }
+    let query = c.text[menu.start + 1..c.at].clone()
+    if path_whitespace(query) {
+        menu.open = false
+        return
+    }
+    if !menu.indexed { index_files(mut menu, project_files()) }
+    filter_files(mut menu, query)
+}
+
+priv fn insert_reference(mut c: Composer, start: u64, path: str) {
+    let quote = path_whitespace(path) || path.contains("\"") || path.contains("\\")
+    let ref = if quote { std.json.encode(path) } else { path.clone() }
+    let suffix = c.text[c.at..]
+    let next = if suffix.is_empty() { "" } else { suffix[..suffix.next_grapheme(0)].clone() }
+    let space = if !next.is_empty() && (path_whitespace(next) || ".,;:!?)]}".contains(next)) { "" } else { " " }
+    let head = "${c.text[..start]}@$ref$space"
+    if head.len() + suffix.len() > INPUT_BYTES { return }
+    c.at = head.len()
+    c.text = "$head$suffix"
+}
+
+// A read can contain the query and its Tab or Enter together. Recompute
+// before handling those keys as well as before painting the next frame.
+priv fn file_key(mut menu: FileMenu, mut c: Composer, key: str) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if key == "text:@" { start_reference(mut menu, c); return false }
+    if !menu.open { return false }
+    if key.starts_with("text:") || key == "backspace" { return false }
+    if key != "A" && key != "B" && key != "tab" && key != "return" && key != "esc" {
+        menu.open = false
+        return false
+    }
+    refresh_files(mut menu, c)
+    if !menu.open { return false }
+    if key == "esc" { menu.open = false; return true }
+    if menu.hits.is_empty() { return key != "return" }
+    if key == "A" || key == "B" {
+        move_selection(mut menu.selection, menu.hits.len(), key == "A")
+    } else {
+        let slot = menu.hits[menu.selection.index].slot
+        insert_reference(mut c, menu.start, menu.names[slot].path)
+        menu.open = false
+    }
+    true
+}
+
+// Clip long paths on the left so the filename stays visible.
+priv fn fit_path(path: str, width: u64) -> str {
+    if width == 0 { return "" }
+    if std.text.str_width(path) <= width { return path.clone() }
+    let start = path.len()
+    let cells: u64 = 1
+    while start > 0 {
+        let before = path.prev_grapheme(start)
+        cells += std.text.grapheme_width(path[before..start])
+        if cells > width { break }
+        start = before
+    }
+    "…${path[start..]}"
+}
+
+priv fn file_panel(menu: FileMenu, width: u64, limit: u64, color: bool) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !menu.open || limit == 0 { return lines }
+    let n = menu.hits.len()
+    if n == 0 {
+        lines.push(tint(fit_row("  No matching files   ·   Esc close", width), "2", color))
+        return lines
+    }
+    let selected = menu.selection.index
+    let (first, size) = menu_window(n, selected, limit)
+    for i in first..first + size {
+        let path = fit_path(menu.names[menu.hits[i].slot].path, width.saturating_sub(4))
+        let marker = if i == selected { "  › " } else { "    " }
+        lines.push(tint("${fit_row(marker, width)}$path", "1;36", color && i == selected))
+    }
+    if size < limit {
+        let keys = if width >= 51 { "    ↑↓ select   Tab/Enter insert   Esc close" } else { "  ↑↓  Tab/Enter  Esc" }
+        lines.push(tint(aligned(keys, "${selected + 1}/$n ", width), "2", color))
+    }
+    lines
+}

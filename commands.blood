@@ -167,6 +167,7 @@ priv fn command_help() -> str {
         out.push("  $usage$gap${item.hint}\n")
     }
     out.push("  Add --save to /model, /effort, /tools, /prompt, /verbose or /sandbox.\n")
+    out.push("  @ find a project file · ↑↓ select · Tab/Enter insert · Esc close\n")
     out.push("  Ctrl+G edit draft in your editor · Alt/Shift+Enter newline\n")
     out.push("  While busy · Esc stop · Enter queue · PgUp scroll\n")
     out.push("  !command                          Run your own local Bash command")

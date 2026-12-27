@@ -180,9 +180,9 @@ pub fn chat(mut o: Options) -> u8
             remember_input(mut history, item)
             item
         } else {
-            let initial = pending.draft.text.clone()
+            let input = edit_line(prompt, mut history, ui, move pending) ?? break
             pending = Followups {}
-            edit_line(prompt, mut history, ui, initial) ?? break
+            input
         }
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }

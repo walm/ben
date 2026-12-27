@@ -90,9 +90,19 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let info = if f.approval { "  Allow once? [y/N] ${visible(f.consent)}" }
         else if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
+        else if f.files.open { "  $activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
         else { "  $activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
-    let draft = if f.approval || p.stopped { "" } else { draft_row(f, width + 1) }
-    std.sys.Stdio.write_err_bytes_no_sigpipe("\r\n${fit_row(info, width)}\r\n$draft")?
+    let panel = "\r\n${fit_row(info, width)}\r\n"
+    if !f.approval && !p.stopped {
+        let (draft, cursor) = draft_row(f, width + 1)
+        panel.push(draft)
+        let lines = file_panel(f.files, width, size.rows.to_u64() - 3, p.state.markdown.color)
+        for line in lines { panel.push("\r\n$line") }
+        // Keep clear_panel anchored two rows below the last streamed text.
+        if !lines.is_empty() { panel.push("\x1b[${lines.len()}A") }
+        if !lines.is_empty() || cursor != std.text.str_width(draft) { panel.push("\r\x1b[${cursor}C") }
+    }
+    std.sys.Stdio.write_err_bytes_no_sigpipe(panel)?
     p.painted = true
 }
 

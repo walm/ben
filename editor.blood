@@ -10,7 +10,7 @@ priv struct Composer {
 }
 
 /// The prompt occupies two terminal cells, excluding color escapes.
-priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}, initial: str = "") -> Option<str>
+priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}, move initial: Followups = Followups {}) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
@@ -19,7 +19,7 @@ priv fn edit_line(prompt: str, mut history: Vec<str>, ui: EditorUi = EditorUi {}
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, saved, prompt, history, ui, initial) ?? return .None
+    let input = compose_line(stdin, saved, prompt, history, ui, mut initial.draft, mut initial.files) ?? return .None
     if input is .Some(value) {
         remember_input(mut history, value)
     }
@@ -176,7 +176,7 @@ priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> (str, u64) {
 
 // Paint the transient rows below the input, then move back to the caret.
 // Starting at column zero and clearing down also removes a shrinking menu.
-priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64) -> (str, str) {
+priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64, files: FileMenu = FileMenu {}) -> (str, str) {
     let (row, cursor) = c.frame(prompt, cols)
     let out = "\r\x1b[J$row"
     // Display a bounded window of logical lines. Keep the top row as the
@@ -217,12 +217,15 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
     }
     let width = cols.saturating_sub(1)
     if c.text.is_empty() && cols >= 16 {
-        let ghost = if cols >= 59 { "Ask Ben anything   ·   / commands   ·   Ctrl+G editor" }
-            else if cols >= 34 { "/ commands   ·   Ctrl+G editor" }
+        let ghost = if cols >= 65 { "Ask Ben anything  ·  @ files  ·  / commands  ·  Ctrl+G editor" }
+            else if cols >= 44 { "@ files  ·  / commands  ·  Ctrl+G editor" }
+            else if cols >= 26 { "@ files  ·  / commands" }
             else { "/ commands" }
         out.push(tint(ghost, "2", ui.color))
     }
-    let lines = menu_panel(ui, c, picker, width, rows.saturating_sub(2 + above + below))
+    let limit = rows.saturating_sub(2 + above + below)
+    let lines = if files.open { file_panel(files, width, limit, ui.color) }
+        else { menu_panel(ui, c, picker, width, limit) }
     if rows >= 2 && !ui.model.is_empty() { lines.push(status_line(ui, width)) }
     for line in lines { out.push("\r\n$line") }
     if lines.len() + below > 0 { out.push("\x1b[${lines.len() + below}A") }
@@ -253,9 +256,9 @@ priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
     true
 }
 
-priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, ui: EditorUi, initial: str) -> Option<str>
+priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, ui: EditorUi, mut c: Composer, mut files: FileMenu) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let c = Composer { index: history.len(), text: initial.clone(), at: initial.len() }
+    c.index = history.len()
     let keys = KeyInput {}
     let picker = Picker {}
     let cols: u64 = 80
@@ -270,7 +273,8 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 if s.cols > 0 { cols = s.cols.to_u64() }
                 if s.rows > 0 { rows = s.rows.to_u64() }
             }
-            let (frame, next) = c.paint_input(prompt, ui, picker, cols, rows)
+            refresh_files(mut files, c)
+            let (frame, next) = c.paint_input(prompt, ui, picker, cols, rows, files)
             std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame")?
             rewind = move next
         }
@@ -282,28 +286,32 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 // Discard buffered type-ahead, especially an Enter that
                 // would otherwise submit the new draft on return.
                 keys = KeyInput {}
+                files.open = false
                 std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J")?
                 rewind = ""
                 let notice = external_editor(stdin, saved, mut c)?
                 if !notice.is_empty() { std.sys.Stdio.write_err_bytes_no_sigpipe("  $notice\r\n")? }
             }
             9 => {
+                if file_key(mut files, mut c, "tab") { picker = Picker {}; continue }
                 let _ = fill_match(mut picker, mut c, ui)
                 continue
             }
             10 | 13 => {
+                if file_key(mut files, mut c, "return") { picker = Picker {}; continue }
                 if picker.moved && fill_match(mut picker, mut c, ui) { continue }
                 let (row, _) = c.frame(prompt, cols)
                 final = move row
-                return .Some(c.text)
+                return .Some(c.text.clone())
             }
-            1 => c.at = 0
-            5 => c.at = c.text.len()
-            21 => c.navigate("kill", history)
-            23 => c.navigate("word", history)
+            1 => { files.open = false; c.at = 0 }
+            5 => { files.open = false; c.at = c.text.len() }
+            21 => { files.open = false; c.navigate("kill", history) }
+            23 => { files.open = false; c.navigate("word", history) }
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = keys.escape()?
+                if file_key(mut files, mut c, seq) { picker = Picker {}; continue }
                 if seq == "esc" {
                     picker = Picker { hidden: true }
                     continue
@@ -322,6 +330,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 else { c.navigate(seq, history) }
             }
             _ if b >= 32 => {
+                if b == 64 { start_reference(mut files, c) }
                 let data = std.bytes.Bytes.new()
                 data.push_byte(b)
                 while data.len() < std.text.scalar_len(b) { data.push_byte(keys.byte()?) }
@@ -345,6 +354,7 @@ test "multiline display keeps logical lines and tracks the caret" {
 priv struct Followups {
     queue: Vec<str> = [],
     draft: Composer = Composer { index: 0 },
+    files: FileMenu = FileMenu {},
     approval: bool = false,
     consent: str = "",
     notice: str = "",
@@ -380,6 +390,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
         else {
             f.queue.push(prompt)
             f.draft = Composer { index: 0 }
+            f.files = FileMenu {}
         }
     } else if key.starts_with("text:") {
         if f.draft.text.len() + key.len() <= INPUT_BYTES + 5 { f.draft.insert(visible(key[5..])) }
@@ -389,7 +400,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
 
 // Never block on an incomplete escape, UTF-8 scalar or paste while a model
 // is running. Keep the unconsumed suffix across ticks.
-priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     if input_ready(0)? && std.sys.Stdio.read_in_max(mut f.pending, 4096)? == 0 { return "cancel" }
     if f.pending.len() > INPUT_BYTES + 16 { return "cancel" }
     let i: u64 = 0
@@ -404,7 +415,10 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll }
             let paste = std.text.from_utf8_lossy(buf[from..i]).replace("\r\n", "\n").replace("\r", "\n")
             i += end.len()
             f.pasting = false
-            if !f.approval { let _ = busy_key(mut f, "text:$paste") }
+            if !f.approval {
+                f.files.open = false
+                let _ = busy_key(mut f, "text:$paste")
+            }
             continue
         }
         let b = buf[i]
@@ -413,6 +427,7 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll }
         match b {
             3 | 4 => key = "cancel"
             7 => key = "editor"
+            9 => key = "tab"
             10 | 13 => key = "return"
             1 => key = "H"
             5 => key = "F"
@@ -441,6 +456,10 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll }
             }
             _ => continue
         }
+        if !f.approval && f.scroll == 0 && file_key(mut f.files, mut f.draft, key) {
+            f.notice = ""
+            continue
+        }
         response = busy_key(mut f, key)
         if !response.is_empty() { i = f.pending.len(); break }
     }
@@ -449,10 +468,10 @@ priv fn poll_keys(mut f: Followups) -> str needs { std.sys.Stdio, std.sys.Poll }
         suffix.push_bytes(f.pending.view_of()[i..])
         f.pending = move suffix
     }
+    if !f.approval { refresh_files(mut f.files, f.draft) }
     response
 }
 
-priv fn draft_row(f: Followups, width: u64) -> str {
-    let (text, _) = f.draft.frame("› ", width)
-    text
+priv fn draft_row(f: Followups, width: u64) -> (str, u64) {
+    f.draft.frame("› ", width)
 }

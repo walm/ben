@@ -121,6 +121,12 @@ priv fn menu_row(item: Suggestion, selected: bool, width: u64, name_width: u64, 
     if selected { tint(line, "1;36", color) } else { line }
 }
 
+// Reserve a row for shortcuts when possible and keep the selection in view.
+priv fn menu_window(n: u64, selected: u64, limit: u64) -> (u64, u64) {
+    let size = std.num.min(n, std.num.min(6, if limit > 1 { limit - 1 } else { 1 }))
+    (std.num.min(n - size, selected.saturating_sub(size / 2)), size)
+}
+
 priv fn menu_panel(ui: EditorUi, c: Composer, p: Picker, width: u64, limit: u64) -> Vec<str> {
     let lines: Vec<str> = []
     if limit == 0 || !c.text.starts_with("/") || p.hidden || c.at != c.text.len() { return lines }
@@ -137,8 +143,7 @@ priv fn menu_panel(ui: EditorUi, c: Composer, p: Picker, width: u64, limit: u64)
         return lines
     }
     let selected = std.num.min(n - 1, p.index)
-    let size = std.num.min(n, std.num.min(6, if limit > 1 { limit - 1 } else { 1 }))
-    let first = std.num.min(n - size, selected.saturating_sub(size / 2))
+    let (first, size) = menu_window(n, selected, limit)
     let longest: u64 = 0
     let alias_width: u64 = 0
     for i in first..first + size {

@@ -1,0 +1,77 @@
+namespace ben
+
+test "file ranking favors exact names and supports case-insensitive path subsequences" {
+    let menu = FileMenu {}
+    index_files(mut menu, ["README.md", "doc/README.md", "doc/README.md.bak", "src/Überblick.md", "src/λ.blood"])
+    for (query, expected) in [
+        ("readme.md", "README.md"),
+        ("./doc/readme", "doc/README.md"),
+        ("rdme", "README.md"),
+        ("D/RM", "doc/README.md"),
+        ("üBL", "src/Überblick.md"),
+        ("Λb", "src/λ.blood"),
+    ] {
+        filter_files(mut menu, query)
+        assert !menu.hits.is_empty() && menu.names[menu.hits[0].slot].path == expected
+    }
+    filter_files(mut menu, "λi")
+    assert menu.hits.is_empty()
+}
+
+test "file panel scrolls, fits cell width and preserves filename endings" {
+    let menu = FileMenu { open: true }
+    index_files(mut menu, ["a", "b", "c", "dir/long_name/猫.md"])
+    filter_files(mut menu, "")
+    move_selection(mut menu.selection, menu.hits.len(), true)
+    let rows = file_panel(menu, 10, 3, false)
+    assert rows.len() == 3 && rows[1] == "  › …猫.md"
+    for row in rows { assert std.text.str_width(row) <= 10 }
+    assert file_panel(menu, 0, 0, false).is_empty()
+    assert file_panel(menu, 10, 1, true)[0].contains("…猫.md")
+    filter_files(mut menu, "b")
+    assert menu.selection.index == 0
+}
+
+test "only a typed file marker in a prompt can start completion" {
+    for text in ["me", "\\", "  !echo ", "/code ", " /login ", "/m ", "/image "] {
+        let menu = FileMenu {}
+        start_reference(mut menu, Composer { text: text.clone(), at: text.len(), index: 0 })
+        assert !menu.open
+    }
+    for text in ["", "read ", "see (", "first\n", "文件　", "/review ", "/myskill "] {
+        let menu = FileMenu {}
+        start_reference(mut menu, Composer { text: text.clone(), at: text.len(), index: 0 })
+        assert menu.open && menu.start == text.len()
+    }
+}
+
+test "insertion quotes paths and leaves punctuation and trailing text intact" {
+    let c = Composer { text: "(@nt) next", at: 4, index: 0 }
+    insert_reference(mut c, 1, "doc/my \"note\".md")
+    assert c.text == "(@\"doc/my \\\"note\\\".md\") next"
+    assert c.text[c.at..] == ") next"
+    let wide = Composer { text: "@n　next", at: 2, index: 0 }
+    insert_reference(mut wide, 0, "my　note.md")
+    assert wide.text == "@\"my　note.md\"　next"
+}
+
+test "file keys in a single read fill the draft before sending" {
+    provide { EditorTest } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Fs.make_dir_all("lib")?
+        std.sys.write_text("lib/sample.py", "sample")?
+        let history: Vec<str> = []
+        for (keys, expected) in [
+            ("@smp\tand @py\rplease\r", "@lib/sample.py and @lib/sample.py please"),
+            ("@smp\x1b\x1b[F\r", "@smp"),
+            ("@smp\x7f\x7f\x7f\x7fplain\r", "plain"),
+            ("@smp\x1b[D\r", "@smp"),
+            ("@doesnotexist\r", "@doesnotexist"),
+            ("@smp text\r", "@smp text"),
+            ("@smp\n\n", "@lib/sample.py "),
+        ] {
+            std.sys.Stdio.Capture.feed_text(keys)
+            assert edit_line("❯ ", mut history) == .Some(expected.clone())
+        }
+    }
+}
