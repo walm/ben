@@ -4,6 +4,7 @@ namespace ben
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
     state: StreamState = StreamState {},
+    mode: str,
     painted: bool = false,
     paging: bool = false,
     paste: bool = false,
@@ -92,7 +93,14 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "  $activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
         else { "  $activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
-    let panel = "\r\n${fit_row(info, width)}\r\n"
+    // Keep approval questions and notices at full width.
+    let status = if f.approval || p.stopped || !f.notice.is_empty() { fit_row(info, width) }
+        else {
+            let (mode, room) = mode_suffix(p.mode, width, p.state.markdown.color)
+            let left = fit_row(info, room)
+            "$left${std.text.repeat(" ", room - std.text.str_width(left))}$mode"
+        }
+    let panel = "\r\n$status\r\n"
     if !f.approval && !p.stopped {
         let (draft, cursor) = draft_row(f, width + 1)
         panel.push(draft)
@@ -161,10 +169,10 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
     render_live(mut p, "$text\n")
 }
 
-priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode)
+priv fn drive_turn(o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: str)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
-    let p = LivePane { state: StreamState { markdown: markdown_for(o) } }
+    let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode: mode.clone() }
     defer {
         clear_panel(mut p)
         leave_page(mut p)
@@ -263,7 +271,7 @@ priv fn run_live(o: Options, text: str, mut session: Session, mut f: Followups) 
     let active = o.clone()
     active.interactive = true
     let child = start_turn(active, text, session)?
-    let result = drive_turn(o, mut session, mut f, mut child, stdin, saved) catch {
+    let result = drive_turn(o, mut session, mut f, mut child, stdin, saved, approval_mode(o, text)) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?

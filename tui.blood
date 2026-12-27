@@ -6,9 +6,19 @@ priv struct EditorUi {
     model: str = "",
     metrics: Metrics = Metrics {},
     tags: str = "",
+    mode: str = "ask before changes",
     skills: str = "",
     color: bool = false,
     plain: bool = false,
+}
+
+priv fn approval_mode(o: Options, task: str = "") -> str {
+    if o.read_only { return "read only" }
+    if task.starts_with("/") || task.starts_with("$") {
+        let (name, _) = split_command(task[1..].clone())
+        if read_only_skill(name) { return "read only" }
+    }
+    if o.yes { "auto-approve" } else { "ask before changes" }
 }
 
 priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, std.sys.Fs } {
@@ -18,12 +28,10 @@ priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, st
     if !o.images.is_empty() { labels.push("${o.images.len()} images") }
     if o.code { labels.push("code mode") }
     if o.workers { labels.push("workers") }
-    if o.read_only { labels.push("read only") }
-    else if o.yes { labels.push("auto-approve") }
-    else { labels.push("ask first") }
     EditorUi {
         model: visible(o.model).replace("\n", " ").replace("\t", " "),
         tags: std.text.join(labels, " · "),
+        mode: approval_mode(o),
         skills: skills(o.trust, o.clean),
         metrics: metrics.clone(), color: std.sys.Env.var("NO_COLOR").is_none(),
     }
@@ -66,7 +74,20 @@ priv fn count_label(n: u64) -> str {
     text
 }
 
-priv fn status_line(ui: EditorUi, width: u64) -> str {
+// Reserve the right edge before fitting any optional fields. Measure only
+// plain text so changing the warning color cannot change the layout.
+priv fn mode_suffix(mode: str, width: u64, color: bool) -> (str, u64) {
+    if width == 0 { return ("", 0) }
+    let text = fit_row(mode, width)
+    let free = width - std.text.str_width(text)
+    let label = tint(text, if mode == "auto-approve" { "31" } else { "2" }, color)
+    if free < 8 { return ("${std.text.repeat(" ", free)}$label", 0) }
+    (" $label ", free - 2)
+}
+
+priv fn status_line(ui: EditorUi, cols: u64) -> str {
+    let (mode, width) = mode_suffix(ui.mode, cols, ui.color)
+    if width == 0 { return mode }
     let count = count_label(ui.metrics.context)
     if ui.metrics.context > 0 && ui.metrics.window > 0 {
         count.push(" (${context_percent(ui.metrics)}%)")
@@ -80,16 +101,18 @@ priv fn status_line(ui: EditorUi, width: u64) -> str {
             details.push(extra)
         }
     }
-    if width < 52 { details = " · ctx $count · $rate tok/s" }
-    if width < std.text.str_width(details) + 10 { details = " · ctx $count" }
-    let cells = std.text.str_width(details)
-    let size = if width >= cells + 10 { width - cells } else { width }
-    let model = fit_row("  ${ui.model}", size)
-    if width < cells + 10 { return tint(model, "1;36", ui.color) }
-    let rest = aligned(details, "${ui.tags} ", width - std.text.str_width(model))
+    let preferred = std.num.min(20, std.text.str_width(ui.model) + 2)
+    if width < std.text.str_width(details) + preferred { details = " · ctx $count · $rate tok/s" }
+    if width < std.text.str_width(details) + preferred { details = " · ctx $count" }
+    if width < std.text.str_width(details) + preferred { details = "" }
+    let model = fit_row("  ${ui.model}", width - std.text.str_width(details))
+    let room = width - std.text.str_width(model)
+    let tags = if ui.tags.is_empty() { "" } else { "${ui.tags} ·" }
+    let rest = aligned(details, tags, room)
+    let padding = std.text.repeat(" ", room - std.text.str_width(rest))
     let label = tint(model, "1;36", ui.color)
     let suffix = tint(rest, "2", ui.color)
-    "$label$suffix"
+    "$label$suffix$padding$mode"
 }
 
 @derive(Copy)

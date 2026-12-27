@@ -162,7 +162,9 @@ Only the selected paths go into your prompt. Ben can inspect the files through i
 | `/s` | `/stats` | Show the latest request and cumulative session usage, including worker calls |
 | `/q` | `/quit` | Exit Ben |
 
-Below the prompt, **ctx** shows the last completed model request’s input and output tokens combined. **tok/s** is the number of output tokens divided by the request duration, including time to first token and excluding local tool execution. A dash means no measurement is available. The status line also shows active modes and the approval setting when space allows. Set `NO_COLOR=1` to turn off color or `TERM=dumb` to use a plain prompt.
+The right edge of the status bar shows **ask before changes**, **read only** or **auto-approve**. Ben highlights **auto-approve** in red when you use `--yes`. On narrow terminals the approval mode takes priority over optional metrics.
+
+Below the prompt, **ctx** shows the last completed model request’s input and output tokens combined. **tok/s** is the number of output tokens divided by the request duration, including time to first token and excluding local tool execution. A dash means no measurement is available. Set `NO_COLOR=1` to turn off color or `TERM=dumb` to use a plain prompt with the approval mode in the startup banner.
 
 - **Ctrl+G** opens the current draft in your editor, including a follow-up while Ben works. Save and exit (in Vim, `:wq`) to return to the prompt. Press Enter in Ben when ready to send. Exit without saving (`:q!` in Vim) to keep the original draft. Approval prompts ignore this shortcut.
 - **At the prompt**, use Alt+Enter to insert a newline, or Shift+Enter when your terminal sends a distinct key sequence. Paste multiline text directly. Ctrl+W deletes a word, Ctrl+U clears to the left, Ctrl+C clears the draft and Ctrl+D exits.

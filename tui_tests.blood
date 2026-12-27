@@ -35,7 +35,7 @@ test "status shows model, last request numbers, mode and no untrusted controls" 
 }
 
 test "small panels fit the available cells without cutting a grapheme" {
-    let ui = EditorUi { model: "👩‍💻-test-語-long-model-id", tags: "workers · ask first" }
+    let ui = EditorUi { model: "👩‍💻-test-語-long-model-id", tags: "workers" }
     let c = Composer { index: 0, text: "/", at: 1 }
     assert fit_row("👩‍💻語!", 3) == "👩‍💻…"
     for width in 0..96 {
@@ -46,4 +46,37 @@ test "small panels fit the available cells without cutting a grapheme" {
     }
     assert menu_panel(ui, c, Picker {}, 40, 0).is_empty()
     assert menu_panel(ui, c, Picker {}, 40, 1).len() == 1
+}
+
+test "approval stays at the right edge before optional labels and statistics" {
+    let ui = EditorUi {
+        model: "model", tags: "sandbox · code mode · workers",
+        metrics: Metrics { context: 12345, speed: "25.6", elapsed_ms: 432, cost: "0.01" },
+    }
+    for mode in ["ask before changes", "auto-approve", "read only"] {
+        ui.mode = mode.clone()
+        for width in 0..128 {
+            let line = status_line(ui, width)
+            assert std.text.str_width(line) == width
+            if width >= mode.len() { assert line.trim_end().ends_with(mode) }
+            if width >= 32 { assert line.contains("model") }
+        }
+    }
+}
+
+test "red applies only to auto-approve, and read-only skills take precedence" {
+    let o = Options { yes: true }
+    assert approval_mode(Options {}) == "ask before changes"
+    assert approval_mode(o, "/build run tests") == "auto-approve"
+    for task in ["/review test", "/plan", "$$design layout"] {
+        assert approval_mode(o, task) == "read only"
+    }
+    let ui = EditorUi { model: "model", mode: approval_mode(o), color: true }
+    assert status_line(ui, 60).ends_with("\x1b[31mauto-approve\x1b[0m ")
+    ui.color = false
+    assert !status_line(ui, 60).contains("\x1b")
+    ui.color = true
+    o.read_only = true
+    ui.mode = approval_mode(o)
+    assert ui.mode == "read only" && !status_line(ui, 60).contains("\x1b[31m")
 }

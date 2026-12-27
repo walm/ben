@@ -147,7 +147,6 @@ pub fn chat(mut o: Options) -> u8
     let error = refresh(mut session)?
     if !error.is_empty() { event(o, "error", error); return 1 }
     let title = accent("Ben")
-    let mode = if o.read_only { "read only" } else if o.yes { "auto-approve" } else { "ask before changes" }
     let dir = std.sys.Fs.resolve(".")?
     if std.sys.Env.var_non_empty("HOME") is .Some(root) && dir.starts_with("$root/") {
         dir = "~${dir[root.len()..]}"
@@ -155,8 +154,8 @@ pub fn chat(mut o: Options) -> u8
     let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
     if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = answer_width() }
-    let info = if rich { "/h help   /q quit" } else { visible(o.model) }
-    std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $mode   ·   $info")
+    let info = if rich { "/h help   /q quit" } else { "${approval_mode(o)}   ·   ${visible(o.model)}" }
+    std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $info")
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
         std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
     }

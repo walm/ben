@@ -27,7 +27,7 @@ MARKDOWN = "".join(PARTS)
 
 
 class TerminalTest(unittest.TestCase):
-    def fixture(self, *args, parts=PARTS, color=False):
+    def fixture(self, *args, parts=PARTS, color=False, read_only=True):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         env = dict(HOME=home.name, PATH=home.name, TERM="xterm-256color", OPENAI_API_KEY="fixture")
@@ -49,7 +49,10 @@ class TerminalTest(unittest.TestCase):
         curl.write_text("#!/bin/sh\nwhile IFS= read -r line; do :; done\n/bin/sleep 0.03\n"
                         "printf '%s' " + shlex.quote(reply + "\n200") + "\n")
         curl.chmod(0o700)
-        cmd = [BEN, "--no-config", "--read-only", "--provider", "openai", "-m", "fixture-model", *args]
+        cmd = [BEN, "--no-config", "--provider", "openai", "-m", "fixture-model"]
+        if read_only:
+            cmd.append("--read-only")
+        cmd.extend(args)
         return dict(args=cmd, cwd=home.name, env=env)
 
     def terminal(self, fixture):
@@ -87,7 +90,7 @@ class TerminalTest(unittest.TestCase):
                     self.fail(f"Expected {marker!r} after {keys!r}, received {output!r}")
                 output += os.read(master, 16384)
 
-        send(b"", b"fixture-model", new_prompt=True)
+        self.startup = send(b"", b"fixture-model", new_prompt=True)
 
         def quit_chat():
             send(b"/q\r", RESTORED)
@@ -123,15 +126,38 @@ class TerminalTest(unittest.TestCase):
         self.assertIn(b"changed", reset)
         self.assertIn("ctx —".encode(), reset)
 
-        # A narrow terminal should drop the optional labels before the counts.
+        # A narrow terminal keeps the approval mode visible ahead of optional metrics.
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 35, 0, 0))
-        small = send(b"/t enable c", b"tok/s")
+        small = send(b"/t enable c", b"read only")
         self.assertIn(b"/t enable codemode", small)
         self.assertIn(b"changed", small)
-        self.assertNotIn(b"read only", small)
         send(b"\x03", b"changed", new_prompt=True)
 
         quit_chat()
+
+    def test_approval_mode_on_status_bar(self):
+        labels = rb"ask before changes|auto-approve|read only"
+        red = rb"\x1b\[(?:1;)?31m *auto-approve *\x1b\[0m"
+        for args, color, mode in [
+            ((), True, b"ask before changes"),
+            (("--yes",), True, b"auto-approve"),
+            (("--yes",), False, b"auto-approve"),
+            (("--yes", "--read-only"), True, b"read only"),
+        ]:
+            with self.subTest(args=args, color=color):
+                fixture = self.fixture(*args, color=color, read_only=False)
+                send, quit_chat, slave = self.terminal(fixture)
+                banner, _, prompt = self.startup.partition(EDITING)
+                self.assertNotRegex(banner, labels)
+                status = prompt.partition(b"fixture-model")[2]
+                self.assertEqual(re.findall(labels, status), [mode])
+                if mode == b"auto-approve" and color:
+                    self.assertRegex(status, red)
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 35, 0, 0))
+                    self.assertRegex(send(b"\x03", mode, new_prompt=True), red)
+                elif not color:
+                    self.assertNotRegex(status, rb"\x1b\[[0-9;]+m")
+                quit_chat()
 
     def test_markdown_chat(self):
         for args, color in [((), True), (("--no-stream",), False)]:

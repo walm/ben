@@ -98,6 +98,10 @@ pub fn split_command(text: str) -> (str, str) {
     (text.clone(), "")
 }
 
+priv fn read_only_skill(name: str) -> bool {
+    name == "design" || name == "plan" || name == "review"
+}
+
 pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
@@ -107,7 +111,7 @@ pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
         let (name, rest) = split_command(text[1..].clone())
         let content = skill(name, o.trust, o.clean)?
         if !content.is_empty() {
-            if name == "design" || name == "plan" || name == "review" {
+            if read_only_skill(name) {
                 active.read_only = true
                 active.files = true
             }
