@@ -135,9 +135,15 @@ priv fn verify_rs256(input: str, key: Vec<u8>, signature: Vec<u8>) -> bool
     std.sys.PipeChild.close(move child)?.status == std.sys.Exit.Code(0)
 }
 
+priv struct IdentityCheck {
+    client_id: str,
+    nonce: str,
+    now: u64,
+}
+
 // Pass the original nonce for an authorization code exchange. An empty nonce
 // is reserved for validating a replacement ID token during refresh.
-pub fn verify_identity(token: str, jwks: str, client_id: str, nonce: str, now: u64) -> Outcome
+priv fn verify_identity(token: str, jwks: str, check: IdentityCheck) -> Outcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let invalid = "Invalid ChatGPT ID token."
     if token.len() > 65_536 || jwks.len() > 1_048_576 { return problem(invalid) }
@@ -158,5 +164,5 @@ pub fn verify_identity(token: str, jwks: str, client_id: str, nonce: str, now: u
     if !ok { return problem("Invalid ChatGPT ID token signature.") }
     let raw = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? return problem(invalid)
     let claims = std.json.decode_bytes<IdClaims>(raw) ?? return problem(invalid)
-    identity_claims(claims, client_id, nonce, now)
+    identity_claims(claims, check.client_id, check.nonce, check.now)
 }

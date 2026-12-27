@@ -1,0 +1,43 @@
+namespace ben
+
+test "authorization uses PKCE and keeps the verifier, credentials and hints off the printed URL" {
+    let a = Attempt {
+        host: "urn:uuid:stable", state: "single-use", nonce: "once",
+        verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", account: Account { client_id: "" },
+    }
+    let url = start_url(a)
+    assert url.contains("client_id=dynamic_agent_client") && url.contains("agent_name_hint=Ben")
+    assert url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert !url.contains(a.verifier)
+    a.account = Account { client_id: "issued", id_token: "private-token", access_token: "private-access" }
+    let again = start_url(a)
+    assert again.contains("client_id=issued") && again.contains("prompt=consent")
+    assert !again.contains("agent_name_hint") && !again.contains("private-")
+    a.account.scope = PLAN_SCOPE
+    assert !start_url(a).contains("prompt=consent")
+}
+
+test "refresh rejects malformed replacements without overwriting the old credential" {
+    provide { std.sys.Host } {
+        let a = Account { client_id: "issued", refresh_token: "old", scope: PLAN_SCOPE }
+        let missing = r#"{"access_token":"new","token_type":"Bearer","expires_in":3600}"#
+        assert !apply_tokens(mut a, missing, "").is_empty()
+        assert a.refresh_token == "old"
+        let body = r#"{"access_token":"new","refresh_token":"next","token_type":"Bearer","expires_in":3600}"#
+        assert !apply_tokens(mut a, body, "required-nonce").is_empty()
+        assert a.refresh_token == "old"
+        assert apply_tokens(mut a, body, "").is_empty()
+        assert a.scope == PLAN_SCOPE && a.refresh_token == "next" && a.access_token == "new"
+        let reduced = r#"{"access_token":"new","refresh_token":"last","token_type":"Bearer","expires_in":3600,"scope":"openid"}"#
+        assert apply_tokens(mut a, reduced, "").is_empty()
+        assert account_status(a) == "plan usage disabled"
+    }
+}
+
+test "only permanent OAuth failures invalidate a renewable session" {
+    assert terminal_refresh(token_error(r#"{"error":"invalid_grant"}"#))
+    assert terminal_refresh("refresh_token_reused")
+    assert !terminal_refresh("temporarily_unavailable")
+    assert !terminal_refresh(token_error("<html>error</html>"))
+    assert token_error(r#"{"error":"untrusted text"}"#) == "request_failed"
+}

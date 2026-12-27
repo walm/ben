@@ -1,0 +1,205 @@
+namespace ben
+
+// Public endpoints from https://auth.openai.com/.well-known/openid-configuration.
+// Do not derive these from model configuration, a callback, or ID-token headers.
+priv const AUTHORIZE: str = "https://auth.openai.com/api/accounts/authorize"
+priv const TOKEN: str = "https://auth.openai.com/api/accounts/oauth/token"
+priv const REVOKE: str = "https://auth.openai.com/api/accounts/oauth/revoke"
+priv const JWKS: str = "https://auth.openai.com/.well-known/jwks.json"
+priv const RESOURCE: str = "https://api.openai.com/v1"
+priv const CATALOG: str = "https://api.openai.com/v1/models"
+priv const DYNAMIC: str = "dynamic_agent_client"
+
+priv struct Http {
+    status: u64,
+    body: str,
+}
+
+priv fn param(mut form: str, name: str, value: str) {
+    if !form.is_empty() { form.push("&") }
+    form.push("$name=")
+    std.enc.push_percent(mut form, value, .Component)
+}
+
+// Secrets only cross the stdin pipe. Never follow redirects, accept extra
+// curl config, or repeat an authorization or refresh grant after an I/O error.
+priv fn oauth_http(url: str, form: str = "", key: str = "") -> Http
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    cmd.timeout_ns = 30_000_000_000
+    cmd.args = ["-q", "--silent", "--globoff", "--max-time", "25", "--connect-timeout", "10",
+        "--max-filesize", "1048576", "--proto", "=https", "--write-out", "\n%{http_code}",
+        "--url", url.clone(), "--config", "-"]
+    let config = "header = \"Accept: application/json\"\n"
+    if !form.is_empty() { config.push("data-binary = ${std.json.encode(form)}\n") }
+    if !key.is_empty() {
+        if url != CATALOG || !valid_secret(key) { fail std.sys.io(.Invalid, "Invalid ChatGPT access token") }
+        let header = "Authorization: Bearer $key"
+        config.push("header = ${std.json.encode(header)}\n")
+    }
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(config) catch {
+        e => { std.sys.PipeChild.abort(move child); fail e }
+    }
+    let result = std.sys.PipeChild.close(move child)?
+    if result.status != std.sys.Exit.Code(0) { fail std.sys.io(.Invalid, "Could not reach OpenAI with curl") }
+    let raw = result.stdout
+    let pos = raw.rfind("\n") ?? fail std.sys.io(.Invalid, "Missing response status")
+    let status = std.num.parse_u64(raw[pos + 1..]) ?? 0
+    Http { status, body: raw[..pos].clone() }
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } {
+    std.num.max(0, std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+}
+
+priv fn random_text() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let bytes = std.sys.Random.bytes(32) ?? fail std.sys.io(.Invalid, "Cannot generate OAuth randomness")
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+priv struct Attempt {
+    host: str,
+    account: Account,
+    verifier: str,
+    nonce: str,
+    state: str,
+}
+
+priv fn start_url(attempt: Attempt) -> str {
+    let params = ""
+    if attempt.account.client_id.is_empty() {
+        param(mut params, "client_id", DYNAMIC)
+        param(mut params, "agent_name_hint", "Ben")
+    } else {
+        param(mut params, "client_id", attempt.account.client_id)
+        // The URL is printed for manual use. Never put saved ID tokens in it.
+        if !attempt.account.access_token.is_empty() && !attempt.account.scope.split(" ").contains(PLAN_SCOPE) {
+            param(mut params, "prompt", "consent")
+        }
+    }
+    param(mut params, "ext_agent_host_id", attempt.host)
+    param(mut params, "response_type", "code")
+    param(mut params, "scope", "openid profile email offline_access resource.invoke $PLAN_SCOPE")
+    param(mut params, "resource", RESOURCE)
+    param(mut params, "state", attempt.state)
+    param(mut params, "nonce", attempt.nonce)
+    param(mut params, "code_challenge_method", "S256")
+    param(mut params, "code_challenge", std.enc.base64_str(std.crypto.sha256(attempt.verifier), .UrlNoPad))
+    "$AUTHORIZE?$params"
+}
+
+priv fn grant_form(grant: Grant, client: str, verifier: str) -> str {
+    let form = "grant_type=authorization_code"
+    param(mut form, "client_id", client)
+    param(mut form, "code", grant.code)
+    param(mut form, "code_verifier", verifier)
+    param(mut form, "redirect_uri", grant.redirect_uri)
+    param(mut form, "resource", RESOURCE)
+    form
+}
+
+@derive(std.Json)
+priv struct Tokens {
+    access_token: str,
+    refresh_token: str,
+    id_token: str = "",
+    scope: Option<str> = .None,
+    token_type: str,
+    expires_in: u64,
+}
+
+priv fn token_error(body: str) -> str {
+    let error = std.json.Cursor.new(body).str_or("error", "") ?? ""
+    // Only show protocol error codes, never an arbitrary token response.
+    if error.len() > 80 || error.is_empty() { return "request_failed" }
+    for c in error.chars() {
+        if c != '_' && !(c >= 'a' && c <= 'z') { return "request_failed" }
+    }
+    error
+}
+
+priv fn terminal_refresh(code: str) -> bool {
+    match code {
+        "invalid_grant" | "invalid_refresh_token" | "token_expired" | "refresh_token_expired" |
+        "refresh_token_invalidated" | "refresh_token_reused" => true,
+        _ => false,
+    }
+}
+
+priv fn apply_tokens(mut account: Account, body: str, nonce: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let t = std.json.decode<Tokens>(body) ?? return "Incomplete ChatGPT token response."
+    if std.text.ascii_lower_str(t.token_type) != "bearer" || !valid_secret(t.access_token)
+        || !valid_secret(t.refresh_token) || t.expires_in == 0 || t.expires_in > 86_400 {
+        return "Invalid ChatGPT credentials or expiry."
+    }
+    let now = now_seconds()
+    if !nonce.is_empty() && t.id_token.is_empty() { return "Missing ChatGPT ID token." }
+    if !t.id_token.is_empty() {
+        let keys = oauth_http(JWKS) ?? return "Could not download ChatGPT signing keys."
+        if keys.status != 200 { return "Could not load ChatGPT signing keys." }
+        let verified = verify_identity(t.id_token, keys.body, IdentityCheck { client_id: account.client_id.clone(), nonce: nonce.clone(), now })
+        if !verified.ok { return verified.content }
+        let id = std.json.decode<Identity>(verified.content) ?? return "Invalid verified identity."
+        if !account.subject.is_empty() && account.subject != id.subject {
+            return "This registration belongs to another account. Use ben login --new-account."
+        }
+        account.subject = move id.subject
+        if !id.email.is_empty() { account.email = move id.email }
+        account.id_token = move t.id_token
+    }
+    if t.scope is .Some(permissions) { account.scope = move permissions }
+    else if !nonce.is_empty() { account.scope = "" }
+    account.access_token = move t.access_token
+    account.refresh_token = move t.refresh_token
+    account.expires_at = now + t.expires_in
+    ""
+}
+
+priv fn clear_tokens(mut a: Account) {
+    a.access_token = ""
+    a.refresh_token = ""
+    a.id_token = ""
+    a.expires_at = 0
+    a.scope = ""
+}
+
+priv fn plan_access() -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    // Read after locking. Another worker may just have rotated the credential.
+    let data = credentials()?
+    if data.active == 0 { return problem("Sign in first with ben login.") }
+    let i = data.active - 1
+    let a = data.accounts[i].clone()
+    if a.subject.is_empty() || a.access_token.is_empty() { return problem("Signed out. Run ben login.") }
+    if !a.scope.split(" ").contains(PLAN_SCOPE) {
+        return problem("ChatGPT plan usage is disabled. Run ben login to grant permission or choose an API key provider.")
+    }
+    if a.expires_at > now_seconds() + 120 {
+        return Outcome { ok: true, content: a.access_token }
+    }
+    if !valid_secret(a.refresh_token) { return problem("Missing refresh token. Run ben login.") }
+    let form = "grant_type=refresh_token"
+    param(mut form, "client_id", a.client_id)
+    param(mut form, "refresh_token", a.refresh_token)
+    param(mut form, "resource", RESOURCE)
+    let reply = oauth_http(TOKEN, form)?
+    if reply.status != 200 {
+        let code = token_error(reply.body)
+        if terminal_refresh(code) {
+            clear_tokens(mut data.accounts[i])
+            save_credentials(data)?
+            return problem("ChatGPT session expired ($code). Run ben login.")
+        }
+        return problem("ChatGPT refresh failed (HTTP ${reply.status} · $code).")
+    }
+    let error = apply_tokens(mut a, reply.body, "")
+    if !error.is_empty() { return problem(error) }
+    data.accounts[i] = a.clone()
+    save_credentials(data)?
+    if !a.scope.split(" ").contains(PLAN_SCOPE) { return problem("ChatGPT plan usage is disabled. Run ben login.") }
+    Outcome { ok: true, content: a.access_token }
+}

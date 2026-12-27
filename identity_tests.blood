@@ -6,15 +6,15 @@ priv const SAMPLE_JWKS: str = r#"{"keys":[{"kty":"RSA","n":"ng_0xgPrYDEeF8OYzcBd
 
 test "verified ChatGPT identity uses the issued client, nonce and token lifetime" {
     provide { std.sys.Host } {
-        let ok = verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "test-nonce", 1000)
+        let ok = verify_identity(SAMPLE_ID, SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "test-nonce", now: 1000 })
         assert ok.ok
         let info = std.json.decode<Identity>(ok.content)?
         assert info.subject == "test-subject" && info.email == "test@example.invalid"
-        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "other-client", "test-nonce", 1000).ok
-        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "other-nonce", 1000).ok
-        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "test-nonce", 2000).ok
-        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "test-nonce", 100).ok
-        assert verify_identity(SAMPLE_ID, SAMPLE_JWKS, "test-client", "", 1000).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, IdentityCheck { client_id: "other-client", nonce: "test-nonce", now: 1000 }).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "other-nonce", now: 1000 }).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "test-nonce", now: 2000 }).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "test-nonce", now: 100 }).ok
+        assert verify_identity(SAMPLE_ID, SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "", now: 1000 }).ok
     }
 }
 
@@ -23,17 +23,17 @@ test "wrong signatures, unknown or ambiguous keys and invalid algorithms are rej
         let parts = SAMPLE_ID.split(".")
         let signed = "${parts[0]}.${parts[1]}"
         let tampered = "$signed.XXX${parts[2][3..]}"
-        assert !verify_identity(tampered, SAMPLE_JWKS, "test-client", "test-nonce", 1000).ok
-        assert !verify_identity("a.b.c", SAMPLE_JWKS, "test-client", "", 1000).ok
+        assert !verify_identity(tampered, SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "test-nonce", now: 1000 }).ok
+        assert !verify_identity("a.b.c", SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "", now: 1000 }).ok
         let wrong = SAMPLE_JWKS.replace("example", "other")
-        assert !verify_identity(SAMPLE_ID, wrong, "test-client", "", 1000).ok
+        assert !verify_identity(SAMPLE_ID, wrong, IdentityCheck { client_id: "test-client", nonce: "", now: 1000 }).ok
         let set = std.json.decode<KeySet>(SAMPLE_JWKS)?
         let key = set.keys[0].clone()
         set.keys.push(move key)
-        assert !verify_identity(SAMPLE_ID, std.json.encode(set), "test-client", "", 1000).ok
-        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS.replace("RS256", "HS256"), "test-client", "", 1000).ok
+        assert !verify_identity(SAMPLE_ID, std.json.encode(set), IdentityCheck { client_id: "test-client", nonce: "", now: 1000 }).ok
+        assert !verify_identity(SAMPLE_ID, SAMPLE_JWKS.replace("RS256", "HS256"), IdentityCheck { client_id: "test-client", nonce: "", now: 1000 }).ok
         let header = std.enc.base64_str(r#"{"alg":"none","kid":"example"}"#, .UrlNoPad)
-        assert !verify_identity("$header.${parts[1]}.", SAMPLE_JWKS, "test-client", "", 1000).ok
+        assert !verify_identity("$header.${parts[1]}.", SAMPLE_JWKS, IdentityCheck { client_id: "test-client", nonce: "", now: 1000 }).ok
     }
 }
 
