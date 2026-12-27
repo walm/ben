@@ -41,14 +41,34 @@ test "argument completion preserves the shortcut and never edits free text" {
     assert command_info("/code return 1", "") is .Some(script) && script.args == "<JavaScript>"
 }
 
-test "alias expansion respects word boundaries and preserves the original arguments" {
+test "help groups every command once with its aliases, arguments and hint" {
     let help = command_help()
+    let styled = command_help(79, true)
+    assert !help.contains("\x1b") && help.contains("Shortcuts") && help.contains("Shift+Tab")
     for row in command_catalog() {
-        assert help.contains(row.value) && help.contains(row.hint)
+        assert help.contains(help_usage(row, false)) && help.contains(row.hint)
+        assert styled.split("\x1b[1;36m${row.value}\x1b[0m").len() == 2
+        if !row.alias.is_empty() { assert styled.contains("\x1b[36m${row.alias}\x1b[0m") }
+        if !row.args.is_empty() { assert styled.contains("\x1b[2m${row.args}\x1b[0m") }
+    }
+}
+
+test "help wraps descriptions without losing arguments on narrow screens" {
+    for width in [12u64, 21u64, 37u64, 49u64, 50u64, 60u64, 79u64, 99u64] {
+        let body = command_help(width)
+        for line in body.split("\n") { assert std.text.str_width(line) <= width }
+        if width >= 37 {
+            assert body.contains("[show|set|file|append|reset]")
+            assert body.contains("[low|medium|high|default]")
+        }
+    }
+}
+
+test "alias expansion respects word boundaries and preserves the original arguments" {
+    for row in command_catalog() {
         assert expand_command(row.value) == row.value
         for alias in [row.alias.clone(), row.alternate.clone()] {
             if alias.is_empty() { continue }
-            assert help.contains(alias)
             assert expand_command(alias) == row.value
             assert expand_command("$alias\t  arg\n/m") == "${row.value}\t  arg\n/m"
         }

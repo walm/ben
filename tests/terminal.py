@@ -170,6 +170,33 @@ class TerminalTest(unittest.TestCase):
                     self.assertRegex(send(b"\x03", mode, new_prompt=True), red)
                 quit_chat()
 
+    def test_help_commands_and_shortcuts(self):
+        for color in [True, False]:
+            with self.subTest(color=color):
+                send, quit_chat, slave = self.terminal(self.fixture(color=color))
+                for keys, cols in [(b"/help\r", 100), (b"/h\r", 38)]:
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+                    turn = send(keys, b"fixture-model", new_prompt=True)
+                    body = turn.partition(RESTORED)[2].partition(EDITING)[0].decode()
+                    if color:
+                        for command in ["/model", "/review"]:
+                            self.assertIn(f"\x1b[1;36m{command}\x1b[0m", body)
+                    else:
+                        self.assertNotIn("\x1b", body)
+                    plain = re.sub(r"\x1b\[[0-9;]+m", "", body)
+                    self.assertLess(max(map(len, plain.splitlines())), cols)
+                    for text in ["/exit", "/view", "[show|set|file|append|reset]", "Shift+Tab"]:
+                        self.assertIn(text, plain)
+                quit_chat()
+
+    def test_piped_help_is_plain_and_keeps_stdout_clean(self):
+        result = subprocess.run(**self.fixture("--no-session", color=True),
+                                input="/help\n/q\n", capture_output=True, text=True,
+                                timeout=5, check=True)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("/review", result.stderr)
+        self.assertNotIn("\x1b", result.stderr)
+
     def test_markdown_chat(self):
         for args, color in [((), True), (("--no-stream",), False)]:
             with self.subTest(args=args, color=color):

@@ -58,7 +58,9 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         }
     }
     let reply = match command {
-        "/help" | "/" => command_help()
+        // Help is built entirely from Ben's own labels and styles. Keep
+        // other command replies on the sanitized output path below.
+        "/help" | "/" => return std.sys.Stdio.eprintln(command_help(terminal_width(2), terminal_color()))
         "/tools" | "/prompt" | "/effort" | "/model" | "/sandbox" | "/verbose" => preference(mut o, mut session, command, rest)?
         "/skills" => skills(o.trust, o.clean)
         "/plugins" | "/mcp" => {
@@ -133,8 +135,8 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     std.sys.Stdio.eprintln(visible(reply))
 }
 
-priv fn answer_width() -> u64 needs { std.sys.Tty } {
-    let output = std.os.from_raw(1)
+priv fn terminal_width(fd: i32) -> u64 needs { std.sys.Tty } {
+    let output = std.os.from_raw(fd)
     defer { let _ = std.os.into_raw(move output) }
     let size = std.sys.Tty.winsize(output) ?? return 79
     if size.cols > 1 { size.cols.to_u64() - 1 } else { 79 }
@@ -153,7 +155,7 @@ pub fn chat(mut o: Options) -> u8
     }
     let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
-    if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = answer_width() }
+    if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = terminal_width(1) }
     let info = if rich { "/h help   /q quit" } else { "${mode_label(approval_mode(o))}   ·   ${visible(o.model)}" }
     std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $info")
     if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
@@ -190,7 +192,7 @@ pub fn chat(mut o: Options) -> u8
         if persist && (try save_input(raw)).is_err() {
             std.sys.Stdio.eprintln("  Could not save input history.")
         }
-        if o.markdown_width > 0 { o.markdown_width = answer_width() }
+        if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
         handle(mut o, mut session, text, mut pending) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
         }

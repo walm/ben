@@ -23,11 +23,12 @@ pub fn line(prompt: str) -> Option<str> needs { std.sys.Stdio } {
     .None
 }
 
+priv fn terminal_color() -> bool needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.is_tty(2) && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
 pub fn accent(s: str) -> str needs { std.sys.Stdio, std.sys.Env } {
-    if std.sys.Stdio.is_tty(2) && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb") {
-        return "\x1b[1;36m$s\x1b[0m"
-    }
-    s.clone()
+    tint(s, "1;36", terminal_color())
 }
 
 priv fn send_output(text: str) needs { std.sys.Stdio } {

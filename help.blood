@@ -1,0 +1,78 @@
+namespace ben
+
+priv fn help_usage(item: Suggestion, color: bool) -> str {
+    let usage = tint(item.value, "1;36", color)
+    for alias in [item.alias.clone(), item.alternate.clone()] {
+        if !alias.is_empty() { usage.push("  ${tint(alias, "36", color)}") }
+    }
+    if !item.args.is_empty() { usage.push(" ${tint(item.args, "2", color)}") }
+    usage
+}
+
+priv fn help_group(mut out: str, title: str, items: Vec<Suggestion>, width: u64, color: bool) {
+    let rule = std.text.repeat("─", std.num.min(width, 79).saturating_sub(std.text.str_width(title) + 4))
+    out.push("\n  ${tint(md_wrap(title, width, 2), "1", color)}")
+    if !rule.is_empty() { out.push("  ${tint(rule, "2", color)}") }
+    out.push("\n")
+
+    // Measure plain usage before styling. Long argument lists can take
+    // their own line without squeezing all the other descriptions.
+    let indent: u64 = if width < 50 { 2 } else { 4 }
+    let margin = std.text.repeat(" ", indent)
+    let column: u64 = 0
+    let sizes: Vec<u64> = []
+    for item in items {
+        let used = indent + std.text.str_width(help_usage(item, false))
+        sizes.push(used)
+        column = std.num.max(column, used + 2)
+    }
+    column = std.num.min(column, std.num.max(width / 2, width.saturating_sub(36)))
+    for i in 0..items.len() {
+        let item = items[i]
+        let usage = help_usage(item, color)
+        out.push("$margin${md_wrap(usage, width, indent)}")
+        if width >= 50 && sizes[i] + 2 <= column {
+            out.push(std.text.repeat(" ", column - sizes[i]))
+            out.push(md_wrap(item.hint, width, column))
+        } else {
+            out.push("\n$margin  ${md_wrap(item.hint, width, indent + 2)}")
+        }
+        out.push("\n")
+    }
+}
+
+// The reference groups commands by task without changing the order of the slash menu.
+priv fn command_help(width: u64 = 79, color: bool = false) -> str {
+    let catalog: Map<str, Suggestion> = Map.new()
+    for item in move command_catalog() { catalog.insert(item.value.clone(), move item) }
+    let out = ""
+    for (title, names) in [
+        ("Chat", "/help /new /sessions /resume /transcript /clear /stats /context /quit"),
+        ("Settings", "/model /effort /prompt /tools /sandbox /verbose"),
+        ("Skills & tools", "/skills /design /plan /build /review /image /code"),
+        ("Connections", "/login /logout /plugins /mcp"),
+    ] {
+        let rows: Vec<Suggestion> = []
+        for name in names.split(" ") { rows.push(catalog.get(name) ?? continue) }
+        if title == "Skills & tools" {
+            rows.push(Suggestion { value: "!command", hint: "Run your own local Bash command" })
+        }
+        help_group(mut out, title, rows, width, color)
+        if title == "Settings" {
+            let note = "${tint("Append", "2", color)} ${tint("--save", "1", color)} ${tint("to keep a setting for future chats.", "2", color)}"
+            out.push("    ${md_wrap(note, width, 4)}\n")
+        }
+    }
+    help_group(mut out, "Shortcuts", [
+        Suggestion { value: "/", hint: "Commands · ↑↓ select · Tab complete · Esc close" },
+        Suggestion { value: "@", hint: "Files · ↑↓ select · Tab/Enter insert · Esc close" },
+        Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
+        Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline" },
+        Suggestion { value: "Shift+Tab", hint: "Toggle auto-approve for future actions" },
+        Suggestion { value: "Ctrl+C", hint: "Clear the draft or stop a running turn" },
+        Suggestion { value: "Enter", hint: "Queue a follow-up while Ben works" },
+        Suggestion { value: "Esc", hint: "Close a menu or stop a running turn" },
+        Suggestion { value: "PgUp / PgDn", hint: "Scroll through output during a turn" },
+    ], width, color)
+    out.trim_end()
+}

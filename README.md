@@ -156,7 +156,7 @@ Only the selected paths go into your prompt. Ben can inspect the files through i
 
 | Shortcut | Command | What it does |
 | --- | --- | --- |
-| `/h` | `/help` | Show commands and argument syntax |
+| `/h` | `/help` | Browse commands by task, with aliases, argument syntax and keyboard shortcuts |
 | `/m` | `/model` | Show the model, list choices with `/m --list`, or switch with `/m 2` or `/m provider:model` |
 | `/e` | `/effort` | Select `low`, `medium`, `high` or `default` for compatible models |
 | `/view` | `/image` | Queue an image from a local path, or clear attachments with `/image clear` |
