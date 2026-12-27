@@ -71,13 +71,14 @@ function mockCurl() {
   process.stdout.write((typeof body === "string" ? body : JSON.stringify(body)) + "\n" + status);
 }
 
+const event = data => "data: " + JSON.stringify(data) + "\n\n";
+const completed = item => event({
+  type: "response.completed", response: { status: "completed", output: [item] },
+});
+
 function routes(nonce, sub, granted = scope) {
   const { jwks, id_token } = identity(nonce, sub);
   const grant = { token_type: "Bearer", expires_in: 3600, scope: granted };
-  const event = data => "data: " + JSON.stringify(data) + "\n\n";
-  const completed = item => event({
-    type: "response.completed", response: { status: "completed", output: [item] },
-  });
   return {
     [issuer + "/.well-known/openid-configuration"]: {
       issuer, jwks_uri: issuer + "/.well-known/jwks.json", revocation_endpoint: revokeURL,
@@ -313,6 +314,26 @@ test("transient refresh failure keeps tokens, invalid_grant clears them without 
   assert.deepEqual(calls().slice(before).map(call => call.url), [tokenURL, tokenURL]);
 });
 
+test("a ChatGPT plan tool call runs code mode and returns only the selected result", async t => {
+  const { ben, requests, respond, signIn } = fixture(t);
+  const { replies } = await signIn();
+  replies[api + "/responses"].read = completed({
+    type: "function_call", namespace: "ben", name: "codemode", call_id: "extract",
+    arguments: JSON.stringify({ code: 'return (await tools.read({path: "note.txt"})).split(" ").at(-1)' }),
+  });
+  respond(replies);
+  const answer = await ben("--code-mode", "--read-only", "--no-session", "--json", "-p", "Read the note");
+  const events = answer.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual(events.filter(e => e.type === "tool").map(e => e.name), ["codemode", "code → read"]);
+  assert.equal(events.at(-1).type, "answer");
+  const turns = requests(api + "/responses");
+  assert.equal(turns.length, 2);
+  const [first, second] = turns.map(call => JSON.parse(call.data));
+  assert.ok(first.tools.some(group => group.name === "ben" && group.tools.some(tool => tool.name === "codemode")));
+  assert.deepEqual(second.input.at(-1), { type: "function_call_output", call_id: "extract", output: "731" });
+  assert.doesNotMatch(turns[1].data, /file marker/);
+});
+
 test("workers stay on the selected account even when a different account is active", async t => {
   const { auth, ben, requests, respond, saved, signIn } = fixture(t);
   const { replies } = await signIn();
@@ -324,12 +345,10 @@ test("workers stay on the selected account even when a different account is acti
   data.active = 2;
   writeFileSync(auth, JSON.stringify(data));
   assert.match((await ben("model")).stdout, /another-model/);
-  replies[api + "/responses"].read = "data: " + JSON.stringify({
-    type: "response.completed", response: { status: "completed", output: [{
-      type: "function_call", namespace: "ben", name: "subagent", call_id: "research",
-      arguments: JSON.stringify({ task: "Find the note" }),
-    }] },
-  }) + "\n\n";
+  replies[api + "/responses"].read = completed({
+    type: "function_call", namespace: "ben", name: "subagent", call_id: "research",
+    arguments: JSON.stringify({ task: "Find the note" }),
+  });
   respond(replies);
   const answer = await ben("--account", "1", "--subagents", "--no-session", "-p", "Read the note");
   assert.equal(answer.stdout.trim(), "Found it");
