@@ -23,6 +23,8 @@ pub struct Options {
     read_only: bool = false,
     json: bool = false,
     stream: bool = true,
+    // Set only by interactive chat with a terminal on all three streams.
+    markdown_width: u64 = 0,
     ephemeral: bool = false,
     clean: bool = false,
 }

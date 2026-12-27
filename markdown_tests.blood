@@ -1,0 +1,60 @@
+namespace ben
+
+priv fn rendered(source: str, width: u64 = 79, color: bool = false) -> str {
+    let m = Markdown { width, color }
+    let out = md_feed(mut m, source)
+    out.push(md_finish(mut m))
+    out
+}
+
+test "headings, rules, quotes and nested lists get distinct terminal layouts" {
+    let source = "# Title\n### Short\n\n> **Quoted** text\n1. First\n  - Nested\n- [x] Done\n- [ ] Later\n---"
+    let plain = rendered(source, 18)
+    assert plain == "▌ Title\nShort\n\n│ Quoted text\n1. First\n  • Nested\n☑ Done\n☐ Later\n──────────────────\n"
+    let color = rendered(source, 18, true)
+    assert color.contains("\x1b[1;36mTitle\x1b[0m")
+    assert color.contains("\x1b[1mShort\x1b[0m")
+    assert rendered("#include\n---patch\n2.5") == "#include\n---patch\n2.5\n"
+}
+
+test "stream rendering survives every single split and flushes once" {
+    let source = "## **Intro**\r\n\n- Try `this`\n~~~sh\necho 'a | b'\n~~~\n\n| A | B |\n|:-|--:|\n| 1 | ✓ |\n\n**End**"
+    let expected = rendered(source, 60, true)
+    assert expected.contains("┼") && expected.contains("│ ") && expected.contains("End")
+    for i in 0..source.len() {
+        if source.floor_char_boundary(i) != i { continue }
+        let m = Markdown { width: 60, color: true }
+        let actual = md_feed(mut m, source[..i])
+        actual.push(md_feed(mut m, source[i..]))
+        actual.push(md_finish(mut m))
+        assert actual == expected
+        assert md_finish(mut m).is_empty()
+    }
+}
+
+test "stream emits completed rows before response end and preserves an incomplete tail" {
+    let m = Markdown { width: 72 }
+    assert md_feed(mut m, "## Title\n\n``") == "▌ Title\n\n"
+    assert md_feed(mut m, "`sh\n  echo '**raw**'\n") == "╭─ sh\n│   echo '**raw**'\n"
+    assert md_feed(mut m, "```\n**partial") == "╰─\n"
+    assert md_finish(mut m) == "**partial\n"
+    assert rendered("a | b\nthen text\n\nx | y") == "a | b\nthen text\n\nx | y\n"
+}
+
+test "fences preserve indentation, shorter fences, pipes, literal markup and control safety" {
+    let code = "````md\n```\n # H\n  **hi** | x\n---|---\n````"
+    assert rendered(code) == "╭─ md\n│ ```\n│  # H\n│   **hi** | x\n│ ---|---\n╰─\n"
+    assert rendered("~~~\n  x  \n> y") == "╭─\n│   x  \n│ > y\n"
+    let diff = rendered("```diff\n-old\n+new\n```", 40, true)
+    assert diff.contains("\x1b[31m-old\x1b[0m") && diff.contains("\x1b[32m+new\x1b[0m")
+    let hostile = "# Hi\x1b[2J\n```\x1b]title\x07\nx\x1b[32m\rrewrite\n```"
+    assert !rendered(hostile).contains("\x1b")
+    assert !rendered(hostile, 60, true).contains("\x1b[2J")
+}
+
+test "word wrapping ignores styles and keeps hanging indents and graphemes" {
+    assert rendered("- one **two** three", 10) == "• one two\n  three\n"
+    assert rendered("- one **two** three", 10, true).contains("one \x1b[1mtwo\x1b[0m\n  three")
+    assert rendered("語語👩‍💻語", 4) == "語語\n👩‍💻語\n"
+    assert rendered("## _abc_ xyz", 6).contains("abc\n  xyz")
+}
