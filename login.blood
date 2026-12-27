@@ -42,6 +42,8 @@ priv struct PlanModel {
     slug: str,
     display_name: str = "",
     visibility: str = "",
+    // Ignore unsupported metadata without dropping the rest of the catalog.
+    context_window: std.json.Value = .Null,
 }
 
 @derive(std.Json)
@@ -56,6 +58,32 @@ priv fn visible_models(body: str) -> Vec<PlanModel> {
     models
 }
 
+priv fn catalog_windows(models: Vec<PlanModel>) -> Map<str, u64> {
+    let windows: Map<str, u64> = Map.new()
+    for model in models {
+        let size = model.context_window.as_u64() ?? continue
+        if size == 0 || size > 1_000_000_000 || model.slug.len() > 128 { continue }
+        windows.insert(model.slug.clone(), size)
+        if windows.len() == 128 { break }
+    }
+    windows
+}
+
+// The network request runs outside the credential lock. Re-read the current
+// registration under lock and skip writes for sessions that have since changed.
+priv fn remember_catalog(number: u64, token: str, models: Vec<PlanModel>)
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let n = if number == 0 { data.active } else { number }
+    if n == 0 || n > data.accounts.len() || data.accounts[n - 1].access_token != token { return }
+    let windows = catalog_windows(models)
+    if std.json.encode(windows) == std.json.encode(data.accounts[n - 1].context_windows) { return }
+    data.accounts[n - 1].context_windows = move windows
+    save_credentials(data)?
+}
+
 priv fn plan_models(number: u64) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
     fails { std.sys.IoError } {
     let access = plan_access(number)?
@@ -64,6 +92,7 @@ priv fn plan_models(number: u64) -> Outcome needs { std.sys.Env, std.sys.Fs, std
     if reply.status != 200 { return problem("Could not list ChatGPT models (HTTP ${reply.status}).") }
     let models = visible_models(reply.body)
     if models.is_empty() { return problem("No visible ChatGPT models for this account.") }
+    remember_catalog(number, access.content, models)?
     let lines: Vec<str> = []
     for m in models { lines.push("${m.slug}  ${m.display_name}") }
     Outcome { ok: true, content: std.text.join(lines, "\n") }
@@ -97,6 +126,7 @@ priv fn finish_login(o: Options, attempt: Attempt, grant: Grant) -> Outcome
     let error = apply_tokens(mut a, reply.body, attempt.nonce)
     if !error.is_empty() { return problem("$error $retry") }
     a.model = ""
+    a.context_windows = Map.new()
     data.accounts[n - 1] = a.clone()
     if !a.scope.split(" ").contains(PLAN_SCOPE) {
         save_credentials(data)?
@@ -113,6 +143,7 @@ priv fn finish_login(o: Options, attempt: Attempt, grant: Grant) -> Outcome
         message.push("\nCould not choose a default model. Run ben model --list and ben model NAME.")
     } else {
         data.accounts[n - 1].model = models[0].slug.clone()
+        data.accounts[n - 1].context_windows = catalog_windows(models)
         save_credentials(data)?
         message.push("\nModel · ${models[0].slug}")
     }
@@ -187,6 +218,7 @@ priv fn login_message(o: Options, outcome: Outcome) -> Outcome needs { std.sys.E
 }
 
 priv fn resolve_model(mut o: Options) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    o.catalog_window = 0
     if o.provider != "chatgpt" { return }
     // A login in another terminal must not switch accounts mid-conversation.
     let data = credentials()?
@@ -195,6 +227,7 @@ priv fn resolve_model(mut o: Options) needs { std.sys.Env, std.sys.Fs } fails { 
     if o.account > data.accounts.len() { fail std.sys.io(.Invalid, "Unknown account. Run ben login status") }
     let saved = data.accounts[o.account - 1].model
     if o.model == "auto" && !saved.is_empty() { o.model = saved.clone() }
+    o.catalog_window = data.accounts[o.account - 1].context_windows.lookup(o.model) ?? 0
 }
 
 priv fn plan_status(number: u64) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {

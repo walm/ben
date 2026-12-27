@@ -41,3 +41,27 @@ test "visible model selection follows the account catalog order" {
     assert models.len() == 2 && models[0].slug == "b" && models[1].slug == "a"
     assert visible_models(r#"{"data":[]}"#).is_empty()
 }
+
+test "catalog limits follow the selected account and model with manual overrides" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/user/.ben")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        std.sys.Fs.make_dir_all("/user")?
+        std.sys.Fs.create_dir_mode("/user/.ben", 0o700)?
+        let account = Account { client_id: "one", access_token: "fixture", model: "a" }
+        save_credentials(Credentials { active: 1, accounts: [account.clone()] })?
+        let models = visible_models(r#"{"models":[{"slug":"a","visibility":"list","context_window":12000},{"slug":"b","visibility":"list","context_window":null},{"slug":"c","visibility":"hide","context_window":4000}]}"#)
+        assert models.len() == 2 && catalog_windows(models).len() == 1
+        let o = Options { provider: "chatgpt", model: "auto" }
+        remember_catalog(1, "stale", models)?
+        resolve_model(mut o)?
+        assert o.catalog_window == 0
+        remember_catalog(1, "fixture", models)?
+        resolve_model(mut o)?
+        assert active_window(o) == 12000
+        o.context_window = 4096
+        assert active_window(o) == 4096
+        o.model = "b"
+        resolve_model(mut o)?
+        assert o.catalog_window == 0
+    }
+}
