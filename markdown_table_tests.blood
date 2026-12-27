@@ -1,0 +1,37 @@
+namespace ben
+
+test "Markdown table separator requires a pipe and nonempty dash columns" {
+    for s in ["|:---|:---:|---:|", " --- | --- ", "| - |", "-|-"] {
+        assert md_separator(s)
+    }
+    for s in ["", "---", "|", "|:|", ":|---", "|-:-|-|", "--- || ---", "a | b", "| :- |  |"] {
+        assert !md_separator(s)
+    }
+    assert md_table(["a | b", "| --- |"], 80, false).is_none()
+    assert md_table(["a | b", "-|-", "1|2|3"], 80, false).is_none()
+}
+
+test "Markdown tables align graphemes and honor left, center and right markers" {
+    let source: Vec<str> = ["| **Name** | Type | Cost |", ":--- | :----: | ---:", "| β | 語 | 9 |", "Café | x | 1234"]
+    let text = md_table(source, 60, false) ?? ""
+    assert text == "Name │ Type │ Cost\n─────┼──────┼─────\nβ    │  語  │    9\nCafé │  x   │ 1234"
+    let styled = md_table(source, 60, true) ?? ""
+    assert styled.contains("\x1b[1;36mName") && styled.contains("\x1b[0m")
+}
+
+test "Markdown table cells preserve inline code pipes and escaped pipes" {
+    let expected = "a | b │ x|y"
+    let text = md_table(["A | B", "-|-", "| a \\| b | `x|y` |"], 60, false) ?? ""
+    assert text.contains(expected)
+    assert !text.ends_with("\n")
+}
+
+test "Markdown table wrapping preserves long tokens and short rows at narrow widths" {
+    let rows: Vec<str> = ["a | b", "-|-", "short | long words", "a|supercalifragilistic", "x|語語語", "last"]
+    for width in [6u64, 13u64, 21u64, 80u64] {
+        let text = md_table(rows, width, false) ?? ""
+        for line in text.lines() { assert std.text.str_width(line) <= width }
+        let compact = text.replace(" ", "").replace("\n", "").replace("│", "")
+        assert compact.contains("supercalifragilistic") && compact.contains("語語語") && text.contains("last")
+    }
+}

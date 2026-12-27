@@ -1,0 +1,139 @@
+namespace ben
+
+// Outer pipes are optional. An escaped pipe or a pipe inside an inline
+// code span belongs to its cell, even when it is the last character.
+priv fn table_cells(line: str) -> Vec<str> {
+    let text = line.trim()
+    let cells: Vec<str> = []
+    let start: u64 = if text.starts_with("|") { 1 } else { 0 }
+    let i = start
+    let ticks: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 92 { i += 2; continue }
+        if b == 96 {
+            let at = i
+            while i < text.len() && text.byte(i) == 96 { i += 1 }
+            if ticks == 0 { ticks = i - at }
+            else if ticks == i - at { ticks = 0 }
+            continue
+        }
+        if b == '|' && ticks == 0 {
+            cells.push(text[start..i].trim())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() { cells.push(text[start..].trim()) }
+    cells
+}
+
+priv fn md_separator(line: str) -> bool {
+    if !line.contains("|") { return false }
+    let cells = table_cells(line)
+    if cells.is_empty() || cells.len() > 32 { return false }
+    for cell in cells {
+        let start: u64 = if cell.starts_with(":") { 1 } else { 0 }
+        let end = if cell.ends_with(":") { cell.len() - 1 } else { cell.len() }
+        if end <= start { return false }
+        for i in start..end { if cell.byte(i) != '-' { return false } }
+    }
+    true
+}
+
+// Break at a space if possible and at a grapheme boundary for long tokens.
+priv fn table_wrap(text: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let at = start
+        let space = start
+        let used: u64 = 0
+        while at < text.len() {
+            if text.byte(at) == ' ' { space = at }
+            let next = text.next_grapheme(at)
+            used += std.text.grapheme_width(text[at..next])
+            if used > width && at > start { break }
+            at = next
+        }
+        if at < text.len() && space > start { at = space }
+        lines.push(text[start..at].clone())
+        start = at
+        while start < text.len() && text.byte(start) == ' ' { start += 1 }
+    }
+    lines
+}
+
+priv fn table_row(row: Vec<str>, widths: Vec<u64>, alignment: Vec<str>) -> str {
+    let parts: Vec<Vec<str>> = []
+    let height: u64 = 1
+    for i in 0..widths.len() {
+        let lines = table_wrap(row[i], widths[i])
+        height = std.num.max(height, lines.len())
+        parts.push(move lines)
+    }
+    let result = ""
+    for y in 0..height {
+        if y != 0 { result.push("\n") }
+        for i in 0..widths.len() {
+            if i != 0 { result.push(" │ ") }
+            let cell = parts[i].get(y) ?? ""
+            let pad = widths[i].saturating_sub(std.text.str_width(cell))
+            let left = if !alignment[i].ends_with(":") { 0 }
+                else if alignment[i].starts_with(":") { pad / 2 } else { pad }
+            result.push(std.text.repeat(" ", left))
+            result.push(cell)
+            if i + 1 < widths.len() { result.push(std.text.repeat(" ", pad - left)) }
+        }
+    }
+    result
+}
+
+priv fn md_table(lines: Vec<str>, width: u64, color: bool) -> Option<str> {
+    if lines.len() < 2 || lines.len() > 128 || width < 2 || !lines[0].contains("|") || !md_separator(lines[1]) { return .None }
+    let alignment = table_cells(lines[1])
+    let n = alignment.len()
+    let rows: Vec<Vec<str>> = []
+    let widths = Vec.filled<u64>(n, 1)
+    for i in 0..lines.len() {
+        if i == 1 { continue }
+        let cells = table_cells(lines[i])
+        if cells.len() > n || (i == 0 && cells.len() != n) { return .None }
+        for _ in cells.len()..n { cells.push("") }
+        for j in 0..n {
+            let plain = md_inline(cells[j].replace("\\|", "|").replace("\t", " "), false)
+            widths[j] = std.num.max(widths[j], std.text.str_width(plain))
+            cells[j] = move plain
+        }
+        rows.push(move cells)
+    }
+    let output: Vec<str> = []
+    if width < 7 * n - 3 {
+        // With less than four cells per column, flow each row as one line.
+        for row in rows {
+            let text = std.text.join(row, " · ")
+            let wrapped = std.text.join(table_wrap(text, width), "\n")
+            if output.is_empty() {
+                output.push(tint(wrapped, "1;36", color))
+                output.push(tint(std.text.repeat("─", width), "2", color))
+            } else { output.push(move wrapped) }
+        }
+    } else {
+        // Give short columns their natural width and share the rest.
+        let order: Vec<u64> = []
+        for j in 0..n { order.push(j) }
+        order.sort_by { a, b => std.Ord.cmp(widths[a], widths[b]) }
+        let room = width - 3 * (n - 1)
+        for k in 0..n {
+            let j = order[k]
+            widths[j] = std.num.min(widths[j], room / (n - k))
+            room -= widths[j]
+        }
+        let bars: Vec<str> = []
+        for cells in widths { bars.push(std.text.repeat("─", cells)) }
+        output.push(tint(table_row(rows[0], widths, alignment), "1;36", color))
+        output.push(tint(std.text.join(bars, "─┼─"), "2", color))
+        for i in 1..rows.len() { output.push(table_row(rows[i], widths, alignment)) }
+    }
+    .Some(std.text.join(output, "\n").trim_end())
+}
