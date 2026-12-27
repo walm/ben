@@ -1,26 +1,5 @@
 namespace ben
 
-priv const COMMANDS: str = """
-  /login [provider|status]   Sign in with ChatGPT, save a key or see accounts
-  /logout [provider]         Sign out or remove a saved key
-  /model --list              Show available ChatGPT models
-  /model [id]                Show or change the model
-  /tools                     Show active tools
-  /tools enable|disable      Choose files, codemode or subagent
-  /code <JavaScript>         Run a local script using the current tools
-  /prompt [text|reset]       View or replace the system prompt
-  /skills                    List available skills
-  /plugins                   Show installed plugins
-  /design /plan /review      Inspect a task in read-only mode
-  /build                     Implement and verify a change
-  /stats                     Show coordinator usage in this chat
-  /transcript                Show the editable history file
-  /sessions /resume [id]     Find or reopen conversations
-  /clear                     Start fresh and leave saved history intact
-  !command                   Run your own local Bash command
-  /quit                      Leave Ben
-"""
-
 pub fn tool_names(o: Options) -> str {
     let names: Vec<str> = []
     for tool in available(o) { names.push(tool.name.clone()) }
@@ -72,7 +51,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
     let reply = match command {
-        "/help" => COMMANDS.clone()
+        "/help" | "/" => command_help()
         "/tools" => toggle(mut o, rest)
         "/skills" => skills(o.trust, o.clean)
         "/plugins" => plugin_names(o.trust)
@@ -83,6 +62,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
             auth.target = if rest.is_empty() { "chatgpt" } else { rest.clone() }
             let outcome = authenticate(auth)?
             if outcome.ok && command == "/login" && auth.target != "status" {
+                session.metrics = Metrics {}
                 o.account = 0
                 o.provider = auth.target.clone()
                 o.model = ""
@@ -94,21 +74,30 @@ priv fn handle(mut o: Options, mut session: Session, text: str)
         }
         "/model" => {
             if rest == "--list" { return respond(o, plan_models(o.account)?) }
-            if !rest.is_empty() { o.model = rest.clone(); resolve_model(mut o)? }
+            if !rest.is_empty() {
+                let prior = o.model.clone()
+                o.model = rest.clone()
+                resolve_model(mut o)?
+                if o.model != prior { session.metrics = Metrics {} }
+            }
             "${o.provider} · ${o.model}"
         }
         "/prompt" => {
+            if !rest.is_empty() { session.metrics = Metrics {} }
             if rest == "reset" { o.system = ""; o.prompt_file = "" }
             else if !rest.is_empty() { o.system = rest.clone(); o.prompt_file = "" }
             instructions(o)?
         }
         "/stats" => {
             let plan = if o.provider == "chatgpt" { "\nChatGPT usage · $USAGE" } else { "" }
-            "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages$plan"
+            let totals = "${session.turns} model calls · ${session.input} in · ${session.output} out · ${session.messages.len()} messages"
+            let ctx = if session.metrics.context == 0 { "—" } else { "${session.metrics.context} tokens" }
+            let speed = if session.metrics.speed.is_empty() { "—" } else { "${session.metrics.speed} tok/s" }
+            "${o.provider} · ${o.model}\nLast request · context $ctx · output $speed\n$totals$plan"
         }
-        "/transcript" | "/context" => transcript_path(session)
+        "/transcript" => transcript_path(session)
         "/sessions" => sessions()?
-        "/clear" | "/new" | "/resume" => {
+        "/clear" | "/resume" => {
             if command == "/resume" && o.ephemeral { return event(o, "error", "History is disabled.") }
             o.resume = if command == "/resume" { if rest.is_empty() { "latest" } else { rest.clone() } } else { "" }
             let next = open_session(o)?
@@ -159,9 +148,9 @@ pub fn chat(mut o: Options) -> u8
     loop {
         if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("") }
         let .Some(raw) = edit_line(prompt, mut history) else { break }
-        let text = raw.trim()
+        let text = expand_command(raw.trim())
         if text.is_empty() { continue }
-        if text == "/exit" || text == "/quit" { break }
+        if text == "/quit" { break }
         handle(mut o, mut session, text) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
         }

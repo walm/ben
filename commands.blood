@@ -1,0 +1,151 @@
+namespace ben
+
+// Only value is inserted into the editor. The argument syntax, aliases and
+// hint also drive the command reference and contextual help.
+priv struct Suggestion {
+    value: str,
+    hint: str,
+    args: str = "",
+    alias: str = "",
+    alternate: str = "",
+}
+
+priv fn command_catalog() -> Vec<Suggestion> {
+    [
+        Suggestion { value: "/help", alias: "/h", hint: "Show commands and shortcuts" },
+        Suggestion { value: "/model", alias: "/m", args: "[id | --list]", hint: "Show, switch or list models" },
+        Suggestion { value: "/tools", alias: "/t", args: "[enable|disable name]", hint: "Show or change active tools" },
+        Suggestion { value: "/stats", alias: "/s", hint: "Show token usage and speed" },
+        Suggestion { value: "/clear", alias: "/new", hint: "Start fresh and keep saved chats" },
+        Suggestion { value: "/quit", alias: "/q", alternate: "/exit", hint: "Leave Ben" },
+        Suggestion { value: "/code", args: "<JavaScript>", hint: "Run a script in code mode" },
+        Suggestion { value: "/prompt", args: "[text | reset]", hint: "View or change the system prompt" },
+        Suggestion { value: "/sessions", hint: "List saved chats in this directory" },
+        Suggestion { value: "/resume", args: "[id]", hint: "Reopen the latest chat or a saved ID" },
+        Suggestion { value: "/transcript", alias: "/context", hint: "Show the editable transcript path" },
+        Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
+        Suggestion { value: "/logout", args: "[provider]", hint: "Sign out or remove a saved key" },
+        Suggestion { value: "/skills", hint: "List available skills" },
+        Suggestion { value: "/plugins", hint: "Show installed plugins" },
+        Suggestion { value: "/design", args: "<task>", hint: "Compare designs in read-only mode" },
+        Suggestion { value: "/plan", args: "<task>", hint: "Plan a change in read-only mode" },
+        Suggestion { value: "/review", args: "<task>", hint: "Review code in read-only mode" },
+        Suggestion { value: "/build", args: "<task>", hint: "Implement and verify a change" },
+    ]
+}
+
+// Read only the first word, even if the draft contains a large pasted script.
+priv fn command_word(text: str) -> str {
+    if !text.starts_with("/") { return "" }
+    for i in 1..std.num.min(text.len(), 66) {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 { return text[..i].clone() }
+    }
+    if text.len() <= 65 { text.clone() } else { "" }
+}
+
+priv fn command_info(text: str, skill_names: str) -> Option<Suggestion> {
+    let word = command_word(text)
+    if word.is_empty() { return .None }
+    for item in command_catalog() {
+        if word == item.value || word == item.alias || word == item.alternate { return .Some(item.clone()) }
+    }
+    if valid_skill(word[1..]) && skill_names.split(" ").contains(word) {
+        return .Some(Suggestion { value: word, args: "<task>", hint: "Run this skill" })
+    }
+    .None
+}
+
+priv fn expand_command(text: str) -> str {
+    let word = command_word(text)
+    if !word.is_empty() {
+        for item in command_catalog() {
+            if word == item.alias || word == item.alternate {
+                return "${item.value}${text[word.len()..]}"
+            }
+        }
+    }
+    text.clone()
+}
+
+priv fn argument_choices(word: str) -> Vec<Suggestion> {
+    let options: Vec<Suggestion> = []
+    let command = expand_command(word)
+    match command {
+        "/model" => options.push(Suggestion { value: "$word --list", hint: "List ChatGPT models" })
+        "/prompt" => options.push(Suggestion { value: "$word reset", hint: "Restore the default system prompt" })
+        "/tools" => {
+            for action in ["enable", "disable"] {
+                let prefix = "$word $action"
+                options.push(Suggestion { value: "$prefix codemode", hint: "JavaScript over local tools" })
+                options.push(Suggestion { value: "$prefix files", hint: "Workspace file tools" })
+                options.push(Suggestion { value: "$prefix subagent", hint: "Read-only research workers" })
+            }
+        }
+        "/login" | "/logout" => {
+            let login = command == "/login"
+            if login { options.push(Suggestion { value: "$word status", hint: "Show connections and key sources" }) }
+            let plan = if login { "Sign in with ChatGPT" } else { "Sign out of ChatGPT" }
+            options.push(Suggestion { value: "$word chatgpt", hint: plan })
+            for provider in ["openai", "anthropic", "openrouter"] {
+                let hint = if login { "Save an API key" } else { "Remove the saved key" }
+                options.push(Suggestion { value: "$word $provider", hint })
+            }
+        }
+        _ => ()
+    }
+    options
+}
+
+// Exact input takes priority, including a one-letter shortcut or an installed
+// skill whose name is a prefix of another command.
+priv fn offer(mut matches: Vec<Suggestion>, text: str, move item: Suggestion) {
+    if item.value == text {
+        matches.insert(0, move item) ?? return
+    } else if item.value.starts_with(text) {
+        matches.push(move item)
+    }
+}
+
+priv fn suggestions(text: str, skill_names: str) -> Vec<Suggestion> {
+    let matches: Vec<Suggestion> = []
+    if !text.starts_with("/") || text.len() > 65 { return matches }
+    if text.contains(" ") {
+        for item in move argument_choices(command_word(text)) { offer(mut matches, text, move item) }
+        return matches
+    }
+    let taken: Set<str> = Set.new()
+    for item in command_catalog() {
+        let _ = taken.insert(item.value.clone())
+        let _ = taken.insert(item.alias.clone())
+        let _ = taken.insert(item.alternate.clone())
+        if text != "/" && (item.alias.starts_with(text) || item.alternate.starts_with(text)) {
+            let value = if item.alias.starts_with(text) { item.alias.clone() } else { item.alternate.clone() }
+            offer(mut matches, text, Suggestion {
+                value, alias: item.value.clone(), args: item.args.clone(), hint: item.hint.clone(),
+            })
+        } else {
+            offer(mut matches, text, item.clone())
+        }
+    }
+    for name in skill_names.split(" ") {
+        if name.starts_with(text) && valid_skill(name[1..]) && taken.insert(name.clone()) {
+            offer(mut matches, text, Suggestion { value: name.clone(), args: "<task>", hint: "Run this skill" })
+        }
+    }
+    matches
+}
+
+priv fn command_help() -> str {
+    let out = ""
+    for item in command_catalog() {
+        let usage = item.value.clone()
+        if !item.alias.is_empty() { usage.push(", ${item.alias}") }
+        if !item.alternate.is_empty() { usage.push(", ${item.alternate}") }
+        if !item.args.is_empty() { usage.push(" ${item.args}") }
+        let gap = std.text.repeat(" ", 32 - std.num.min(usage.len(), 30))
+        out.push("  $usage$gap${item.hint}\n")
+    }
+    out.push("  !command                        Run your own local Bash command")
+    out
+}

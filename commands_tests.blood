@@ -1,0 +1,64 @@
+namespace ben
+
+test "slash menu starts with common actions and includes each command once" {
+    let rows = suggestions("/", "/design  /plan  /build  /review  /lint  /lint  /q  /../bad")
+    assert rows.len() == command_catalog().len() + 1
+    assert rows[0].value == "/help" && rows[1].value == "/model"
+    assert rows[5].value == "/quit" && rows[5].alias == "/q"
+    assert rows[rows.len() - 1].value == "/lint"
+    let seen: Set<str> = Set.new()
+    for row in rows {
+        assert seen.insert(row.value.clone()) && !row.hint.is_empty()
+    }
+}
+
+test "completion prioritizes exact commands, aliases and trusted skill names" {
+    let rows = suggestions("/s", "/scan  /s")
+    assert rows[0].value == "/s" && rows[0].alias == "/stats"
+    for row in rows { assert row.value.starts_with("/s") }
+    let commands = suggestions("/model", "")
+    assert commands.len() == 1 && commands[0].value == "/model"
+    assert commands[0].args.contains("--list")
+    assert suggestions("/ex", "")[0].value == "/exit"
+    assert suggestions("/mo", "/mo")[0].value == "/mo"
+    assert suggestions("/linter", "").is_empty()
+    assert command_info("/lint check", "/lint") is .Some(skill) && skill.hint == "Run this skill"
+    for text in ["", "!", "!/help", " /help", "/bogus", "/plan do this", "/code /h", "/x\n/q"] {
+        assert suggestions(text, "").is_empty()
+    }
+}
+
+test "argument completion preserves the shortcut and never edits free text" {
+    assert suggestions("/m --", "")[0].value == "/m --list"
+    assert suggestions("/model ", "")[0].value == "/model --list"
+    assert suggestions("/login st", "")[0].value == "/login status"
+    assert suggestions("/logout st", "").is_empty()
+    assert suggestions("/tools enable c", "")[0].value == "/tools enable codemode"
+    assert suggestions("/t dis", "").len() == 3
+    assert suggestions("/model custom", "").is_empty()
+    assert command_info("/mo", "").is_none()
+    assert command_info("/m custom", "") is .Some(model) && model.value == "/model"
+    assert command_info("/code return 1", "") is .Some(script) && script.args == "<JavaScript>"
+}
+
+test "alias expansion respects word boundaries and preserves the original arguments" {
+    let help = command_help()
+    for row in command_catalog() {
+        assert help.contains(row.value) && help.contains(row.hint)
+        assert expand_command(row.value) == row.value
+        for alias in [row.alias.clone(), row.alternate.clone()] {
+            if alias.is_empty() { continue }
+            assert help.contains(alias)
+            assert expand_command(alias) == row.value
+            assert expand_command("$alias\t  arg\n/m") == "${row.value}\t  arg\n/m"
+        }
+    }
+    assert expand_command("/q") == "/quit"
+    assert expand_command("/h") == "/help"
+    assert expand_command("/m custom") == "/model custom"
+    assert expand_command("/t enable files") == "/tools enable files"
+    assert expand_command("/s") == "/stats"
+    for text in ["/", "/qu", "/q!", "/models", "/mø", "/topic", "run /q", "!/q", "/code return '/q'"] {
+        assert expand_command(text) == text
+    }
+}
