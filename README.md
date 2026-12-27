@@ -148,6 +148,10 @@ ben --read-only --json -p "/review inspect the parser"
 
 Type `/` at the start of a prompt to browse commands and available skills. Keep typing to filter. Use **↑** and **↓** to select a match, **Tab** to fill it in and **Enter** to submit. Enter after moving the selection also fills the draft so you can review it first. **Esc** hides the menu and restores history navigation. Try `/t enable c` followed by Tab to complete `/t enable codemode`.
 
+Type **`@`** at the start of a word to search project files, including in a follow-up while Ben works. Try `Review @rdme` to find `README.md`. Matching ignores case and finds letters in order anywhere in the path. Use **↑** and **↓** to choose, then **Tab** or **Enter** to insert the path. **Esc** closes the picker and keeps what you typed. You can add several references before sending, such as `Compare @src/api.ts with @"docs/API notes.md"`.
+
+Only the selected paths go into your prompt. Ben can inspect the files through its enabled tools under the usual permissions. The picker scans once per draft, up to 20,000 files or about 4 MiB of paths. It skips protected paths, symlinks and common build and dependency directories. In Git projects it lists tracked files and untracked files that Git allows. Outside Git it recognizes common `.gitignore` patterns.
+
 | Shortcut | Command | What it does |
 | --- | --- | --- |
 | `/h` | `/help` | Show commands and argument syntax |
@@ -228,6 +232,7 @@ node --test tests/*.mjs
 python3 tests/terminal.py
 python3 tests/live.py
 python3 tests/external_editor.py
+python3 tests/mentions.py
 ./scripts/package.sh               # native release and checksum in dist/
 ```
 

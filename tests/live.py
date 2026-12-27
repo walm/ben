@@ -47,6 +47,9 @@ else:
             time.sleep(.01)
     if prompt in {"propose", "allow"}:
         msg = call("write", path="result.txt", content="changed")
+    elif prompt.startswith('Read @"'):
+        Path("initial-request.json").write_text(json.dumps(request))
+        msg = call("read", path=json.loads(prompt[len("Read @"):]))
     elif prompt == "long task":
         msg = call("bash", command="echo $$ > running; /bin/sleep 10")
     else:
@@ -107,6 +110,34 @@ class LiveTest(unittest.TestCase):
         self.assertIn(b"Interrupted", cancelled)
         self.send(b"continue\r", b"fixture-model")
         self.assertEqual([r["content"] for r in self.requests()], ["stall", "continue"])
+        self.quit_chat()
+
+    def test_file_reference_reaches_the_provider_before_content_is_read(self):
+        (self.root / "example notes.md").write_text("only visible after read\n")
+        self.send(b"Read @xmplnt\t", b'@"example notes.md"')
+        self.send(b"\r", b"fixture-model", new_prompt=True)
+        first = (self.root / "initial-request.json").read_text()
+        self.assertNotIn("only visible after read", first)
+        self.assertIn("@path", json.loads(first)["messages"][0]["content"])
+        prompt, result = self.requests()
+        self.assertEqual(prompt["content"], 'Read @"example notes.md"')
+        self.assertEqual(result["role"], "tool")
+        self.assertIn("only visible after read", result["content"])
+        self.quit_chat()
+
+    def test_open_picker_survives_approval_and_return_to_idle(self):
+        (self.root / "checklist.md").touch()
+        self.send(b"propose\r", b"Esc stop")
+        self.wait_for("waiting")
+        self.send(b"Check @cklst", b"checklist.md")
+        (self.root / "release").touch()
+        self.send(b"", b"Allow once?")
+        # Enter belongs to the approval prompt while the file menu is hidden.
+        self.send(b"\r", b"checklist.md", new_prompt=True)
+        self.assertFalse((self.root / "result.txt").exists())
+        self.assertIn("Permission denied", self.requests()[1]["content"])
+        self.send(b"\t", b"Check @checklist.md ")
+        self.send(b"\x03", b"fixture-model", new_prompt=True)
         self.quit_chat()
 
     def test_escape_during_bash_restores_the_editor(self):
