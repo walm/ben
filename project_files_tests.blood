@@ -1,0 +1,35 @@
+namespace ben
+
+test "file picker checks Git entries against the current filesystem" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("pkg")?
+        std.sys.Fs.make_dir_all("dist")?
+        std.sys.write_text("pkg/README λ.md", "")?
+        std.sys.write_text("dist/app", "")?
+        std.sys.write_text("pkg/.env.test", "")?
+        std.sys.write_text("pkg/bad\nname", "")?
+        std.sys.write_text("pkg/other", "")?
+        std.sys.Fs.symlink("pkg", "link")?
+        std.sys.Fs.symlink("pkg/other", "alias")?
+        let raw = "pkg/README λ.md\0pkg/README λ.md\0missing\0pkg\0pkg/.env.test\0dist/app\0pkg/bad\nname\0link/other\0alias\0pkg/other\0pkg/README λ.md"
+        let files = parse_listing(raw)
+        assert files.len() == 2 && files[0] == "pkg/README λ.md" && files[1] == "pkg/other"
+    }
+}
+
+test "file picker outside git scopes ignore rules to the containing directory" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test } {
+        for dir in ["src", "tests", "cache", "node_modules", ".git", ".ben", "dist"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/module", "")?
+        }
+        std.sys.write_text(".gitignore", "*.log\n!keep.log\ncache/\n/src/temp?.txt\n")?
+        std.sys.write_text("src/.gitignore", "# Local rules\nmodule\n")?
+        for path in ["a name", "src/temp1.txt", "tests/temp2.txt", "src/log.log", "tests/keep.log", "tests/.env", "auth.json"] {
+            std.sys.write_text(path, "")?
+        }
+        std.sys.Fs.symlink("tests", "alias")?
+        let files = project_files()
+        assert std.text.join(files, "|") == ".gitignore|a name|src/.gitignore|tests/keep.log|tests/module|tests/temp2.txt"
+    }
+}
