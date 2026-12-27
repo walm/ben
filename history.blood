@@ -1,0 +1,30 @@
+namespace ben
+
+priv fn remember_input(mut history: Vec<str>, value: str) {
+    if value.len() > 16_384 || value.trim().is_empty() { return }
+    if !history.is_empty() && history[history.len() - 1] == value { return }
+    if history.len() >= 100 { let _ = history.try_remove(0) }
+    history.push(value.clone())
+}
+
+priv fn load_inputs() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let dir = root_dir() ?? return []
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/history.json", 10_000_000) ?? return []
+    let data = std.json.decode_bytes<Vec<str>>(bytes.view_of()) ?? return []
+    let history: Vec<str> = []
+    for value in data { remember_input(mut history, visible(value)) }
+    history
+}
+
+// Merge simultaneous terminals under the same lock. History is optional and
+// independent of editable transcripts. Never store responses to login/approval.
+priv fn save_input(value: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = root_dir()?
+    std.sys.Fs.make_dir_all(dir)?
+    let path = "$dir/history.json"
+    let lock = std.sys.Fs.lock_path(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let history = load_inputs()
+    remember_input(mut history, value)
+    std.sys.write_text(path, std.json.encode(history))?
+}

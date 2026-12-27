@@ -130,3 +130,12 @@ test "plain terminal skips the menu, status, escape sequences and raw mode" {
         assert std.sys.Stdio.Capture.stderr_text()? == "> "
     }
 }
+
+test "Alt Enter, extended Shift Enter and word editing preserve physical newlines" {
+    provide { std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = []
+        std.sys.Stdio.Capture.feed_text("drop\x15one\x1b\rtwo word\x17β\x1b[13;2uthree\r")
+        assert edit_line("❯ ", mut history) == .Some("one\ntwo β\nthree")
+    }
+}
