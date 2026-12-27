@@ -1,8 +1,7 @@
 namespace ben
 
-// Accept editor flags and quoted paths without interpreting shell commands.
-// The draft travels only in the file. Its path is a separate final argument.
-priv fn editor_words(command: str) -> Vec<str> fails { std.sys.IoError } {
+// Parse editor settings and /mcp add arguments without invoking a shell.
+priv fn command_words(command: str) -> Vec<str> fails { std.sys.IoError } {
     let args: Vec<str> = []
     let word = std.bytes.Bytes.new()
     let started = false
@@ -23,7 +22,7 @@ priv fn editor_words(command: str) -> Vec<str> fails { std.sys.IoError } {
             quote = b
         } else if b == 32 || b == 9 {
             if started {
-                args.push(word.to_str() ?? fail std.sys.io(.Invalid, "Editor argument"))
+                args.push(word.to_str() ?? fail std.sys.io(.Invalid, "Command argument"))
                 started = false
                 word.clear()
             }
@@ -32,9 +31,9 @@ priv fn editor_words(command: str) -> Vec<str> fails { std.sys.IoError } {
             word.push_byte(b)
         }
     }
-    if escape || quote != 0 { fail std.sys.io(.Invalid, "Unfinished editor quote or escape") }
-    if started { args.push(word.to_str() ?? fail std.sys.io(.Invalid, "Editor argument")) }
-    if args.is_empty() || args[0].is_empty() { fail std.sys.io(.Invalid, "Missing editor program") }
+    if escape || quote != 0 { fail std.sys.io(.Invalid, "Unfinished quote or escape") }
+    if started { args.push(word.to_str() ?? fail std.sys.io(.Invalid, "Command argument")) }
+    if args.is_empty() || args[0].is_empty() { fail std.sys.io(.Invalid, "Missing command") }
     args
 }
 
@@ -44,7 +43,7 @@ priv fn preferred_editor() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails {
         if setting.is_empty() { continue }
         // An absolute path can itself contain spaces, even without quotes.
         if setting.starts_with("/") && (std.sys.Fs.exists(setting) ?? false) { return [setting] }
-        return editor_words(setting)?
+        return command_words(setting)?
     }
     if std.sys.which("vim", .BinaryOnly) is .Some(path) { return [path] }
     ["vi"]
@@ -113,11 +112,11 @@ priv fn external_editor(stdin: std.os.Fd, saved: std.sys.TtyMode, mut c: Compose
 }
 
 test "editor arguments preserve spaces and never expand shell syntax" {
-    let words = editor_words(r#""/some folder/my editor" --wait 'one two' empty\ space "" $(foo)"#)?
+    let words = command_words(r#""/some folder/my editor" --wait 'one two' empty\ space "" $(foo)"#)?
     assert words.len() == 6 && words[0] == "/some folder/my editor"
     assert words[1] == "--wait" && words[2] == "one two" && words[3] == "empty space"
     assert words[4] == "" && words[5] == "$(foo)"
     for bad in ["", "  ", "''", "vim 'unterminated", "vim \\"] {
-        assert (try editor_words(bad)).is_err()
+        assert (try command_words(bad)).is_err()
     }
 }

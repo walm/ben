@@ -1,0 +1,78 @@
+namespace ben
+
+test "MCP storage creates a standalone file and never copies discovered plugin servers" {
+    let env = std.sys.EnvMap.from([("HOME", "/user")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+        let server = McpServer { url: "https://example.test/mcp", bearer_env: "SERVER_TOKEN" }
+        assert !update_mcp_server("../bad", .Some(server.clone()))?.ok
+        assert !std.sys.Fs.exists("/user/.ben/mcp.json")?
+        assert update_mcp_server("remote", .Some(server.clone()))?.ok
+        let saved = mcp_servers(false)?.get("remote")?
+        assert saved.url == server.url && saved.bearer_env == "SERVER_TOKEN"
+        let plugin = "/user/.ben/plugins/extras"
+        std.sys.Fs.make_dir_all(plugin)?
+        std.sys.write_text("$plugin/plugin.json", r#"{"enabled":true,"mcpServers":{"tool":{"command":"local"}}}"#)?
+        assert mcp_servers(false)?.contains("extras.tool")
+        let old = std.sys.Fs.read_text("/user/.ben/mcp.json")?
+        assert !update_mcp_server("remote", .Some(McpServer { command: "other" }))?.ok
+        assert !update_mcp_server("extras.tool", .None)?.ok
+        assert std.sys.Fs.read_text("/user/.ben/mcp.json")? == old
+        assert update_mcp_server("remote", .None)?.ok
+        let file = std.sys.Fs.read_text("/user/.ben/mcp.json")?
+        assert std.json.decode<McpConfig>(file)?.servers.len() == 0
+        assert mcp_servers(false)?.contains("extras.tool")
+    }
+}
+
+test "MCP storage preserves other keys and server extensions across edits" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+        let path = "/settings/mcp.json"
+        std.sys.Fs.make_dir_all("/settings")?
+        let original = r#"{"version":123.456,"mcpServers":{"mine":{"url":"https://example.test","other":[1,false,null]}},"notes":{"key":"text"}}"#
+        std.sys.write_text(path, original)?
+        let server = McpServer { command: "/bin/local app", args: ["--arg", "two words", ""] }
+        assert update_mcp_server("extra", .Some(server.clone()))?.ok
+        let saved = mcp_servers(false)?.get("extra")?
+        assert saved.command == server.command && saved.args == server.args
+        assert update_mcp_server("extra", .None)?.ok
+        assert std.json.Value.parse(std.sys.Fs.read_text(path)?)? == std.json.Value.parse(original)?
+    }
+}
+
+test "MCP storage falls back to compact JSON near 64 KiB and refuses oversized updates" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+        let path = "/settings/mcp.json"
+        let large = McpServer { command: std.text.repeat("a", 65_490) }
+        assert update_mcp_server("x", .Some(large.clone()))?.ok
+        let saved = std.sys.Fs.read_text(path)?
+        assert saved.len() <= 65_536 && saved.trim_end().lines().len() == 1
+        assert mcp_servers(false)?.get("x")?.command == large.command
+        assert !update_mcp_server("y", .Some(McpServer { command: "another" }))?.ok
+        assert std.sys.Fs.read_text(path)? == saved
+    }
+}
+
+test "MCP storage refuses ambiguous, malformed, oversized and symlinked files without rewriting" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs } {
+        let path = "/settings/mcp.json"
+        std.sys.Fs.make_dir_all("/settings")?
+        let server = McpServer { command: "local" }
+        for bad in [
+            "{", "[]", r#"{"mcpServers":[]}"#, r#"{"mcpServers":{"old":{"args":5}}}"#,
+            r#"{"mcpServers":{},"mcpServers":{}}"#, r#"{"mcpServers":{"old":{},"old":{}}}"#,
+            r#"{"mcpServers":{"../invalid":{}}}"#, "${std.text.repeat(" ", 65_536)}{}",
+        ] {
+            std.sys.write_text(path, bad)?
+            assert (try update_mcp_server("new", .Some(server.clone()))).is_err()
+            assert std.sys.Fs.read_text(path)? == bad
+        }
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("/target", "{}")?
+        std.sys.Fs.symlink("/target", path)?
+        assert (try update_mcp_server("new", .Some(move server))).is_err()
+        assert std.sys.Fs.stat(path)?.kind is .Symlink && std.sys.Fs.read_text("/target")? == "{}"
+    }
+}

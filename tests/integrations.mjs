@@ -17,15 +17,14 @@ function fixture(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: cwd, BEN_HOME: cwd, PRIVATE_TOKEN: "synthetic" };
   const run = async (...args) => (await promisify(execFile)(binary, args, { env, cwd, timeout: 8000 })).stdout.trim();
-  const configure = mcpServers => writeFileSync(join(cwd, "mcp.json"), JSON.stringify({ mcpServers }));
-  return { cwd, env, run, configure };
+  return { cwd, env, run };
 }
 
 const ready = { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1" } };
 
 test("MCP stdio negotiates, handles pings and notifications, and preserves argument JSON", async t => {
-  const { configure, run, cwd } = fixture(t);
-  const script = join(cwd, "stub.mjs");
+  const { run, cwd } = fixture(t);
+  const script = join(cwd, "stub server.mjs");
   writeFileSync(script, `
     import { createInterface } from "node:readline";
     import assert from "node:assert/strict";
@@ -44,7 +43,7 @@ test("MCP stdio negotiates, handles pings and notifications, and preserves argum
     if (req.method === "tools/list") send({id:req.id, result:{tools:[{name:"echo"}]}});
     else send({id:req.id, result:{content:[{type:"text",text:req.params.arguments.text}]}});
   `);
-  configure({ example: { command: process.execPath, args: [script] } });
+  await run("mcp", "add", "--transport", "stdio", "example", "--", process.execPath, script);
   assert.equal(await run("mcp", "servers"), "example");
   assert.deepEqual(JSON.parse(await run("mcp", "tools", "example")), { tools: [{ name: "echo" }] });
   const result = await run("mcp", "call", "example", "echo", JSON.stringify({ text: "hello 🐝\nworld" }));
@@ -74,7 +73,7 @@ async function serve(t, respond) {
 }
 
 test("MCP HTTP negotiates session and version headers and handles an open event stream", async t => {
-  const { run, configure } = fixture(t);
+  const { run } = fixture(t);
   let closed = false;
   const url = await serve(t, (msg, req, res) => {
     assert.equal(req.headers.authorization, "Bearer synthetic");
@@ -94,7 +93,8 @@ test("MCP HTTP negotiates session and version headers and handles an open event 
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
     res.write("event: message\r\ndata: " + response({ tools: [] }) + "\r\n\r\n");
   });
-  configure({ example: { url, bearer_env: "PRIVATE_TOKEN" } });
+  await run("mcp", "add", "--transport", "http", "--bearer-env", "PRIVATE_TOKEN", "example", url);
+  assert.match(await run("mcp", "reload", "example"), /example · http/);
   assert.deepEqual(JSON.parse(await run("mcp", "tools", "example")), { tools: [] });
   assert.ok(closed);
 });

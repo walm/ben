@@ -46,13 +46,33 @@ test "MCP discovery is lazy and project servers cannot borrow a bearer token" {
             assert !integration_command(o, "mcp", "call user read []")?.ok
             o.trust = true
             assert integration_command(o, "mcp", "servers")?.content == "local.ok\nuser"
-            assert !mcp_hint(o).is_empty()
+            let hint = mcp_hint(o)
+            assert hint.contains("local.ok, user") && !hint.contains("unsafe")
             o.sandbox = true
             assert !integration_command(o, "mcp", "tools local.ok")?.ok
             assert mcp_hint(o).is_empty()
             o.clean = true
             assert !integration_command(o, "mcp", "servers")?.ok
         }
+    }
+}
+
+test "MCP changes reach the next prompt without copying endpoints or program arguments" {
+    let env = std.sys.EnvMap.from([("BEN_HOME", "/settings")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs, std.sys.Process.Test } {
+        let o = Options {}
+        assert mcp_hint(o).is_empty()
+        assert integration_command(o, "mcp", "add --transport http docs https://example.test/mcp")?.ok
+        let local = r#"add --transport stdio local -- "/bin/my program" "two words" "" '$(literal)'"#
+        assert integration_command(o, "mcp", local)?.ok
+        let server = mcp_servers(false)?.get("local")?
+        assert server.command == "/bin/my program" && server.args == ["two words", "", "$(literal)"]
+        let hint = mcp_hint(o)
+        assert hint.contains("docs, local") && !hint.contains("example.test") && !hint.contains("literal")
+        assert integration_command(o, "mcp", "remove docs")?.ok
+        assert !mcp_hint(o).contains("docs")
+        assert integration_command(o, "mcp", "remove local")?.ok
+        assert mcp_hint(o).is_empty()
     }
 }
 

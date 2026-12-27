@@ -9,15 +9,18 @@ priv struct McpConnection {
     version: str = "",
 }
 
-priv fn mcp_http(server: McpServer, request: str) -> Outcome
-    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let url = server.url
-    if !endpoint_ok(url) { return problem("Invalid MCP URL. Use an HTTP(S) URL without credentials or query.") }
+priv fn mcp_url_error(url: str) -> str {
+    if !endpoint_ok(url) { return "Invalid MCP URL. Use HTTP(S) without credentials, query or fragment." }
     if url.starts_with("http://") {
         let host = url[7..].clone().split("/")[0].split(":")[0]
-        if host != "127.0.0.1" && host != "localhost" { return problem("Use HTTPS for remote MCP servers.") }
+        if host != "127.0.0.1" && host != "localhost" { return "Use HTTPS for remote MCP servers." }
     }
-    let conn = McpConnection { url: url.clone(), token: "" }
+    ""
+}
+
+priv fn mcp_http(server: McpServer, request: str) -> Outcome
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let conn = McpConnection { url: server.url.clone(), token: "" }
     defer std.text.zeroize(mut conn.token)
     if !server.bearer_env.is_empty() {
         conn.token = std.sys.Env.var(server.bearer_env) ?? ""

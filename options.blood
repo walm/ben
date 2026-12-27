@@ -23,6 +23,9 @@ pub struct Options {
     image_paths: Vec<str> = [],
     images: Vec<Attachment> = [],
     menu_models: Vec<str> = [],
+    // Keep stdio server arguments intact, including spaces and empty values.
+    @std.Json(omit_empty)
+    mcp_add_args: Vec<str> = [],
     action: str = "chat",
     target: str = "",
     no_browser: bool = false,
@@ -60,7 +63,9 @@ Ben  ·  terminal coding agent
   ben sessions [--all]          List conversations here or across projects
   ben stats                     Summarize saved session usage
   ben trust | ben untrust       Remember or revoke trust in this directory
-  ben mcp servers               Discover MCP servers (also tools, call)
+  ben mcp add --transport http NAME URL
+  ben mcp add --transport stdio NAME -- COMMAND [ARG...]
+  ben mcp servers               List servers (also reload, remove, tools, call)
   ben acp                       Serve the editor protocol on standard I/O
   ben resume ID                 Reopen a conversation
   ben doctor                    Check setup without contacting a model
@@ -152,7 +157,11 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "chat" | "doctor" | "sessions" | "prompt" | "skills" | "trust" | "untrust" | "stats" | "acp" => o.action = arg.clone()
             "plugins" | "mcp" => {
                 o.action = arg.clone()
-                if i < args.len() && !flag(args[i]) {
+                if arg == "mcp" && i < args.len() && args[i] == "add" {
+                    o.prompt = "add"
+                    for part in args[i + 1..] { o.mcp_add_args.push(part.clone()) }
+                    i = args.len()
+                } else if i < args.len() && (!flag(args[i]) || (arg == "mcp" && (args[i] == "--help" || args[i] == "-h"))) {
                     let tail: Vec<str> = []
                     for part in args[i..] { tail.push(part.clone()) }
                     o.prompt = std.text.join(tail, " ")

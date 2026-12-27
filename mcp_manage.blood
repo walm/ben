@@ -1,0 +1,108 @@
+namespace ben
+
+priv const MCP_HELP: str = """
+  ben mcp add --transport http [--bearer-env VAR] NAME URL
+  ben mcp add --transport stdio NAME -- COMMAND [ARG...]
+  ben mcp remove NAME
+  ben mcp servers                     List configured servers
+  ben mcp reload [NAME]               Reread and validate configuration
+  ben mcp tools NAME [CURSOR]         Fetch the current tool list
+  ben mcp call NAME TOOL 'JSON_OBJECT'
+
+Use /mcp in chat. The aliases list and refresh also work.
+"""
+
+priv fn mcp_env_name(name: str) -> bool {
+    if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
+    for c in name.chars() {
+        if !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' {
+            return false
+        }
+    }
+    true
+}
+
+// Adding, reloading and using a server share the same local checks.
+// Validation never launches a process, contacts a host or reads a token.
+priv fn mcp_server_error(server: McpServer) -> str {
+    if server.command.is_empty() == server.url.is_empty() { return "Configure exactly one of command or url." }
+    if !server.url.is_empty() {
+        if !server.args.is_empty() { return "HTTP servers take a single URL." }
+        if !server.bearer_env.is_empty() && !mcp_env_name(server.bearer_env) {
+            return "Use --bearer-env with an environment variable name."
+        }
+        return mcp_url_error(server.url)
+    }
+    if !server.bearer_env.is_empty() { return "Only HTTP servers support --bearer-env." }
+    if server.command.trim().is_empty() || server.command.contains("\0") { return "Invalid MCP command." }
+    for arg in server.args { if arg.contains("\0") { return "Invalid MCP argument." } }
+    ""
+}
+
+priv fn add_mcp_server(args: Vec<str>) -> Outcome
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let transport = ""
+    let server = McpServer {}
+    let name = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i]
+        if word == "--" { i += 1; break }
+        if word == "--transport" || word == "-t" {
+            if !transport.is_empty() || i + 1 >= args.len() { return problem(MCP_HELP) }
+            transport = args[i + 1].clone()
+            if transport != "http" && transport != "stdio" { return problem("Choose --transport http or stdio.") }
+            i += 2
+        } else if word == "--bearer-env" {
+            if !server.bearer_env.is_empty() || i + 1 >= args.len() || !mcp_env_name(args[i + 1]) {
+                return problem("Use --bearer-env with an environment variable name.")
+            }
+            server.bearer_env = args[i + 1].clone()
+            i += 2
+        } else if name.is_empty() {
+            if word.starts_with("-") || !plugin_component(word) { return problem("Invalid MCP server name. See ben mcp --help.") }
+            name = word.clone()
+            i += 1
+        } else { break }
+    }
+    if name.is_empty() || i == args.len() { return problem(MCP_HELP) }
+    let target = args[i]
+    if transport == "http" || (transport.is_empty() && target.contains("://")) {
+        if i + 1 != args.len() { return problem("Expected one URL. Put --bearer-env VAR before the server name.") }
+        server.url = target.clone()
+    } else {
+        if target.starts_with("-") { return problem(MCP_HELP) }
+        server.command = target.clone()
+        for arg in args[i + 1..] { server.args.push(arg.clone()) }
+    }
+    let error = mcp_server_error(server)
+    if !error.is_empty() { return problem(error) }
+    update_mcp_server(name, .Some(move server))?
+}
+
+priv fn mcp_names(servers: Map<str, McpServer>) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in servers.keys_view() { names.push(name.clone()) }
+    names.sort()
+    names
+}
+
+priv fn reload_mcp(servers: Map<str, McpServer>, selected: str) -> Outcome {
+    let names: Vec<str> = if selected.is_empty() { mcp_names(servers) } else { [selected.clone()] }
+    if names.is_empty() { return Outcome { ok: true, content: "No MCP servers configured." } }
+    let rows: Vec<str> = []
+    let ok = true
+    for name in names {
+        let server = servers.get(name) ?? return problem("No MCP server named $name. Check ben mcp servers.")
+        let error = mcp_server_error(server)
+        if !error.is_empty() {
+            ok = false
+            rows.push("  $name · $error")
+        } else {
+            let transport = if server.url.is_empty() { "stdio" } else { "http" }
+            rows.push("  $name · $transport")
+        }
+    }
+    let title = if ok { "Reloaded MCP configuration" } else { "Invalid MCP configuration" }
+    Outcome { ok, content: "$title\n${std.text.join(rows, "\n")}" }
+}

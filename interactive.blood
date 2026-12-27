@@ -65,7 +65,10 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         "/skills" => skills(o.trust, o.clean)
         "/plugins" | "/mcp" => {
             let (verb, _) = split_command(rest)
-            if !std.sys.Stdio.is_tty(0) && !o.yes && !verb.is_empty() && verb != "info" && verb != "servers" {
+            let inspect = if command == "/mcp" {
+                verb == "servers" || verb == "list" || verb == "reload" || verb == "refresh" || verb == "help"
+            } else { verb == "info" || verb == "list" }
+            if !std.sys.Stdio.is_tty(0) && !o.yes && !verb.is_empty() && !inspect {
                 return event(o, "error", "Piped integration commands require --yes.")
             }
             return respond(o, integration_command(o, command[1..], rest)?)
