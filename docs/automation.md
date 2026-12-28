@@ -16,6 +16,30 @@ With `--json`, stdout carries one JSON object per line. Each event includes `typ
 
 Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
 
+## Run a worker for each input item
+
+`ben each` gives every nonempty input line to an independent [worker](isolation.md#delegate-tasks). Each worker starts with a fresh conversation and can inspect the current workspace. Ben sends the tasks directly to workers, without a coordinating model call.
+
+```sh
+printf '%s\n' main.blood options.blood | ben each 'Find a missing test for {}'
+git ls-files -z '*.blood' | ben each -0 -j 3 --json 'Review {} and cite line numbers'
+```
+
+Ben substitutes each `{}` in the prompt with the item as a JSON string. With no placeholder, Ben appends the quoted item. Use `-0` or `--null` for NUL-separated paths containing newlines. Ben preserves spaces and duplicates.
+
+- Set `-j`, `--jobs` or `--parallelism` to 1–4 concurrent workers. The default is two. Each worker gets up to five model calls and five minutes. Use `--max-turns` to lower the call limit. Batches do not support nested workers, resuming or `--max-cost`.
+- Ben checks the entire input before starting. The limits are 1 MiB of UTF-8 input, 64 KiB per expanded assignment and 128 read-only items. Empty input is an error.
+- Progress goes to stderr. Answers go to stdout in input order. Ben clips each worker's report at 8 KiB and marks truncated results. A failed item leaves the rest running and makes Ben exit with a nonzero status. Ctrl+C stops the batch.
+- With `--json`, each line contains `index` (starting at 1), `item`, `ok`, `answer`, `error` and `usage`. Usage is per item and can be null if the worker could not report it.
+
+### Try isolated edits
+
+```sh
+printf '%s\n' main.blood options.blood | ben each --worker-writes 'Improve the comments in {}'
+```
+
+Only `--worker-writes` allows edits. This option approves file changes in a separate detached Git worktree per item, up to 16 items. Worktrees start at HEAD, so uncommitted changes stay in your original checkout. Workers have no shell or code mode. Ben prints each worktree path (the `worktree` field in JSON) and leaves changes there for review, including after errors. Inspect the paths with `git worktree list`, `git -C PATH status --short` and `git -C PATH diff`. Ben never merges changes automatically.
+
 ## Resume a conversation
 
 The working directory determines the session list. Run these commands from the project you want to work on.

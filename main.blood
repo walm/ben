@@ -29,7 +29,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     for path in images { attach(mut o, path)? }
     o.image_paths.clear()
     if prepare_workspace(mut o)? { return 0 }
-    if o.action == "acp" || o.action == "chat" || o.action == "doctor" || o.action == "run" || o.action == "model" {
+    if o.action == "acp" || o.action == "chat" || o.action == "doctor" || o.action == "run" || o.action == "each" || o.action == "model" {
         resolve_model(mut o)?
     }
     match o.action {
@@ -61,6 +61,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         }
         "sessions" => std.sys.Stdio.write_out(sessions(o.all_sessions)?)?
         "stats" => std.sys.Stdio.write_out(usage_report()?)?
+        "each" => return run_each(o)?
         "run" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(1_048_576)?.to_str()? }
             if o.prompt.trim().is_empty() { return fatal("Empty prompt.") }

@@ -1,0 +1,111 @@
+namespace ben
+
+priv struct BatchInputError { message: str }
+priv struct BatchItem { item: str, assignment: str }
+
+@derive(std.Json)
+priv struct BatchResult {
+    index: u64,
+    item: str,
+    ok: bool,
+    answer: str,
+    error: str,
+    usage: Option<Usage>,
+    @std.Json(omit_empty) worktree: str,
+}
+
+// Validate all input before launching even the first worker. Quoting each
+// item as JSON keeps newlines and quotes in a filename inside one value.
+priv fn batch_items(o: Options, input: str) -> Vec<BatchItem> fails { BatchInputError } {
+    let sep = if o.null_input { "\0" } else { "\n" }
+    if !o.null_input && input.contains("\0") {
+        fail BatchInputError { message: "Use -0 for NUL-separated input." }
+    }
+    let limit: u64 = if o.worker_writes { 16 } else { 128 }
+    let holes = o.prompt.split("{}").len() - 1
+    let items: Vec<BatchItem> = []
+    let pos: u64 = 0
+    while pos < input.len() {
+        let end = input.find_from(sep, pos) ?? input.len()
+        let stop = if !o.null_input && end > pos && input.byte(end - 1) == 13 { end - 1 } else { end }
+        let item = input[pos..stop].clone()
+        pos = end + 1
+        if item.is_empty() { continue }
+        if items.len() >= limit { fail BatchInputError { message: "ben each accepts at most $limit items per batch." } }
+        let quoted = std.json.encode(item)
+        let size = if holes == 0 { o.prompt.len() + "\nItem: ".len() + quoted.len() }
+            else { o.prompt.len() - 2 * holes + holes * quoted.len() }
+        if size > 65_536 { fail BatchInputError { message: "Assignment ${items.len() + 1} exceeds 64 KiB." } }
+        let assignment = if holes == 0 { "${o.prompt}\nItem: $quoted" } else { o.prompt.replace("{}", quoted) }
+        items.push(BatchItem { item, assignment })
+    }
+    if items.is_empty() { fail BatchInputError { message: "Pipe one or more items to ben each." } }
+    items
+}
+
+priv fn batch_output(json: bool, result: BatchResult, total: u64) -> str {
+    if json { return "${std.json.encode(result)}\n" }
+    let title = "[${result.index}/$total] ${std.json.encode(result.item)}"
+    let path = if result.worktree.is_empty() { "" } else { "\nGit worktree · ${result.worktree}" }
+    let text = if result.ok { result.answer.clone() } else { "Error: ${result.error}" }
+    visible("$title$path\n$text\n")
+}
+
+// A slow item delays later output, but does not occupy other worker slots.
+// Flush the ready prefix under one lock to keep whole records in input order.
+priv struct BatchOutput {
+    rows: Vec<str>,
+    next: u64 = 0,
+    failed: bool = false,
+    write_error: Option<std.sys.IoError> = .None,
+}
+
+priv fn BatchOutput.publish(mut out: BatchOutput, result: BatchResult, json: bool) needs { std.sys.Stdio } {
+    if out.write_error.is_some() { return }
+    if !result.ok { out.failed = true }
+    out.rows[result.index - 1] = batch_output(json, result, out.rows.len())
+    while out.next < out.rows.len() && !out.rows[out.next].is_empty() {
+        std.sys.Stdio.write_out(out.rows[out.next]) catch {
+            e => { out.write_error = .Some(e); return }
+        }
+        out.rows[out.next] = ""
+        out.next += 1
+    }
+}
+
+priv fn run_each(o: Options) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
+    fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Stdio.is_tty(0) { return fatal("Pipe one or more items to ben each.") }
+    let bytes = std.sys.Stdio.read_all_bytes(1_048_576) catch {
+        std.sys.IoError { kind: .Invalid, .. } => return fatal("ben each input exceeds 1 MiB.")
+        e => fail e
+    }
+    let input = bytes.to_str()?
+    let items = batch_items(o, input) catch {
+        BatchInputError { message } => return fatal(message)
+    }
+    let dir = if writable_worker(o) { home() } else { "" }
+    let env = if writable_worker(o) { child_env() } else { [] }
+    let n = items.len()
+    let output = std.sync.Mutex.new(BatchOutput { rows: Vec.filled<str>(n, "") })
+    let _ = std.tasks.for_n_bounded(n, o.parallelism) { i =>
+        if (output.with { mut out => out.write_error.is_some() }) { return }
+        let item = items[i]
+        let index = i + 1
+        let label = visible(clipped(std.json.encode(item.item), 100))
+        std.sys.Stdio.eprintln("ben each · [$index/$n] working · $label")
+        let (reply, worktree) = run_worker(o, item.assignment, dir, env)
+        let status = if reply.ok { "done" } else { "failed" }
+        std.sys.Stdio.eprintln("ben each · [$index/$n] $status · $label")
+        let result = BatchResult {
+            index, item: item.item.clone(), ok: reply.ok, usage: reply.usage, worktree,
+            answer: if reply.ok { reply.content.clone() } else { "" },
+            error: if reply.ok { "" } else { reply.content.clone() },
+        }
+        output.with { mut out => out.publish(result, o.json) }
+    }
+    let out = std.sync.Mutex.into_inner(move output)
+    if out.write_error is .Some(e) { fail e }
+    if out.failed { 1 } else { 0 }
+}

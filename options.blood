@@ -14,6 +14,7 @@ pub struct Options {
     worker_writes: bool = false,
     worker_depth: u64 = 1,
     parallelism: u64 = 2,
+    null_input: bool = false,
     context_window: u64 = 0,
     catalog_window: u64 = 0,
     input_price: u64 = 0,
@@ -60,6 +61,10 @@ Ben  ·  terminal coding agent
   ben                           Start a conversation in this directory
   ben -p "task"                 Print one answer (- reads standard input)
   ben run "task"                Same as -p
+  ben each [-j N] [-0] "task {}"
+                                One worker per input line, read-only by default
+    -j, --jobs N                Concurrent workers (1–4, default 2)
+    -0, --null                  Read NUL-separated items (git ls-files -z)
   ben sessions [--all]          List conversations here or across projects
   ben stats                     Summarize saved session usage
   ben trust | ben untrust       Remember or revoke trust in this directory
@@ -114,7 +119,7 @@ Ben  ·  terminal coding agent
   --parallelism N               Concurrent workers (1–4, default 2)
   --code-mode                   Enable JavaScript over the tool set
   -y, --yes                     Approve shell commands and writes automatically
-  --json                        Stream JSON lines with -p or run
+  --json                        Emit JSON lines with -p, run or each
   --no-stream                   Display complete responses in chat and JSON mode
   -h, --help                    Show this page
   -v, --version                 Print the version
@@ -130,13 +135,25 @@ pub fn options() -> Options needs { std.sys.Env } {
 
 pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     let i: u64 = 0
+    let jobs = false
     while i < args.len() {
         let arg = args[i].clone()
         i += 1
+        if o.action == "each" && !arg.starts_with("-") {
+            if !o.prompt.is_empty() { return "Use one quoted prompt with ben each." }
+            o.prompt = move arg
+            continue
+        }
         match arg {
             "-h" | "--help" | "help" => { o.action = "help"; return "" }
             "-v" | "--version" => { o.action = "version"; return "" }
             "--all" => o.all_sessions = true
+            "each" => {
+                if o.action != "chat" { return "Use ben each as a separate command." }
+                o.action = "each"
+                o.workers = true
+            }
+            "-0" | "--null" => o.null_input = true
             "--sandbox" => o.sandbox = true
             "--verbose" => o.verbose = true
             "--worktree" => o.worktree = true
@@ -195,7 +212,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     i += 1
                 }
             }
-            "--parallelism" | "--worker-depth" | "--pre-bash-hook" | "--effort" | "--image" |
+            "-j" | "--jobs" | "--parallelism" | "--worker-depth" | "--pre-bash-hook" | "--effort" | "--image" |
             "--context-window" | "--input-price" | "--output-price" | "--max-cost" |
             "--account" | "-m" | "--model" | "--api-base" | "--provider" | "--max-turns" |
             "--system-prompt" | "--append-system-prompt" | "--system-prompt-file" |
@@ -208,7 +225,10 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                 match arg {
                     "--effort" => o.effort = move s
                     "--image" => o.image_paths.push(move s)
-                    "--parallelism" => o.parallelism = std.num.parse_u64(s) ?? 0
+                    "-j" | "--jobs" | "--parallelism" => {
+                        if arg != "--parallelism" { jobs = true }
+                        o.parallelism = std.num.parse_u64(s) ?? 0
+                    }
                     "--worker-depth" => o.worker_depth = std.num.parse_u64(s) ?? 0
                     "--pre-bash-hook" => o.pre_bash_hook = move s
                     "--context-window" => {
@@ -237,12 +257,22 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     "--system-prompt-file" => o.prompt_file = move s
                     "resume" => o.resume = move s
                     "code" => { o.action = "code"; o.code = true; o.prompt = move s }
-                    _ => { o.action = "run"; o.prompt = move s }
+                    _ => {
+                        if o.action == "each" { return "Choose ben each or -p." }
+                        o.action = "run"
+                        o.prompt = move s
+                    }
                 }
             }
             _ => return "Unknown option or command '$arg'. Try ben --help."
         }
     }
+    if o.action == "each" {
+        if o.prompt.trim().is_empty() { return "Usage: ben each [-j 1-4] [-0] 'task {}' < items" }
+        if !o.resume.is_empty() { return "Each worker starts fresh. Cannot resume with ben each." }
+        if o.worker_depth != 1 { return "ben each does not allow nested workers." }
+        if o.max_cost != 0 { return "ben each cannot share a --max-cost limit across workers." }
+    } else if jobs || o.null_input { return "Use --jobs and --null with ben each." }
     if o.all_sessions && o.action != "sessions" { return "Use --all with ben sessions." }
     if !o.image_paths.is_empty() && o.action != "chat" && o.action != "run" { return "Use --image with chat or run." }
     if o.effort == "default" { o.effort = "" }
@@ -266,7 +296,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     }
     if o.clean && (o.action == "set-tools" || o.action == "set-model") { return "Cannot save with --no-config." }
     if !o.json && o.action != "chat" && o.action != "acp" { o.stream = false }
-    if o.json && o.action != "run" { return "Use --json with -p or run." }
+    if o.json && o.action != "run" && o.action != "each" { return "Use --json with -p, run or each." }
     if o.ephemeral && o.resume != "" { return "Cannot resume with --no-session." }
     if o.turns == 0 || o.turns > 200 { return "--max-turns must be between 1 and 200." }
     if o.system != "" && o.prompt_file != "" { return "Choose one base prompt." }
@@ -290,7 +320,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
 priv fn flag(s: str) -> bool {
     if s.starts_with("--") { return true }
     match s {
-        "-c" | "-y" | "-p" | "-m" | "-v" | "-h" => true,
+        "-c" | "-y" | "-p" | "-m" | "-v" | "-h" | "-j" | "-0" => true,
         _ => false,
     }
 }

@@ -83,18 +83,24 @@ priv fn investigate(o: Options, f: Invocation, dir: str, env: Vec<str>) -> Outco
     if f.name != "subagent" || !can_delegate(o) { return problem("Tool denied or disabled.") }
     let job = std.json.decode<Assignment>(f.arguments) ?? return problem("Expected {task: string}.")
     if job.task.trim().is_empty() { return problem("Missing worker task.") }
+    let (result, cwd) = run_worker(o, job.task, dir, env)
+    if !cwd.is_empty() { result.content = "Git worktree · $cwd\n${result.content}" }
+    result
+}
+
+// Keep the worktree path separate from model output for batch consumers.
+priv fn run_worker(o: Options, assignment: str, dir: str, env: Vec<str>) -> (Outcome, str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
     let cwd = ""
     if writable_worker(o) {
         cwd = create_worktree(dir, env) catch {
-            std.sys.IoError { path, kind } => return problem("$path · ${kind.message()}")
+            std.sys.IoError { path, kind } => return (problem("$path · ${kind.message()}"), "")
         }
     }
-    let child = start_turn(worker_options(o), "Assignment\n${job.task}", Session {}, cwd) catch {
-        std.sys.IoError { path, kind } => return problem("Worker launch failed $cwd · $path · ${kind.message()}")
+    let child = start_turn(worker_options(o), "Assignment\n$assignment", Session {}, cwd) catch {
+        std.sys.IoError { path, kind } => return (problem("Worker launch failed · $path · ${kind.message()}"), cwd)
     }
-    let result = wait_worker(o, move child)
-    if !cwd.is_empty() { result.content = "Git worktree · $cwd\n${result.content}" }
-    result
+    (wait_worker(o, move child), cwd)
 }
 
 test "worker capabilities are bounded and subagents cannot escape a spending limit" {

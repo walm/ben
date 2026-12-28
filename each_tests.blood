@@ -1,0 +1,37 @@
+namespace ben
+
+test "each accepts flags around the assignment and denies shared history, nested workers and cost limits" {
+    let o = Options {}
+    assert parse_options(mut o, ["-j", "3", "each", "review {}", "-0", "--json"]) == ""
+    assert o.action == "each" && o.workers && o.prompt == "review {}"
+    assert o.parallelism == 3 && o.json && o.null_input && worker_options(o).read_only
+    let invalid: Vec<Vec<str>> = [["each"], ["each", "a", "b"], ["each", "-p", "an alternative"],
+        ["run", "task", "--null"], ["--jobs", "1", "chat"], ["each", "--worker-depth", "2", "task"],
+        ["each", "task", "-c"], ["each", "task", "--max-cost", "1"]]
+    for args in invalid {
+        let fresh = Options {}
+        assert !parse_options(mut fresh, args).is_empty()
+    }
+}
+
+test "batch input preserves item data, repeated placeholders and duplicates" {
+    let o = Options { prompt: "compare {} to {}" }
+    let items = batch_items(o, " one \r\n\n one \n{}")?
+    assert items.len() == 3 && items[0].item == " one " && items[1].item == " one "
+    assert items[2].assignment == "compare \"{}\" to \"{}\""
+    assert (try batch_items(o, "bad\0input")).is_err()
+    o.null_input = true
+    o.prompt = "review"
+    let paths = batch_items(o, "file\nname\0\0quotes\"{}\r\0")?
+    assert paths.len() == 2 && paths[0].item == "file\nname" && paths[1].item == "quotes\"{}\r"
+    assert paths[0].assignment == "review\nItem: \"file\\nname\""
+}
+
+test "batch limits are checked before any items run" {
+    let o = Options { prompt: "compare {} to {}" }
+    assert (try batch_items(o, "\r\n\n")).is_err()
+    assert (try batch_items(o, std.text.repeat("A\n", 129))).is_err()
+    assert (try batch_items(o, std.text.repeat("A", 32768))).is_err()
+    o.worker_writes = true
+    assert (try batch_items(o, std.text.repeat("A\n", 17))).is_err()
+}
