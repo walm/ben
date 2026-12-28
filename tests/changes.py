@@ -63,6 +63,24 @@ class EditHistoryTest(unittest.TestCase):
         self.assertEqual((self.root / "out").read_text(), "work")
         self.assertEqual(journal.read_text(), "bad data")
 
+    def test_conflicting_spellings_of_one_file_do_not_break_undo(self):
+        self.chat('/code await tools.write({path:"a",content:"one"}); '
+                  'await tools.write({path:"A",content:"two"})')
+        self.chat("/undo", flags=("-c", "--yes"))
+        self.assertFalse((self.root / "a").exists())
+        self.assertFalse((self.root / "A").exists())
+
+    def test_replaced_workspace_cannot_replay_an_old_journal(self):
+        self.chat('/code await tools.write({path:"out",content:"identical"})')
+        older = self.root.with_name(self.root.name + "-older")
+        self.root.rename(older)
+        self.root.mkdir()
+        (older / ".ben").rename(self.root / ".ben")
+        (older / "out").rename(self.root / "out")
+        older.rmdir()
+        self.assertIn("Workspace changed", self.chat("/undo", flags=("-c", "--yes")))
+        self.assertEqual((self.root / "out").read_text(), "identical")
+
 
 if __name__ == "__main__":
     unittest.main()

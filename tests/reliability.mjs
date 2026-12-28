@@ -27,7 +27,8 @@ async function fixture(t, replies) {
     const data = [];
     for await (const chunk of req) data.push(chunk);
     requests.push(JSON.parse(Buffer.concat(data)));
-    const [status, payload, headers] = replies.shift() ?? [400, {}];
+    const reply = replies.shift() ?? [400, {}];
+    const [status, payload, headers] = typeof reply === "function" ? reply() : reply;
     res.writeHead(status, headers);
     res.end(typeof payload === "string" ? payload : JSON.stringify(payload));
   });
@@ -93,6 +94,23 @@ test("a budget stops tool dispatch, future requests and unmetered calls", async 
   await assert.rejects(ben(...flags, "--no-session"), /missing token counts/);
   assert.equal(requests.length, 2);
   assert.equal(existsSync(join(cwd, "blocked")), false);
+});
+
+test("headless edits remain undoable when the transcript changes mid-turn", async t => {
+  const { ben, session, cwd } = await fixture(t, [[200, answer], () => {
+    const file = join(session(), "transcript.json");
+    writeFileSync(file, readFileSync(file, "utf8") + "\n");
+    const args = JSON.stringify({ path: "note", content: "updated" });
+    const call = { id: "c", type: "function", function: { name: "write", arguments: args } };
+    const message = { role: "assistant", content: "", tool_calls: [call] };
+    return [200, { choices: [{ finish_reason: "tool_calls", message }], usage }];
+  }]);
+  writeFileSync(join(cwd, "note"), "original");
+  await ben("-p", "begin");
+  await assert.rejects(ben("--mode", "auto", "-c", "-p", "change note"), /Transcript changed/);
+  assert.equal(readFileSync(join(cwd, "note"), "utf8"), "updated");
+  const journal = JSON.parse(readFileSync(join(session(), "edits.json")));
+  assert.deepEqual(journal.done[0].files, [{ path: "note", before: "original", after: "updated" }]);
 });
 
 test("rejected edits restore the accepted transcript and retain a separate recovery copy", async t => {

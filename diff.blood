@@ -90,5 +90,6 @@ priv fn batch_diff(batch: EditBatch, color: bool, redo: bool) -> str needs { std
             return "${out[..out.floor_char_boundary(65_536)]}$reset\n… [diff truncated]"
         }
     }
-    out.trim_end()
+    // Whitespace at the end of the last changed line can be the entire edit.
+    out[..out.len() - 1].clone()
 }

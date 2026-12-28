@@ -13,6 +13,8 @@ pub struct EditBatch {
 
 @derive(std.Json)
 priv struct EditHistory {
+    dev: u64 = 0,
+    inode: u64 = 0,
     done: Vec<EditBatch> = [],
     undone: Vec<EditBatch> = [],
 }
@@ -59,6 +61,16 @@ priv fn save_change(mut batch: EditBatch, path: str, before: Option<str>, after:
         }
         change.before = prior.before.clone()
         size -= change_bytes(prior)
+    } else if before.is_some() && !batch.files.is_empty() {
+        // Two spellings can refer to the same file on a case-insensitive
+        // volume. Do not record incompatible snapshots for a single file.
+        let target = std.sys.Fs.stat(path)?
+        for c in batch.files {
+            let other = std.sys.Fs.stat(c.path) ?? continue
+            if target.dev == other.dev && target.inode == other.inode {
+                fail FileError { message: "Use the same path for this file throughout the turn: ${c.path}" }
+            }
+        }
     }
     if same_content(before, after) { return "Unchanged $path" }
     if i >= HISTORY_FILES || size + change_bytes(change) > HISTORY_BYTES {
@@ -182,11 +194,15 @@ priv fn edit_command(session_path: str, mut memory: EditHistory, action: str, mo
     }
     let lock = std.sys.Fs.lock_path(path)?
     defer std.sys.Fs.Lock.release(move lock)
-    let log = EditHistory {}
+    let workspace = std.sys.Fs.stat(".")?
+    let log = EditHistory { dev: workspace.dev, inode: workspace.inode }
     if std.sys.Fs.exists(path)? {
         // JSON escapes can occupy up to six bytes per byte of text.
         let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 52_428_800)?
         log = std.json.decode_bytes<EditHistory>(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+        if log.dev != workspace.dev || log.inode != workspace.inode {
+            fail std.sys.io(.Invalid, "Workspace changed. Start a new chat for this directory")
+        }
         if !check_stack(log.done) || !check_stack(log.undone) { fail std.sys.io(.Invalid, path) }
     }
     let result = edit_action(mut log, action, move batch, color)

@@ -78,5 +78,8 @@ test "diff escapes terminal controls, preserves CRLF and skips distant unchanged
         let diff = batch_diff(batch, false, false)
         assert diff.contains("-one\n+zero") && !diff.contains("\x1b")
         assert diff.contains("-ᚠ\\r\n+β�[2J") && !diff.contains("\n 7\n")
+        let ws = EditBatch { enabled: true }
+        let _ = save_change(mut ws, "a", snapshot_file("a")?, "foo  \t\n")?
+        assert batch_diff(ws, false, false).ends_with("+foo  \t")
     }
 }
