@@ -57,7 +57,7 @@ priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Std
     approval_yes(answer)
 }
 
-pub fn local_call(o: Options, call: Invocation) -> Outcome
+pub fn local_call(o: Options, call: Invocation, mut changes: EditBatch) -> Outcome
     needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Poll } {
     if interrupted(o) { return problem("Interrupted.") }
     if !offered(local_tools(o), call.name) { return problem("Tool denied or disabled.") }
@@ -72,7 +72,7 @@ pub fn local_call(o: Options, call: Invocation) -> Outcome
     let canonical = std.json.encode(args)
     if !approve(o, call.name, canonical) { return problem(denied) }
     if interrupted(o) { return problem("Interrupted.") }
-    file_tool(call.name, call.arguments)
+    tracked_file(call.name, call.arguments, mut changes)
 }
 
 @derive(std.Json)
@@ -179,7 +179,8 @@ test "the approval displays the decoded command before executing" {
             std.sys.Stdio.Capture.set_tty(true)
             std.sys.Stdio.Capture.feed_text("n\n")
             let call = Invocation { name: "bash", arguments: r#"{"command":"echo \u0068ello"}"# }
-            assert !local_call(Options {}, call).ok
+            let changes = EditBatch {}
+            assert !local_call(Options {}, call, mut changes).ok
             assert std.sys.Stdio.Capture.stderr_text()?.contains("echo hello")
         }
     }

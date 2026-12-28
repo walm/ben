@@ -1,0 +1,94 @@
+namespace ben
+
+// Keep the line terminators so a missing final newline is visible. Stop
+// allocating lines on pathological files, while keeping the full undo data.
+priv fn diff_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len() && lines.len() <= 32_768 {
+        let end = (text.find_from("\n", start) ?? text.len()) + 1
+        lines.push(text[start..std.num.min(end, text.len())].clone())
+        start = end
+    }
+    lines
+}
+
+priv fn diff_row(mut out: str, prefix: str, raw: str, color: bool) {
+    if out.len() > 65_536 { return }
+    let final = !raw.ends_with("\n")
+    let end = if final { raw.len() } else { raw.len() - 1 }
+    let line = visible(raw[..end].clone().replace("\r", "\\r"))
+    let style = match prefix { "+" => "32", "-" => "31", _ => "2" }
+    out.push("${tint("$prefix$line", style, color)}\n")
+    if final { out.push("\\ No newline at end of file\n") }
+}
+
+// Find a nearby line where both sides agree again. Trim a shared suffix
+// first so a large replacement stays linear rather than building an N×M table.
+priv fn diff_match(a: Vec<str>, b: Vec<str>, i: u64, j: u64, x: u64, y: u64) -> (u64, u64) {
+    for distance in 1..49 {
+        for left in 0..(distance + 1) {
+            let l = i + left
+            let r = j + distance - left
+            if l < x && r < y && a[l] == b[r] { return (l, r) }
+        }
+    }
+    (x, y)
+}
+
+priv fn diff_file(mut out: str, c: FileChange, color: bool) {
+    let path = visible(c.path)
+    let from = if c.before.is_none() { "/dev/null" } else { "a/$path" }
+    out.push("\n${tint("--- $from\n+++ b/$path", "1", color)}\n")
+    let a = diff_lines(c.before ?? "")
+    let b = diff_lines(c.after)
+    if a.len() > 32_768 || b.len() > 32_768 {
+        out.push("  Preview omitted · over 32,768 lines\n")
+        return
+    }
+    let x = a.len()
+    let y = b.len()
+    while x > 0 && y > 0 && a[x - 1] == b[y - 1] { x -= 1; y -= 1 }
+    let i: u64 = 0
+    let j: u64 = 0
+    while (i < x || j < y) && out.len() <= 65_536 {
+        while i < x && j < y && a[i] == b[j] { i += 1; j += 1 }
+        if i == x && j == y { break }
+        let start = i
+        let next = j
+        let hunk = ""
+        loop {
+            let (l, r) = diff_match(a, b, i, j, x, y)
+            while i < l && hunk.len() <= 65_536 { diff_row(mut hunk, "-", a[i], color); i += 1 }
+            while j < r && hunk.len() <= 65_536 { diff_row(mut hunk, "+", b[j], color); j += 1 }
+            if hunk.len() > 65_536 || (i == x && j == y) { break }
+            let context: u64 = 0
+            while i < x && j < y && a[i] == b[j] && context < 3 {
+                diff_row(mut hunk, " ", a[i], color)
+                i += 1
+                j += 1
+                context += 1
+            }
+            if context == 3 { break }
+        }
+        let before = if i == start { start } else { start + 1 }
+        let after = if j == next { next } else { next + 1 }
+        out.push("${tint("@@ -$before,${i - start} +$after,${j - next} @@", "36", color)}\n$hunk")
+    }
+}
+
+priv fn batch_diff(batch: EditBatch, color: bool, redo: bool) -> str needs { std.sys.Fs } {
+    let title = if redo { "Next redo" } else { "Last file changes" }
+    let unit = if batch.files.len() == 1 { "file" } else { "files" }
+    let out = "$title · ${batch.files.len()} $unit · Bash changes are untracked.\n"
+    for c in batch.files {
+        let issue = verify_change(c, redo)
+        if !issue.is_empty() { out.push("${tint(visible(issue), "33", color)}\n") }
+        diff_file(mut out, c, color)
+        if out.len() > 65_536 {
+            let reset = if color { "\x1b[0m" } else { "" }
+            return "${out[..out.floor_char_boundary(65_536)]}$reset\n… [diff truncated]"
+        }
+    }
+    out.trim_end()
+}

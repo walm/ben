@@ -47,7 +47,7 @@ priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio
     if outcome.ok { event(o, "answer", outcome.content) } else { event(o, "error", outcome.content) }
 }
 
-priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups)
+priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups, mut edits: EditHistory)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
@@ -97,6 +97,20 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             "${o.images.len()} image(s) queued for your next message."
         }
         "/stats" => session_stats(o, session)
+        "/diff" | "/undo" | "/redo" => {
+            let preview = command == "/diff"
+            if !rest.is_empty() && !(preview && rest == "--redo") {
+                return event(o, "error", "Use /diff [--redo], /undo or /redo.")
+            }
+            if !preview && o.read_only { return event(o, "error", "File changes disabled in read-only mode.") }
+            if !preview && !std.sys.Stdio.is_tty(0) && !o.yes {
+                return event(o, "error", "Piped undo and redo require --yes.")
+            }
+            let action = if rest == "--redo" { "preview" } else { command.clone() }
+            let result = edit_command(session.path, mut edits, action, EditBatch {}, terminal_color())?
+            if preview && result.ok { return std.sys.Stdio.eprintln(result.content) }
+            return respond(o, result)
+        }
         "/context" => context_info(o, session)
         "/transcript" => transcript_path(session)
         "/sessions" => sessions(rest == "--all")?
@@ -112,12 +126,13 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             if !error.is_empty() { return event(o, "error", error) }
             o.images.clear()
             session = move next
+            edits = EditHistory {}
             recap(o, session)
             transcript_path(session)
         }
         "/code" => {
             if !o.code { return event(o, "error", "Enable with /tools enable codemode.") }
-            return respond(o, code_mode(o, rest, mut session.store))
+            return respond(o, code_mode(o, rest, mut session.store, mut session.changes))
         }
         _ => {
             if text.starts_with("!") {
@@ -173,6 +188,7 @@ pub fn chat(mut o: Options) -> u8
     recap(o, session)
     let prompt = accent("❯ ")
     let pending = Followups {}
+    let edits = EditHistory {}
     let persist = rich && !o.ephemeral
     let history: Vec<str> = if persist { load_inputs() } else { [] }
     loop {
@@ -196,9 +212,11 @@ pub fn chat(mut o: Options) -> u8
             std.sys.Stdio.eprintln("  Could not save input history.")
         }
         if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
-        handle(mut o, mut session, text, mut pending) catch {
+        session.changes = EditBatch { enabled: true }
+        handle(mut o, mut session, text, mut pending, mut edits) catch {
             std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
         }
+        remember_changes(o, mut session, mut edits)
     }
     0
 }

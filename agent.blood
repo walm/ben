@@ -77,12 +77,12 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
             announce(o, a)
             let result = if a.name == "codemode" && o.code {
                 match try std.json.decode<ScriptInput>(a.arguments) {
-                    .Ok(script) => code_mode(o, script.code, mut session.store),
+                    .Ok(script) => code_mode(o, script.code, mut session.store, mut session.changes),
                     .Err(_) => problem("Expected {code: string}."),
                 }
             } else if a.name == "subagent" && o.workers {
                 if o.max_cost > 0 { problem("Workers disabled under --max-cost.") } else { problem("Worker limit reached.") }
-            } else { local_call(o, a) }
+            } else { local_call(o, a, mut session.changes) }
             report(o, calls[i], result, mut session)
         }
         i += 1

@@ -90,6 +90,23 @@ class LiveTest(unittest.TestCase):
     def requests(self):
         return [json.loads(row) for row in (self.root / "requests.jsonl").read_text().splitlines()]
 
+    def test_edit_history_stays_local_across_a_supervised_turn(self):
+        target = self.root / "result.txt"
+        target.write_text("unsaved local draft")
+        self.send(b"allow\r", b"Allow once?")
+        self.send(b"y\r", b"fixture-model", new_prompt=True)
+        self.assertEqual(target.read_text(), "changed")
+        diff = self.send(b"/diff\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"-unsaved local draft", diff)
+        self.assertIn(b"+changed", diff)
+        self.send(b"/undo\r", b"fixture-model", new_prompt=True)
+        self.assertEqual(target.read_text(), "unsaved local draft")
+        self.send(b"/redo\r", b"fixture-model", new_prompt=True)
+        self.assertEqual(target.read_text(), "changed")
+        self.assertEqual(len(self.requests()), 2)
+        self.assertNotIn("unsaved local draft", (self.root / "requests.jsonl").read_text())
+        self.quit_chat()
+
     def test_shift_tab_switches_back_to_ask_before_a_live_write(self):
         self.send(b"pro\x1b[Z", b"auto-approve")
         active = self.send(b"pose\r", b"Esc stop")

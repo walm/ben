@@ -7,6 +7,9 @@ pub struct Session {
     messages: Vec<Message> = [],
     snapshot: str = "",
     store: str = "",
+    // Only the current turn crosses the private supervisor pipe. Neither
+    // these snapshots nor the undo stack are part of model messages.
+    changes: EditBatch = EditBatch {},
     totals: Usage = Usage {},
     edited: bool = false,
     metrics: Metrics = Metrics {},

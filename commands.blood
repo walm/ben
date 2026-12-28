@@ -19,6 +19,9 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/new", hint: "Start fresh and keep saved chats" },
         Suggestion { value: "/quit", alias: "/q", alternate: "/exit", hint: "Leave Ben" },
         Suggestion { value: "/code", args: "<JavaScript>", hint: "Run a script in code mode" },
+        Suggestion { value: "/diff", args: "[--redo]", hint: "Review the last file changes or preview redo" },
+        Suggestion { value: "/undo", hint: "Reverse the last turn’s file edits" },
+        Suggestion { value: "/redo", hint: "Reapply the last undone file edits" },
         Suggestion { value: "/prompt", args: "[show|set|file|append|reset]", hint: "View or edit the system prompt" },
         Suggestion { value: "/sessions", args: "[--all]", hint: "List chats here or across projects" },
         Suggestion { value: "/resume", args: "[id]", hint: "Reopen the last chat or use an ID" },
@@ -85,6 +88,7 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
     let command = expand_command(word)
     match command {
         "/model" => options.push(Suggestion { value: "$word --list", hint: "List model choices" })
+        "/diff" => options.push(Suggestion { value: "$word --redo", hint: "Preview the next redo" })
         "/effort" => {
             for level in ["low", "medium", "high", "default"] {
                 options.push(Suggestion { value: "$word $level", hint: "Reasoning effort" })

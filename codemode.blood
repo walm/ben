@@ -20,7 +20,7 @@ priv struct Frame {
     state: str = "",
 }
 
-pub fn code_mode(o: Options, code: str, mut state: str) -> Outcome
+pub fn code_mode(o: Options, code: str, mut state: str, mut changes: EditBatch) -> Outcome
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } {
     if !o.code { return problem("Code mode is disabled.") }
     if code.len() > 262144 { return problem("Script exceeds 256 KiB.") }
@@ -31,7 +31,7 @@ pub fn code_mode(o: Options, code: str, mut state: str) -> Outcome
     cmd.timeout_ns = 35_000_000_000
     let child = std.sys.spawn_stdin(cmd) ?? return problem("Cannot start the code mode worker.")
     let next = state.clone()
-    let result = exchange(mut child, o, code, mut next) catch {
+    let result = exchange(mut child, o, code, mut next, mut changes) catch {
         std.sys.IoError { kind, .. } => {
             std.sys.PipeChild.abort(move child)
             return problem("Code mode stopped (${kind.message()}).")
@@ -45,7 +45,7 @@ pub fn code_mode(o: Options, code: str, mut state: str) -> Outcome
     result
 }
 
-priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state: str) -> Outcome
+priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state: str, mut changes: EditBatch) -> Outcome
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } fails { std.sys.IoError } {
     let script = Script { code: code.clone(), state: state.clone() }
     for tool in local_tools(o) {
@@ -73,7 +73,7 @@ priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state:
         if i >= 32 || frame.arguments.len() > CODE_ARGS { return problem("Code mode tool limit exceeded.") }
         let call = Invocation { name: frame.name, arguments: frame.arguments }
         event(o, "tool", clipped(call.arguments, 100), "code → ${call.name}")
-        let result = local_call(o, call)
+        let result = local_call(o, call, mut changes)
         child.write_all("${std.json.encode(result)}\n")?
     }
     problem("Too many code mode calls.")

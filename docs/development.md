@@ -21,6 +21,7 @@ The Python standard-library tests use a pseudo-terminal and a simulated provider
 
 ```sh
 python3 tests/codemode.py
+python3 tests/changes.py
 python3 tests/terminal.py
 python3 tests/live.py
 python3 tests/external_editor.py

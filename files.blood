@@ -21,9 +21,14 @@ priv struct FileError { message: str }
 
 /// All five operations share the same path checks, even when called from code mode.
 pub fn file_tool(name: str, args: str) -> Outcome needs { std.sys.Fs } {
+    let changes = EditBatch {}
+    tracked_file(name, args, mut changes)
+}
+
+priv fn tracked_file(name: str, args: str, mut changes: EditBatch) -> Outcome needs { std.sys.Fs } {
     try {
         let input = std.json.decode<FileArgs>(args)?
-        Outcome { ok: true, content: file_operation(name, input)? }
+        Outcome { ok: true, content: file_operation(name, input, mut changes)? }
     } catch {
         std.json.Bad { .. } => problem("Invalid $name arguments"),
         std.sys.IoError { kind, path } => problem("$path: ${kind.message()}"),
@@ -32,7 +37,7 @@ pub fn file_tool(name: str, args: str) -> Outcome needs { std.sys.Fs } {
     }
 }
 
-priv fn file_operation(name: str, input: FileArgs) -> str
+priv fn file_operation(name: str, input: FileArgs, mut changes: EditBatch) -> str
     needs { std.sys.Fs } fails { FileError, std.sys.IoError, std.Malformed } {
     if name != "list" && name != "search" && (input.path == "." || input.path.ends_with("/") || input.path.ends_with("/.")) {
         fail FileError { message: "Expected a file path" }
@@ -48,7 +53,8 @@ priv fn file_operation(name: str, input: FileArgs) -> str
         },
         "write" => {
             let .Some(content) = input.content else { fail FileError { message: "Missing content" } }
-            save_text(path, content)?
+            let before: Option<str> = if changes.enabled { snapshot_file(path)? } else { .None }
+            save_change(mut changes, path, before, content)?
         },
         "edit" => {
             let .Some(old) = input.old_text else { fail FileError { message: "Missing oldText" } }
@@ -59,7 +65,8 @@ priv fn file_operation(name: str, input: FileArgs) -> str
             if first != (text.rfind(old) ?? text.len()) {
                 fail FileError { message: "oldText matches more than once. Include more context." }
             }
-            save_text(path, text.replace(old, new))?
+            let after = text.replace(old, new)
+            save_change(mut changes, path, .Some(move text), after)?
         },
         "search" => search_files(path, input.query)?,
         _ => fail FileError { message: "Unknown file tool" },

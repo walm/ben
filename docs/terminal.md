@@ -22,6 +22,21 @@ Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/pr
 
 **Changing providers sends the existing conversation to the selected provider on the next request.** Start with `/new` to keep that content separate.
 
+## Review and undo file edits
+
+| Command | Action |
+| --- | --- |
+| `/diff` | Show the most recent turn that changed files, including edits made through code mode. |
+| `/undo` | Restore every file in that turn to its previous contents. Remove files created by the turn. |
+| `/diff --redo` | Preview the changes you can reapply. |
+| `/redo` | Reapply the last undone changes. A new file change clears the redo stack. |
+
+These are local commands. They work without Git or a provider. Ben records its direct `write` and `edit` calls, including any successful ones before a script fails. All changes to the same file in one prompt count as a single edit. Bash, external tools and separate worker worktrees are outside this history. Undo leaves any new parent directories in place.
+
+Ben checks the contents and paths of all affected files first. If you have edited a file since, it reports a conflict and leaves the turn intact. You can inspect the difference before deciding how to reconcile the changes. Read-only mode blocks undo and redo. Piped chat requires explicit `--yes` for either action.
+
+Ben keeps up to 32 turns or 8 MiB of file snapshots per conversation. A single turn can change up to 128 distinct files within that limit. Saved chats keep the original and updated text in `edits.json` beside the transcript. Treat that directory as private. Use `--no-session` for in-memory history that ends with the chat. `/new` starts a fresh stack, and `/resume` restores the selected conversation’s stack.
+
 ## Reference project files
 
 Type `@` at the start of a word, including in a follow-up while Ben works. Try `Review @rdme` to find `README.md`. Matching ignores case and finds letters in order anywhere in the path. Use **↑** and **↓** to choose, then **Tab** or **Enter** to insert the path. **Esc** closes the picker and keeps your text.

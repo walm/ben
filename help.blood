@@ -49,6 +49,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
     for (title, names) in [
         ("Chat", "/help /new /sessions /resume /transcript /clear /stats /context /quit"),
         ("Settings", "/model /effort /prompt /tools /sandbox /verbose"),
+        ("File changes", "/diff /undo /redo"),
         ("Skills & tools", "/skills /design /plan /build /review /image /code"),
         ("Connections", "/login /logout /plugins /mcp"),
     ] {

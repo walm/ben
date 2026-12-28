@@ -1,0 +1,218 @@
+namespace ben
+
+// A missing file and an empty file must round-trip differently. Each turn
+// owns one pair of snapshots per path, even across multiple tool calls.
+@derive(std.Json)
+priv struct FileChange { path: str, before: Option<str>, after: str }
+
+@derive(std.Json)
+pub struct EditBatch {
+    enabled: bool = false,
+    files: Vec<FileChange> = [],
+}
+
+@derive(std.Json)
+priv struct EditHistory {
+    done: Vec<EditBatch> = [],
+    undone: Vec<EditBatch> = [],
+}
+
+priv const HISTORY_BYTES: u64 = 8_388_608
+priv const HISTORY_TURNS: u64 = 32
+priv const HISTORY_FILES: u64 = 128
+
+priv fn change_bytes(c: FileChange) -> u64 {
+    let n = if c.before is .Some(old) { old.len() } else { 0 }
+    n + c.path.len() + c.after.len()
+}
+
+priv fn batch_bytes(batch: EditBatch) -> u64 {
+    let total: u64 = 0
+    for c in batch.files { total += change_bytes(c) }
+    total
+}
+
+priv fn snapshot_file(path: str) -> Option<str>
+    needs { std.sys.Fs } fails { FileError, std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(path)? { return .None }
+    .Some(file_text(path)?)
+}
+
+priv fn same_content(before: Option<str>, after: str) -> bool {
+    if before is .Some(old) { return old == after }
+    false
+}
+
+// Capture only approved, successful writes. Never fold a concurrent change
+// (including one made by a shell command) into an older snapshot.
+priv fn save_change(mut batch: EditBatch, path: str, before: Option<str>, after: str) -> str
+    needs { std.sys.Fs } fails { FileError, std.sys.IoError } {
+    if !batch.enabled { return save_text(path, after)? }
+    let i: u64 = 0
+    while i < batch.files.len() && batch.files[i].path != path { i += 1 }
+    let change = FileChange { path: path.clone(), before: before.clone(), after: after.clone() }
+    let size = batch_bytes(batch)
+    if i < batch.files.len() {
+        let prior = batch.files[i]
+        if !same_content(before, prior.after) {
+            fail FileError { message: "$path changed outside Ben during this turn. Review the file first." }
+        }
+        change.before = prior.before.clone()
+        size -= change_bytes(prior)
+    }
+    if same_content(before, after) { return "Unchanged $path" }
+    if i >= HISTORY_FILES || size + change_bytes(change) > HISTORY_BYTES {
+        fail FileError { message: "File history limit reached. Continue in another turn." }
+    }
+    let result = save_text(path, after)?
+    if i < batch.files.len() { let _ = batch.files.try_remove(i) ?? return result }
+    if !same_content(change.before, change.after) { batch.files.push(move change) }
+    result
+}
+
+priv fn record_batch(mut log: EditHistory, move batch: EditBatch) {
+    if batch.files.is_empty() { return }
+    log.undone.clear()
+    log.done.push(move batch)
+    let size: u64 = 0
+    for step in log.done { size += batch_bytes(step) }
+    while log.done.len() > HISTORY_TURNS || size > HISTORY_BYTES {
+        let oldest = log.done.try_remove(0) ?? break
+        size -= batch_bytes(oldest)
+    }
+}
+
+// Check paths again on every replay, including the parent directories. The
+// on-disk journal is data, never a set of commands or unchecked paths.
+priv fn verify_change(c: FileChange, redo: bool) -> str needs { std.sys.Fs } {
+    let bad = "Cannot safely restore ${c.path}. Check its path, type and permissions."
+    let path = workspace_path(c.path) ?? return bad
+    if path == "." || path != c.path || c.after.len() > FILE_BYTES || c.after.contains("\0") { return bad }
+    if c.before is .Some(old) && (old.len() > FILE_BYTES || old.contains("\0")) { return bad }
+    let current = snapshot_file(path) ?? return bad
+    let matches = if redo { current == c.before } else { same_content(current, c.after) }
+    if !matches { return "Conflict · $path changed outside Ben." }
+    ""
+}
+
+priv fn restore_change(c: FileChange, redo: bool) -> str needs { std.sys.Fs } {
+    let error = verify_change(c, redo)
+    if !error.is_empty() { return error }
+    let failed = "Could not restore ${c.path}."
+    if redo { let _ = save_text(c.path, c.after) ?? return failed }
+    else if c.before is .Some(old) { let _ = save_text(c.path, old) ?? return failed }
+    else { std.sys.Fs.remove(c.path) ?? return failed }
+    ""
+}
+
+priv fn apply_batch(batch: EditBatch, redo: bool) -> str needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    for c in batch.files {
+        if !seen.insert(c.path.clone()) { return "Duplicate path in file history." }
+        let error = verify_change(c, redo)
+        if !error.is_empty() { return "$error No files changed." }
+    }
+    for i in 0..batch.files.len() {
+        let error = restore_change(batch.files[i], redo)
+        if error.is_empty() { continue }
+        // A write can still fail after preflight. Revert our own writes
+        // only if their contents still match what we just wrote.
+        let failed: Vec<str> = []
+        for j in 0..i {
+            let item = batch.files[i - j - 1]
+            if !restore_change(item, !redo).is_empty() { failed.push(item.path.clone()) }
+        }
+        if !failed.is_empty() { return "$error Check partially restored files: ${std.text.join(failed, ", ")}" }
+        return "$error No changes kept."
+    }
+    ""
+}
+
+priv fn move_batch(mut source: Vec<EditBatch>, mut target: Vec<EditBatch>, redo: bool) -> Outcome
+    needs { std.sys.Fs } {
+    let verb = if redo { "redo" } else { "undo" }
+    let batch = source.pop() ?? return problem("Nothing to $verb.")
+    let error = apply_batch(batch, redo)
+    if !error.is_empty() {
+        source.push(move batch)
+        return problem(error)
+    }
+    let note = if redo { "Redid" } else { "Undid" }
+    let paths: Vec<str> = []
+    for c in batch.files { paths.push(c.path.clone()) }
+    target.push(move batch)
+    Outcome { ok: true, content: "$note file changes · ${std.text.join(paths, ", ")}" }
+}
+
+// The active stack lives only in memory for --no-session. Saved chats use
+// a separate, locked file so editing a transcript cannot add undo actions.
+priv fn edit_action(mut log: EditHistory, action: str, move batch: EditBatch, color: bool) -> Outcome
+    needs { std.sys.Fs } {
+    if action == "record" {
+        record_batch(mut log, move batch)
+        return Outcome { ok: true, content: "" }
+    }
+    if action == "/undo" { return move_batch(mut log.done, mut log.undone, false) }
+    if action == "/redo" { return move_batch(mut log.undone, mut log.done, true) }
+    let redo = action == "preview"
+    let items = if redo { log.undone.view_of() } else { log.done.view_of() }
+    let note = if redo { "Nothing to redo." } else { "No recorded file changes. Bash changes are untracked." }
+    let text = if items.is_empty() { note } else { batch_diff(items[items.len() - 1], color, redo) }
+    Outcome { ok: true, content: text }
+}
+
+priv fn check_stack(items: Vec<EditBatch>) -> bool {
+    if items.len() > HISTORY_TURNS { return false }
+    let bytes: u64 = 0
+    for step in items {
+        if step.files.is_empty() || step.files.len() > HISTORY_FILES { return false }
+        bytes += batch_bytes(step)
+    }
+    bytes <= HISTORY_BYTES
+}
+
+priv fn edit_command(session_path: str, mut memory: EditHistory, action: str, move batch: EditBatch, color: bool)
+    -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    if session_path.is_empty() { return edit_action(mut memory, action, move batch, color) }
+    let dir = std.path.parent(session_path) ?? fail std.sys.io(.Invalid, session_path)
+    let path = "$dir/edits.json"
+    if action != "record" && !std.sys.Fs.exists(path)? {
+        let empty = EditHistory {}
+        return edit_action(mut empty, action, move batch, color)
+    }
+    let lock = std.sys.Fs.lock_path(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let log = EditHistory {}
+    if std.sys.Fs.exists(path)? {
+        // JSON escapes can occupy up to six bytes per byte of text.
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 52_428_800)?
+        log = std.json.decode_bytes<EditHistory>(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+        if !check_stack(log.done) || !check_stack(log.undone) { fail std.sys.io(.Invalid, path) }
+    }
+    let result = edit_action(mut log, action, move batch, color)
+    if result.ok && action != "/diff" && action != "preview" {
+        std.sys.write_text(path, std.json.encode(log)) catch {
+            e => {
+                if action == "record" { fail e }
+                let reverse = if action == "/undo" { "/redo" } else { "/undo" }
+                let rollback = edit_action(mut log, reverse, EditBatch {}, false)
+                if !rollback.ok { return problem("Cannot save file history. ${rollback.content}") }
+                return problem("Cannot save file history. No changes kept.")
+            }
+        }
+    }
+    result
+}
+
+priv fn remember_changes(o: Options, mut session: Session, mut memory: EditHistory)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    if session.changes.files.is_empty() { return }
+    let batch = std.mem.replace(mut session.changes, EditBatch {})
+    try {
+        // /code can run before the first conversation message.
+        if !session.path.is_empty() && session.snapshot.is_empty() { checkpoint(mut session)? }
+        let _ = edit_command(session.path, mut memory, "record", move batch, false)?
+    } catch {
+        std.sys.IoError { path, kind } => event(o, "error", "File changes made, but undo history could not be saved. $path · ${kind.message()}")
+    }
+}

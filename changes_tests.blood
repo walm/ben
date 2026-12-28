@@ -1,0 +1,82 @@
+namespace ben
+
+test "per-turn writes preserve unsaved work and distinguish a new file from an empty one" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a", "unsaved\n")?
+        let batch = EditBatch { enabled: true }
+        assert tracked_file("write", r#"{"path":"a","content":"first"}"#, mut batch).ok
+        assert tracked_file("edit", r#"{"path":"./a","oldText":"first","newText":"final"}"#, mut batch).ok
+        assert tracked_file("write", r#"{"path":"empty","content":""}"#, mut batch).ok
+        assert batch.files.len() == 2
+        let log = EditHistory {}
+        record_batch(mut log, move batch)
+        let diff = edit_action(mut log, "/diff", EditBatch {}, false)
+        assert diff.content.contains("-unsaved\n+final") && !diff.content.contains("first")
+        assert diff.content.contains("--- /dev/null\n+++ b/empty")
+        assert diff.content.contains("No newline at end of file")
+        assert edit_action(mut log, "/undo", EditBatch {}, false).ok
+        assert std.sys.Fs.read_text("a")? == "unsaved\n"
+        assert !std.sys.Fs.exists("empty")?
+        assert edit_action(mut log, "/redo", EditBatch {}, false).ok
+        assert std.sys.Fs.read_text("a")? == "final" && std.sys.Fs.read_text("empty")? == ""
+    }
+}
+
+test "outside changes prevent even partial undo or redo and pending steps survive a conflict" {
+    provide { std.sys.MemFs } {
+        let log = EditHistory {}
+        let batch = EditBatch { enabled: true }
+        assert tracked_file("write", r#"{"path":"abc","content":"foo"}"#, mut batch).ok
+        assert tracked_file("write", r#"{"path":"dir/def","content":"bar"}"#, mut batch).ok
+        std.sys.write_text("dir/def", "someone else")?
+        assert !tracked_file("write", r#"{"path":"dir/def","content":"again"}"#, mut batch).ok
+        record_batch(mut log, move batch)
+        assert !edit_action(mut log, "/undo", EditBatch {}, false).ok
+        assert std.sys.Fs.read_text("abc")? == "foo" && std.sys.Fs.read_text("dir/def")? == "someone else"
+        std.sys.write_text("dir/def", "bar")?
+        assert edit_action(mut log, "/undo", EditBatch {}, false).ok
+        std.sys.Fs.symlink("abc", "dir/def")?
+        assert !edit_action(mut log, "/redo", EditBatch {}, false).ok
+        assert !std.sys.Fs.exists("abc")?
+        std.sys.Fs.remove("dir/def")?
+        std.sys.write_text("dir/def", "new file")?
+        assert !edit_action(mut log, "/redo", EditBatch {}, false).ok
+        assert std.sys.Fs.read_text("dir/def")? == "new file"
+    }
+}
+
+test "only new net edits clear redo and history drops the oldest turn" {
+    provide { std.sys.MemFs } {
+        let log = EditHistory {}
+        for i in 0..(HISTORY_TURNS + 2) {
+            let b = EditBatch { enabled: true }
+            let _ = save_change(mut b, "a", snapshot_file("a")?, "v$i")?
+            record_batch(mut log, move b)
+        }
+        assert log.done.len() == HISTORY_TURNS
+        assert edit_action(mut log, "/undo", EditBatch {}, false).ok
+        let initial = std.sys.Fs.read_text("a")?
+        let r = EditBatch { enabled: true }
+        let _ = save_change(mut r, "a", snapshot_file("a")?, "foo")?
+        let _ = save_change(mut r, "a", snapshot_file("a")?, initial)?
+        record_batch(mut log, move r)
+        assert log.undone.len() == 1
+        let b = EditBatch { enabled: true }
+        let _ = save_change(mut b, "a", snapshot_file("a")?, "branch")?
+        record_batch(mut log, move b)
+        assert !edit_action(mut log, "/redo", EditBatch {}, false).ok
+    }
+}
+
+test "diff escapes terminal controls, preserves CRLF and skips distant unchanged lines" {
+    provide { std.sys.MemFs } {
+        let text = "one\n2\n3\n4\n5\n6\n7\n8\n9\nᚠ\r\n"
+        let after = "zero\n2\n3\n4\n5\n6\n7\n8\n9\nβ\x1b[2J\n"
+        std.sys.write_text("a", text)?
+        let batch = EditBatch { enabled: true }
+        let _ = save_change(mut batch, "a", .Some(text), after)?
+        let diff = batch_diff(batch, false, false)
+        assert diff.contains("-one\n+zero") && !diff.contains("\x1b")
+        assert diff.contains("-ᚠ\\r\n+β�[2J") && !diff.contains("\n 7\n")
+    }
+}
