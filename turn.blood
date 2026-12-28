@@ -11,6 +11,11 @@ priv struct TurnResult { session: Session, outcome: Outcome }
 
 priv const TURN_LIMIT: u64 = 134_217_728
 
+// Keep transient UI events off the public JSON stream and ACP transport.
+priv fn live_chat(o: Options) -> bool {
+    o.interactive && o.control && o.json && o.action == "chat"
+}
+
 priv fn start_turn(o: Options, text: str, session: Session, cwd: str = "") -> std.sys.PipeChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(std.sys.Process.self_path()?)

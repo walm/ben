@@ -371,6 +371,7 @@ priv struct Followups {
     consent: str = "",
     notice: str = "",
     scroll: u64 = 0,
+    page_size: u64 = 1,
     pending: std.bytes.Bytes = std.bytes.Bytes.new(),
     pasting: bool = false,
 }
@@ -389,8 +390,23 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
         else if key.starts_with("text:") && f.consent.len() < 4 { f.consent.push(std.text.ascii_lower_str(key[5..].clone())) }
         return ""
     }
-    if key == "5~" || key == "1;2A" { f.scroll += 1; return "" }
-    if key == "6~" || key == "1;2B" { f.scroll = f.scroll.saturating_sub(1); return "" }
+    // Zero is live. One opens the latest page. Higher values count lines
+    // above the bottom of the frozen view, even when output keeps coming.
+    if key == "5~" || key == "1;2A" {
+        f.scroll = if f.scroll == 0 { 1 } else { f.scroll + f.page_size }
+        return ""
+    }
+    if key == "6~" || key == "1;2B" {
+        f.scroll = if f.scroll <= 1 { 0 } else { std.num.max(1, f.scroll.saturating_sub(f.page_size)) }
+        return ""
+    }
+    if f.scroll > 0 {
+        if key == "A" { f.scroll += 1 }
+        if key == "B" { f.scroll = std.num.max(1, f.scroll - 1) }
+        if key == "H" { f.scroll = 131_073 }
+        if key == "F" { f.scroll = 1 }
+        return ""
+    }
     f.notice = ""
     if key == "editor" && f.scroll == 0 { return "editor" }
     if key == "return" {

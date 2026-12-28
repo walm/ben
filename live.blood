@@ -12,9 +12,15 @@ priv struct LivePane {
     streamed: bool = false,
     answer_seen: bool = false,
     stopped: bool = false,
+    animate: bool = true,
+    thinking: bool = false,
     scrollback: str = "",
+    frozen: str = "",
+    page_width: u64 = 0,
+    page_offset: u64 = 0,
     held: str = "",
     tool: str = "",
+    tail: str = "",
 }
 
 priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
@@ -35,6 +41,7 @@ priv fn leave_page(mut p: LivePane) needs { std.sys.Stdio } {
     std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049l") ?? return
     send_output(p.held)
     p.held = ""
+    p.frozen = ""
     p.paging = false
 }
 
@@ -49,14 +56,17 @@ priv fn remember_output(mut p: LivePane, text: str) {
 priv fn display_page(mut p: LivePane, mut f: Followups, cols: u64, rows: u64)
     needs { std.sys.Stdio } fails { std.sys.IoError } {
     clear_panel(mut p)
-    if !p.paging {
-        std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049h")?
-        p.paging = true
-    }
     let width = cols.saturating_sub(1)
     let size = std.num.max(1, rows.saturating_sub(2))
+    if !p.paging {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049h")?
+        p.frozen = visible(p.scrollback).replace("\t", "  ")
+        p.paging = true
+    } else if width == p.page_width && size == f.page_size && f.scroll == p.page_offset {
+        return
+    }
     let lines: Vec<str> = []
-    for line in visible(p.scrollback).replace("\t", "  ").split("\n") {
+    for line in p.frozen.split("\n") {
         let start: u64 = 0
         let cells: u64 = 0
         let pos: u64 = 0
@@ -73,12 +83,29 @@ priv fn display_page(mut p: LivePane, mut f: Followups, cols: u64, rows: u64)
         }
         lines.push(line[start..].clone())
     }
-    f.scroll = std.num.min(f.scroll, 1 + lines.len() / size)
-    let end = std.num.max(std.num.min(size, lines.len()), lines.len().saturating_sub(f.scroll * size))
+    f.page_size = size
+    p.page_width = width
+    f.scroll = std.num.min(f.scroll, 1 + lines.len().saturating_sub(size))
+    p.page_offset = f.scroll
+    let end = lines.len() - (f.scroll - 1)
+    let start = end.saturating_sub(size)
     let out = "\x1b[H\x1b[2J"
-    for i in end.saturating_sub(size)..end { out.push("${fit_row(lines[i], width)}\r\n") }
-    out.push(fit_row("  PgUp/PgDn scroll · Esc return to live output", width))
+    for i in start..end { out.push("${fit_row(lines[i], width)}\r\n") }
+    let footer = "  PgUp/PgDn · ↑↓ · Esc live   ${start + 1}–$end of ${lines.len()}"
+    out.push(tint(fit_row(footer, width), "36", p.state.markdown.color))
     std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
+}
+
+priv fn activity_text(p: LivePane, ms: u64) -> str {
+    let name = if !p.tool.is_empty() { p.tool.clone() }
+        else if p.thinking { "Thinking" }
+        else if p.streamed { "Writing" }
+        else { "Working" }
+    if !p.animate { return name }
+    let frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    // One Braille cell is three UTF-8 bytes.
+    let offset = (ms / 100) % 10 * 3
+    "$name ${frames[offset..offset + 3]}"
 }
 
 priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
@@ -99,10 +126,11 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
         p.asking = true
         return
     }
-    let activity = if p.tool.is_empty() { "Working" } else { p.tool.clone() }
+    let activity = activity_text(p, ms)
     let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
+        else if !p.tail.is_empty() { "$activity · ${ms / 1000}s · PgUp output · ${p.tail}" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
         else {
@@ -141,7 +169,24 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
 
 priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
     needs { std.sys.Stdio, std.sys.Env } {
+    if msg.kind == "phase" {
+        p.thinking = msg.content == "thinking"
+        if p.thinking { remember_output(mut p, "\n  Thinking…\n") }
+        return
+    }
+    if msg.kind == "command" {
+        let output = visible(msg.content.replace("\r\n", "\n").replace("\r", "\n")).replace("\t", "  ")
+        remember_output(mut p, output)
+        p.tail = "Esc stop"
+        if o.verbose {
+            let preview = output.trim_end()
+            let start = (preview.rfind("\n") ?? 0)
+            if !preview.is_empty() { p.tail = clipped(preview[start..].trim(), 220) }
+        }
+        return
+    }
     if msg.kind == "delta" {
+        p.thinking = false
         remember_output(mut p, msg.content)
         p.streamed = true
         p.answer_seen = true
@@ -163,11 +208,18 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
         }
         "tool" => {
             p.answer_seen = false
+            p.thinking = false
+            p.tail = ""
             p.tool = name.clone()
-            if o.verbose && !has_approval_preview(p.mode, name) { "  › $name  $content" } else { return }
+            if o.verbose && !has_approval_preview(p.mode, name) { "  › $name  $content" }
+            else {
+                remember_output(mut p, "\n› $name  $content\n")
+                return
+            }
         }
         "result" => {
             p.tool = ""
+            p.tail = ""
             if o.verbose { "    ↳ $content" }
             else { fit_row("  › $name  ${content.replace("\n", " ")}", o.markdown_width) }
         }
@@ -181,7 +233,8 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
 priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
-    let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode }
+    let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode,
+        animate: std.sys.Env.var_non_empty("BEN_NO_ANIMATION").is_none() }
     defer {
         set_mode(mut o, p.mode)
         clear_panel(mut p)
@@ -227,7 +280,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         }
         if now >= paint {
             draw_panel(mut p, mut f, stdin, now)?
-            paint = now + 250
+            paint = now + if p.animate && !f.approval && !p.paging { 100 } else { 250 }
         }
         let before = bytes.len()
         let n = child.read_within(mut bytes, 25_000_000) catch {

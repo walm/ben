@@ -108,7 +108,7 @@ priv fn hook_allows(path: str, command: str) -> bool needs { std.sys.Process, st
 }
 
 pub fn shell(command: str, o: Options) -> Outcome
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
     if o.read_only || o.worker_job { return problem("Shell disabled.") }
     if command.trim().is_empty() || command.contains("\0") { return problem("Invalid Bash command.") }
     if !o.pre_bash_hook.is_empty() && !hook_allows(o.pre_bash_hook, command) {
@@ -125,7 +125,7 @@ pub fn shell(command: str, o: Options) -> Outcome
 }
 
 priv fn run_bash(command: str, o: Options) -> Outcome
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = if o.sandbox { confined_bash(std.sys.Fs.resolve(".")?, std.os.target())? }
         else { std.sys.command("bash") }
     for arg in ["--noprofile", "--norc", "-c", command.clone()] { cmd.args.push(arg.clone()) }
@@ -135,9 +135,24 @@ priv fn run_bash(command: str, o: Options) -> Outcome
     let child = std.sys.spawn_stdin(cmd)?
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
+    let shown: u64 = 0
     while true {
         let n = controlled_read(o, mut child, mut bytes, 60000) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }
+        }
+        if live_chat(o) && shown < 32768 && shown < bytes.len() {
+            let buf = bytes.view_of()
+            let end = std.num.min(bytes.len(), 32768)
+            // Hold a partial UTF-8 scalar until the next pipe read.
+            if n > 0 && end < 32768 {
+                let i = end - 1
+                while i > shown && end - i < 4 && (buf[i] & 192) == 128 { i -= 1 }
+                if std.text.scalar_len(buf[i]) > end - i { end = i }
+            }
+            if end > shown {
+                event(o, "command", std.text.from_utf8_lossy(buf[shown..end]))
+                shown = end
+            }
         }
         if n == 0 { break }
         if bytes.len() > 1_048_576 {

@@ -84,3 +84,53 @@ test "full is red, auto is amber and read-only skills take precedence" {
     ui.mode = approval_mode(o)
     assert ui.mode is .ReadOnly && !status_line(ui, 60).contains("\x1b[31m")
 }
+
+test "activity frames reflect the actual phase, tool and elapsed time" {
+    let pane = LivePane { mode: .Ask }
+    let initial = activity_text(pane, 0)
+    assert initial.starts_with("Working ") && activity_text(pane, 100) != initial
+    assert activity_text(pane, 1000) == initial
+    pane.animate = false
+    assert activity_text(pane, 150) == "Working"
+    pane.thinking = true
+    assert activity_text(pane, 250) == "Thinking"
+    pane.thinking = false
+    pane.streamed = true
+    assert activity_text(pane, 350) == "Writing"
+    pane.tool = "bash"
+    assert activity_text(pane, 450) == "bash"
+}
+
+test "only a live TTY receives thinking status, never the reasoning payload" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty } {
+        let o = Options { provider: "chatgpt", json: true, interactive: true, control: true }
+        let s = StreamState {}
+        chunk(mut s, o, r#"data: {"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"opaque"}}"#)
+        assert thinking_block(s)
+        chunk(mut s, o, r#"data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"r","encrypted_content":"opaque"}}"#)
+        assert !thinking_block(s)
+        let data = std.sys.Stdio.Capture.stdout_text()?
+        assert data.contains("thinking") && data.contains("working") && !data.contains("opaque")
+        o.action = "acp"
+        assert !live_chat(o)
+        o.action = "run"
+        assert !live_chat(o)
+    }
+}
+
+test "a frozen page uses line and page navigation without editing the draft" {
+    let f = Followups { page_size: 12 }
+    let _ = busy_key(mut f, "5~")
+    assert f.scroll == 1
+    let _ = busy_key(mut f, "A")
+    assert f.scroll == 2
+    let _ = busy_key(mut f, "5~")
+    assert f.scroll == 14
+    let _ = busy_key(mut f, "text:q")
+    assert f.draft.text.is_empty()
+    let _ = busy_key(mut f, "6~")
+    let _ = busy_key(mut f, "B")
+    assert f.scroll == 1
+    let _ = busy_key(mut f, "6~")
+    assert f.scroll == 0
+}

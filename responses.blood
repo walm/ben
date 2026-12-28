@@ -220,12 +220,14 @@ priv fn responses_delta(mut s: StreamState, data: str) -> str fails { std.json.B
     match event.field("type")?.as_str()? {
         "response.output_text.delta" | "response.refusal.delta" => return event.field("delta")?.as_str()?
         "response.output_item.added" => {
-            if event.field("item")?.field("type")?.as_str()? == "message" {
+            s.active = event.field("item")?.field("type")?.as_str()?
+            if s.active == "message" {
                 if s.started { return "\n" }
                 s.started = true
             }
         }
         "response.output_item.done" => {
+            s.active = ""
             // Some streams only provide the finished encrypted item here.
             let item = event.field("item")?
             if item.field("type")?.as_str()? == "reasoning" {

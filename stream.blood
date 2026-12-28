@@ -12,18 +12,28 @@ priv struct StreamState {
     received: bool = false,
 }
 
+priv fn thinking_block(s: StreamState) -> bool {
+    s.active == "reasoning" || s.active == "thinking" || s.active == "redacted_thinking"
+}
+
 priv fn chunk(mut state: StreamState, o: Options, raw: [u8]) needs { std.sys.Stdio, std.sys.Env } {
     if !state.reply.error.is_empty() || !std.bytes.starts_with(raw, "data:") { return }
     state.received = true
     if state.done { state.reply.error = "Unexpected data after stream ended."; return }
     let text = std.text.from_utf8_slice(raw) ?? { state.reply.error = "Invalid stream encoding."; return }
     let data = text[5..].trim()
+    let thinking = thinking_block(state)
     let piece = try {
         if o.provider == "chatgpt" { responses_delta(mut state, data)? }
         else if o.provider == "anthropic" { claude_delta(mut state, data)? }
         else { chat_delta(mut state, data)? }
     } catch {
         std.json.Bad { .. } => { state.reply.error = "Invalid model stream event."; return }
+    }
+    // Send only the phase transition to the terminal. Provider reasoning
+    // contents and opaque replay data never enter the display stream.
+    if live_chat(o) && thinking != thinking_block(state) {
+        event(o, "phase", if thinking_block(state) { "thinking" } else { "working" })
     }
     if o.stream && !piece.is_empty() {
         state.reply.streamed = true

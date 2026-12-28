@@ -73,7 +73,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "Ctrl+C", hint: "Clear the draft or stop a running turn" },
         Suggestion { value: "Enter", hint: "Queue a follow-up while Ben works" },
         Suggestion { value: "Esc", hint: "Close a menu or stop a running turn" },
-        Suggestion { value: "PgUp / PgDn", hint: "Scroll through output during a turn" },
+        Suggestion { value: "PgUp / PgDn", hint: "Browse live output · ↑↓ lines · Esc return" },
     ], width, color)
     out.trim_end()
 }

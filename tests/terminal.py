@@ -80,7 +80,7 @@ class TerminalTest(unittest.TestCase):
                         # editor paints an input row immediately afterwards.
                         # Ignore transient status rows erased between chunks.
                         output = re.sub(
-                            rb"(?:\x1b\[\?2004h)?\r\n  [^\r\n]*Working [^\r]+\r\n[^\r]*"
+                            rb"(?:\x1b\[\?2004h)?\r\n  [^\r\n]*(?:Working|Writing|Thinking) [^\r]+\r\n[^\r]*"
                             rb"\r\x1b\[A\x1b\[J\x1b\[A(?:\x1b\[\d+C)?", b"", output)
                         prefix, boundary, turn = output.partition(RESTORED)
                         output = prefix + boundary + turn.replace(RESTORED, b"")

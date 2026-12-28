@@ -55,6 +55,10 @@ else:
         msg = call("read", path=json.loads(prompt[len("Read @"):]))
     elif prompt == "long task":
         msg = call("bash", command="echo $$ > running; /bin/sleep 10")
+    elif prompt == "watch":
+        msg = call("bash", command=r"""for i in {1..55}; do echo "output-$i"; done
+printf '\033[95mend-of-preview\n'
+while [ ! -f release ]; do /bin/sleep 0.02; done""")
     elif prompt == "preview":
         msg = call("bash", command="echo first\n# \x1b[95mcheck this\necho last > greeting.txt")
     else:
@@ -174,6 +178,29 @@ class LiveTest(unittest.TestCase):
         (self.root / "release").touch()
         self.send(b"", b"auto edits", new_prompt=True)
         self.send(b"\x03", b"auto edits", new_prompt=True)
+        self.quit_chat()
+
+    def test_progress_animation_and_scrollable_command_output(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        self.send(b"watch\r", b"Allow once?")
+        frame = self.send(b"y\r", b"end-of-preview")
+        self.assertIn(b"PgUp output", frame)
+        self.assertNotIn(b"\x1b[95m", frame)
+        page = self.send(b"\x1b[5~", b"PgUp/PgDn")
+        self.assertIn(b"output-55", page)
+        self.assertNotIn(b"\x1b[95m", page)
+        self.assertNotIn(b"output-1\r", page)
+        older = self.send(b"\x1b[5~", b"PgUp/PgDn")
+        self.assertIn(b"output-30", older)
+        self.assertNotIn(b"output-55", older)
+        top = self.send(b"\x1b[H", b"PgUp/PgDn")
+        self.assertIn(b"output-1\r", top)
+        last = self.send(b"\x1b[F", b"PgUp/PgDn")
+        self.assertIn(b"output-55", last)
+        self.send(b"\x1b", b"\x1b[?1049l")
+        (self.root / "release").touch()
+        self.send(b"", b"fixture-model", new_prompt=True)
+        self.assertEqual(len(self.requests()), 2)
         self.quit_chat()
 
     def test_queue_and_preserve_unsubmitted_draft(self):
