@@ -101,7 +101,7 @@ priv fn preference(mut o: Options, mut session: Session, command: str, rest: str
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let save = rest == "--save" || rest.ends_with(" --save")
     if save && o.clean { return "Cannot save with --no-config." }
-    if save && !std.sys.Stdio.is_tty(0) && !o.yes { return "Piped settings changes require --yes." }
+    if save && !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) { return "Piped settings changes require --yes." }
     let args = if save { rest[..rest.len() - 6].trim() } else { rest.clone() }
     let next = o.clone()
     let reply = match command {

@@ -99,10 +99,10 @@ test("MCP HTTP negotiates session and version headers and handles an open event 
   assert.ok(closed);
 });
 
-async function editor(t, respond) {
+async function editor(t, respond, args = []) {
   const { env, cwd } = fixture(t);
   env.BEN_API_BASE = await serve(t, respond);
-  const child = spawn(binary, ["acp"], { cwd, env });
+  const child = spawn(binary, ["acp", ...args], { cwd, env });
   const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let errors = "";
   child.stderr.on("data", data => { errors += data; });
@@ -110,12 +110,12 @@ async function editor(t, respond) {
   function send(msg) {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
   }
-  async function next() {
+  async function next(expectError = false) {
     const { value } = await reader.next();
     assert.ok(value, "ACP agent disconnected " + errors);
     const msg = JSON.parse(value);
     assert.equal(msg.jsonrpc, "2.0");
-    assert.ifError(msg.error && new Error(msg.error.message));
+    if (!expectError) assert.ifError(msg.error && new Error(msg.error.message));
     return msg;
   }
   send({ id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
@@ -162,6 +162,41 @@ test("ACP correlates editor approvals with tool calls, preserving independent pe
   }
   assert.equal(output, "done");
   assert.equal(calls, 2);
+});
+
+test("ACP auto mode stays in its launch directory and requests only Bash approval", { timeout: 8000 }, async t => {
+  let round = 0;
+  const { send, next, prompt } = await editor(t, (body, req, res) => {
+    const call = (name, args) => ({
+      id: name, type: "function", function: { name, arguments: JSON.stringify(args) }
+    });
+    const message = { role: "assistant", content: "done" };
+    if (round++ === 0) {
+      message.content = null;
+      message.tool_calls = [
+        call("write", { path: "note", content: "changed" }),
+        call("bash", { command: "printf command" }),
+      ];
+    } else {
+      assert.match(body.messages.at(-2).content, /Wrote .*note/);
+      assert.match(body.messages.at(-1).content, /Permission denied/);
+    }
+    res.end(JSON.stringify({ choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message }] }));
+  }, ["--mode", "auto"]);
+  send({ id: 8, method: "session/new", params: { cwd: tmpdir(), mcpServers: [] } });
+  assert.match((await next(true)).error.message, /workspace privileges/);
+  prompt(9, "try tools");
+  let approvals = 0;
+  for (;;) {
+    const msg = await next();
+    if (msg.id === 9) break;
+    if (msg.method !== "session/request_permission") continue;
+    assert.match(msg.params.toolCall.title, /printf command/);
+    send({ id: msg.id, result: { outcome: { outcome: "cancelled" } } });
+    approvals++;
+  }
+  assert.equal(approvals, 1);
+  assert.equal(round, 2);
 });
 
 test("ACP streams text, interrupts a blocked turn and preserves prior history", { timeout: 8000 }, async t => {

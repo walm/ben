@@ -71,7 +71,8 @@ priv fn editor_dispatch(o: Options, mut client: EditorConnection, msg: RpcMessag
         if !path.starts_with("/") || path.contains("\0") { return rpc_error(id, -32602, "Expected absolute cwd") }
         let cwd = std.sys.Fs.resolve(path) ?? return rpc_error(id, -32602, "Unknown workspace")
         if !plugin_dir(cwd) { return rpc_error(id, -32602, "Expected workspace directory") }
-        if cwd != std.sys.Fs.resolve(".")? && (o.trust || o.yes || !o.pre_bash_hook.is_empty()) {
+        let privileged = o.trust || auto_allows(approval_mode(o), "write") || !o.pre_bash_hook.is_empty()
+        if cwd != std.sys.Fs.resolve(".")? && privileged {
             return rpc_error(id, -32602, "Launch Ben in this workspace to apply workspace privileges")
         }
         let servers = params.opt_field("mcpServers") ?? return rpc_error(id, -32602, "Invalid mcpServers")

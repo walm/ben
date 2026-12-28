@@ -136,12 +136,15 @@ class TerminalTest(unittest.TestCase):
         quit_chat()
 
     def test_approval_mode_on_status_bar(self):
-        labels = rb"ask before changes|auto-approve|read only"
-        red = rb"\x1b\[(?:1;)?31m *auto-approve *\x1b\[0m"
+        labels = rb"ask before changes|auto edits|full|read only"
+        red = rb"\x1b\[31mfull\x1b\[0m"
+        amber = rb"\x1b\[33mauto edits\x1b\[0m"
+        cycle = [b"ask before changes", b"auto edits", b"full"]
         for args, color, mode in [
             ((), True, b"ask before changes"),
-            (("--yes",), True, b"auto-approve"),
-            (("--yes",), False, b"auto-approve"),
+            (("--mode", "auto"), True, b"auto edits"),
+            (("--mode", "full"), True, b"full"),
+            (("--yes",), False, b"full"),
             (("--yes", "--read-only"), True, b"read only"),
         ]:
             with self.subTest(args=args, color=color):
@@ -150,25 +153,28 @@ class TerminalTest(unittest.TestCase):
                 banner, _, prompt = self.startup.partition(EDITING)
                 self.assertNotRegex(banner, labels)
                 self.assertEqual(b"Shift+Tab" in prompt, mode != b"read only")
-                other = {b"ask before changes": b"auto-approve",
-                         b"auto-approve": b"ask before changes",
-                         b"read only": b"read only"}[mode]
-                for keys, expected in [(b"", mode), (b"\x1b[Z", other), (b"\x1b[Z", mode)]:
-                    frame = send(keys, b"fixture-model") if keys else prompt
+                for step in range(4):
+                    expected = mode if mode == b"read only" else cycle[(cycle.index(mode) + step) % 3]
+                    frame = send(b"\x1b[Z", b"fixture-model") if step else prompt
                     status = frame.rpartition(b"\r\n")[2]
                     plain = re.sub(rb"\x1b\[[0-9;]+m", b"", status)
                     self.assertRegex(plain.decode(), rf"^  {expected.decode()} +· +fixture-model")
                     self.assertEqual(re.findall(labels, status), [expected])
-                    if color and expected == b"auto-approve":
-                        self.assertRegex(status, red)
-                    else:
-                        self.assertNotRegex(status, red)
+                    self.assertEqual(bool(re.search(red, status)), color and expected == b"full")
+                    self.assertEqual(bool(re.search(amber, status)), color and expected == b"auto edits")
                     if not color:
                         self.assertEqual(status, plain)
-                if mode == b"auto-approve" and color:
+                if mode == b"full" and color:
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 35, 0, 0))
                     self.assertRegex(send(b"\x03", mode, new_prompt=True), red)
                 quit_chat()
+
+    def test_auto_enables_file_tools_for_the_chat(self):
+        send, quit_chat, _ = self.terminal(self.fixture(read_only=False))
+        self.assertNotIn(b"write", send(b"/tools\r", b"fixture-model", new_prompt=True))
+        self.assertIn(b"write", send(b"\x1b[Z/tools\r", b"auto edits", new_prompt=True))
+        self.assertIn(b"write", send(b"\x1b[Z/tools\r", b"full", new_prompt=True))
+        quit_chat()
 
     def test_help_commands_and_shortcuts(self):
         for color in [True, False]:

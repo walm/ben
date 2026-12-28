@@ -10,9 +10,20 @@ Ben shows the command or proposed file contents before asking for approval. A `�
 - Press **Enter** with an empty answer to deny it.
 - Press **Esc** in chat to stop the turn.
 
-Press **Shift+Tab** at the prompt or during a turn to switch between **ask before changes** and **auto-approve**, even if you started with `--yes`. The new mode applies to future requests until you switch again or exit Ben. Any question already on screen still needs your answer. Read-only sessions and read-only skills stay locked.
+Choose an approval mode at startup or press **Shift+Tab** at the prompt or during a turn. The shortcut cycles through Ask, Auto edits and Full. It changes how Ben handles future requests. A pending question still requires your answer.
 
-**By default an approved Bash command has your account’s filesystem and network access.** Bash receives a small allowlist of shell variables. The write sandbox still permits reads and network access. Use `--yes` only with tasks and projects you trust. Without a terminal, Ben denies model requests to write files or run shell commands unless you specify `--yes`.
+| Start with | Native writes and edits | Model-requested Bash |
+| --- | --- | --- |
+| `ben --mode ask` (default) | Ask for each change | Ask |
+| `ben --mode auto` | Allow workspace file changes automatically | Ask |
+| `ben --mode full` or `ben -y` | Allow automatically | Allow automatically |
+| `ben --read-only` | Disabled | Disabled |
+
+Auto edits enables Ben’s file tools for this chat. If you switch during a turn, newly enabled tools become available on the next prompt. You can turn them off with `/tools disable files`. Full pre-approves the enabled tools. For a fresh chat with both file edits and Bash pre-approved, use `ben --files --mode full`.
+
+The same rules apply to [code mode](code-mode.md). Read-only sessions stay locked. Inspection skills temporarily lock the mode for the duration of the task. Approval modes are never saved in settings.
+
+**By default an approved Bash command has your account’s filesystem and network access.** Bash receives a small allowlist of shell variables. The write sandbox still permits reads and network access. Use Full only with tasks and projects you trust. Without a terminal, Ben denies requests that still require your approval.
 
 ## Choose a tool set
 
@@ -21,7 +32,7 @@ Press **Shift+Tab** at the prompt or during a turn to switch between **ask befor
 | `--files` | Add `list`, `read`, literal `search`, `write` and exact-match `edit`. |
 | `--read-only` | Allow file inspection while disabling shell and file mutations, even with `--yes`. |
 | `--code-mode` | Add [code mode](code-mode.md) and the file tools allowed by the current policy. |
-| `--yes` | Pre-approve shell commands and file mutations for this invocation. |
+| `-y`, `--yes` | Same as `--mode full` for this invocation. |
 | `--sandbox` | Restrict Bash writes to the workspace with macOS sandbox-exec or Linux bubblewrap. |
 | `--worktree` | Start in a detached Git worktree at HEAD. |
 | `--pre-bash-hook PATH` | Let a trusted executable veto shell commands. |

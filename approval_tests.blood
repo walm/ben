@@ -45,13 +45,26 @@ test "approval shortcuts describe what Enter will do and return to the answer" {
     assert approval_decision("deny", false).contains("Denied")
 }
 
+test "Auto approves native mutations but still prompts for Bash inside and outside code mode" {
+    for name in ["write", "edit"] {
+        assert !auto_allows(.Ask, name) && auto_allows(.Auto, name) && auto_allows(.Full, name)
+        assert !auto_allows(.ReadOnly, name)
+        assert has_approval_preview(.Ask, name) && !has_approval_preview(.Auto, "code → $name")
+    }
+    assert auto_allows(.Full, "bash") && !auto_allows(.Auto, "bash")
+    assert !auto_allows(.Full, "unknown") && !auto_allows(.Auto, "unknown")
+    assert has_approval_preview(.Auto, "bash") && has_approval_preview(.Auto, "code → bash")
+    assert !has_approval_preview(.Full, "code → bash") && !has_approval_preview(.Auto, "read")
+}
+
 test "switching to auto shows the next mode alongside the pending question" {
     let panel = approval_input(79, "", true, .Auto)
     assert panel.contains("Allow once? [y/N]") && panel.contains("  Deny")
-    assert panel.contains("Next actions · \x1b[31mauto-approve\x1b[0m")
+    assert panel.contains("Next actions · \x1b[33mauto edits\x1b[0m")
+    assert approval_input(79, "", true, .Full).contains("Next actions · \x1b[31mfull\x1b[0m")
     for width in 12..100 {
         let input = approval_input(width, "yes", false, .Auto)
-        assert input.contains("[y/N]") && input.contains("auto-approve")
+        assert input.contains("[y/N]") && input.contains("auto edits")
         let body = input.split("\x1b")[0]
         for line in body.split("\r\n") { assert std.text.str_width(line) <= width }
     }

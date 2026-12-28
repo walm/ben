@@ -33,7 +33,7 @@ Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/pr
 
 These are local commands. They work without Git or a provider. Ben records its direct `write` and `edit` calls, including any successful ones before a script fails. All changes to the same file in one prompt count as a single edit. Bash, external tools and separate worker worktrees are outside this history. Undo leaves any new parent directories in place.
 
-Ben checks the contents and paths of all affected files first. If you have edited a file since, it reports a conflict and leaves the turn intact. You can inspect the difference before deciding how to reconcile the changes. Read-only mode blocks undo and redo. Piped chat requires explicit `--yes` for either action.
+Ben checks the contents and paths of all affected files first. If you have edited a file since, it reports a conflict and leaves the turn intact. You can inspect the difference before deciding how to reconcile the changes. Read-only mode blocks undo and redo. Piped chat requires Full mode for either action.
 
 Ben keeps up to 32 turns or 8 MiB of file snapshots per conversation. A single turn can change up to 128 distinct files within that limit. Saved chats keep the original and updated text in `edits.json` beside the transcript. Treat that directory as private. Use `--no-session` for in-memory history that ends with the chat. `/new` starts a fresh stack, and `/resume` restores the selected conversation’s stack.
 
@@ -81,7 +81,7 @@ Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order.
 
 ## Read the status bar
 
-The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben highlights **auto-approve** in red. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.
+The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.
 
 **ctx** shows the last completed request's input and output tokens combined. **tok/s** measures output tokens per second, including time to first token and excluding local tool execution. A dash means no measurement is available. See [Context, usage and recovery](reliability.md) for context limits, warnings and spending controls.
 

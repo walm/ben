@@ -53,7 +53,7 @@ test "approval comes first even when the status bar has to drop metrics" {
         model: "model", tags: "sandbox · code mode · workers",
         metrics: Metrics { context: 12345, speed: "25.6", elapsed_ms: 432, cost: "0.01" },
     }
-    for mode in [ApprovalMode.Ask, ApprovalMode.Auto, ApprovalMode.ReadOnly] {
+    for mode in [ApprovalMode.Ask, ApprovalMode.Auto, ApprovalMode.Full, ApprovalMode.ReadOnly] {
         ui.mode = mode
         let label = mode_label(mode)
         for width in 0..128 {
@@ -66,15 +66,17 @@ test "approval comes first even when the status bar has to drop metrics" {
     }
 }
 
-test "red applies only to auto-approve, and read-only skills take precedence" {
-    let o = Options { yes: true }
+test "full is red, auto is amber and read-only skills take precedence" {
+    let o = Options { mode: .Full }
     assert approval_mode(Options {}) is .Ask
-    assert approval_mode(o, "/build run tests") is .Auto
+    assert approval_mode(o, "/build run tests") is .Full
     for task in ["/review test", "/plan", "$$design layout"] {
         assert approval_mode(o, task) is .ReadOnly
     }
     let ui = EditorUi { model: "model", mode: approval_mode(o), color: true }
-    assert status_line(ui, 60).starts_with("  \x1b[31mauto-approve\x1b[0m")
+    assert status_line(ui, 60).starts_with("  \x1b[31mfull\x1b[0m")
+    ui.mode = .Auto
+    assert status_line(ui, 60).starts_with("  \x1b[33mauto edits\x1b[0m")
     ui.color = false
     assert !status_line(ui, 60).contains("\x1b")
     ui.color = true

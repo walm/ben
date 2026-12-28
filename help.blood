@@ -69,7 +69,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "@", hint: "Files · ↑↓ select · Tab/Enter insert · Esc close" },
         Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
         Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline" },
-        Suggestion { value: "Shift+Tab", hint: "Toggle auto-approve for future actions" },
+        Suggestion { value: "Shift+Tab", hint: "Cycle ask → auto edits → full" },
         Suggestion { value: "Ctrl+C", hint: "Clear the draft or stop a running turn" },
         Suggestion { value: "Enter", hint: "Queue a follow-up while Ben works" },
         Suggestion { value: "Esc", hint: "Close a menu or stop a running turn" },

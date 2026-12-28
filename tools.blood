@@ -46,7 +46,7 @@ pub fn offered(tools: Vec<Tool>, name: str) -> bool {
 
 // Never take an approval from piped input, a JSON client or the model.
 priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Stdio, std.sys.Env } {
-    if o.yes { return true }
+    if auto_allows(approval_mode(o), name) { return true }
     if o.interactive { return turn_approval(name, details) }
     if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
     let color = std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
@@ -155,7 +155,7 @@ priv fn run_bash(command: str, o: Options) -> Outcome
 }
 
 test "read only tools exclude shell, writers and recursion" {
-    let tools = local_tools(Options { read_only: true, yes: true, code: true })
+    let tools = local_tools(Options { read_only: true, mode: .Full, code: true })
     assert tools.len() == 3
     for tool in tools {
         assert inspection(tool.name)

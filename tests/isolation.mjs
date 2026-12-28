@@ -52,6 +52,16 @@ test("remembered trust checks the current directory identity and respects --no-c
   assert.ok(!run(["prompt"]).stdout.includes(marker));
 });
 
+test("auto mode never grants piped chat commands full privileges", t => {
+  const { cwd, run, env } = fixture(t);
+  const input = "!echo shell > blocked\n/sandbox off\n/tools enable subagent --save\n/mcp remove demo\n/q\n";
+  const result = run(["--mode", "auto"], input);
+  assert.equal(result.status, 0);
+  assert.equal((result.stderr.match(/require --yes/g) || []).length, 4);
+  assert.ok(!existsSync(join(cwd, "blocked")));
+  assert.ok(!existsSync(join(env.BEN_HOME, "settings.json")));
+});
+
 test("hook gets exact Bash command on stdin and can veto even automatic approval", t => {
   const { root, cwd, run } = fixture(t);
   const hook = join(root, "command check");

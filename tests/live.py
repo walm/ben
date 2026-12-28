@@ -38,14 +38,17 @@ def call(name, **args):
 
 prompt = last["content"]
 if last["role"] == "tool":
-    msg = answer("Result received.")
+    if messages[-3]["content"] == "edit and run":
+        msg = call("bash", command="echo shell > greeting.txt")
+    else:
+        msg = answer("Result received.")
 else:
     if prompt in {"first", "propose", "stall"} or prompt.endswith("\n\nreview fixture"):
         Path("waiting").touch()
         until = time.monotonic() + 10
         while not Path("release").exists() and time.monotonic() < until:
             time.sleep(.01)
-    if prompt in {"propose", "allow"}:
+    if prompt in {"propose", "allow", "edit and run"}:
         msg = call("write", path="result.txt", content="changed")
     elif prompt.startswith('Read @"'):
         Path("initial-request.json").write_text(json.dumps(request))
@@ -108,10 +111,11 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_shift_tab_switches_back_to_ask_before_a_live_write(self):
-        self.send(b"pro\x1b[Z", b"auto-approve")
+        self.send(b"pro\x1b[Z", b"auto edits")
         active = self.send(b"pose\r", b"Esc stop")
-        self.assertRegex(active.decode(), r"\r\n  auto-approve +· +Working")
+        self.assertRegex(active.decode(), r"\r\n  auto edits +· +Working")
         self.wait_for("waiting")
+        self.send(b"\x1b[Z", b"full")
         switched = self.send(b"\x1b[Z", b"ask before changes")
         self.assertRegex(switched.decode(), r"\r\n  ask before changes +· +Working")
         (self.root / "release").touch()
@@ -124,11 +128,12 @@ class LiveTest(unittest.TestCase):
     def test_shift_tab_enables_auto_approval_without_losing_follow_up(self):
         self.send(b"propose\r", b"Esc stop")
         self.wait_for("waiting")
-        self.send(b"follow up\x1b[Z", b"auto-approve")
+        self.send(b"follow up\x1b[Z", b"auto edits")
         (self.root / "release").touch()
-        frame = self.send(b"", b"auto-approve", new_prompt=True)
+        frame = self.send(b"", b"auto edits", new_prompt=True)
         self.assertNotIn(b"Allow once?", frame)
         self.assertEqual((self.root / "result.txt").read_text(), "changed")
+        self.send(b"\x1b[Z", b"full")
         self.send(b"\x1b[Z", b"ask before changes")
         self.send(b"\r", b"fixture-model", new_prompt=True)
         self.assertEqual(self.requests()[-1]["content"], "follow up")
@@ -136,25 +141,39 @@ class LiveTest(unittest.TestCase):
 
     def test_shift_tab_does_not_answer_a_pending_approval(self):
         self.send(b"allow\r", b"Allow once?")
-        pending = self.send(b"\x1b[Z", b"auto-approve")
+        pending = self.send(b"\x1b[Z", b"auto edits")
         self.assertIn(b"Allow once?", pending)
-        self.send(b"\r", b"auto-approve", new_prompt=True)
+        self.send(b"\r", b"auto edits", new_prompt=True)
         self.assertFalse((self.root / "result.txt").exists())
         self.assertIn("Permission denied", self.requests()[1]["content"])
         self.send(b"allow\r", b"fixture-model", new_prompt=True)
         self.assertEqual((self.root / "result.txt").read_text(), "changed")
         self.quit_chat()
 
+    def test_auto_edits_still_ask_for_bash_and_full_only_applies_after_answering(self):
+        self.send(b"\x1b[Z", b"auto edits")
+        frame = self.send(b"edit and run\r", b"Allow once?")
+        self.assertIn(b"Bash command", frame)
+        self.assertEqual((self.root / "result.txt").read_text(), "changed")
+        pending = self.send(b"\x1b[Z", b"full")
+        self.assertIn(b"Allow once?", pending)
+        self.send(b"\r", b"full", new_prompt=True)
+        self.assertFalse((self.root / "greeting.txt").exists())
+        self.assertIn("Permission denied", self.requests()[2]["content"])
+        self.send(b"preview\r", b"full", new_prompt=True)
+        self.assertEqual((self.root / "greeting.txt").read_text(), "last\n")
+        self.quit_chat()
+
     def test_read_only_skill_locks_then_restores_approval_mode(self):
-        self.send(b"\x1b[Z", b"auto-approve")
+        self.send(b"\x1b[Z", b"auto edits")
         self.send(b"/review review fixture\r", b"read only")
         self.wait_for("waiting")
         frame = self.send(b"draft\x1b[Z", b"draft")
         self.assertIn(b"read only", frame)
-        self.assertNotIn(b"auto-approve", frame)
+        self.assertNotIn(b"auto edits", frame)
         (self.root / "release").touch()
-        self.send(b"", b"auto-approve", new_prompt=True)
-        self.send(b"\x03", b"auto-approve", new_prompt=True)
+        self.send(b"", b"auto edits", new_prompt=True)
+        self.send(b"\x03", b"auto edits", new_prompt=True)
         self.quit_chat()
 
     def test_queue_and_preserve_unsubmitted_draft(self):
@@ -249,7 +268,7 @@ class LiveTest(unittest.TestCase):
         (self.root / "release").touch()
         self.send(b"", b"Allow once?")
         frame = self.send(b"\x1b[200~yes\r\x1b[Z\x1b[201~\r", b"ask before changes", new_prompt=True)
-        self.assertNotIn(b"auto-approve", frame)
+        self.assertNotIn(b"auto edits", frame)
         self.assertFalse((self.root / "result.txt").exists())
         self.assertIn("Permission denied", self.requests()[1]["content"])
         self.assertEqual(self.requests()[-1]["content"], "y")

@@ -32,7 +32,7 @@ test "composer uses grapheme boundaries for movement and deletion" {
     }
 }
 
-test "Shift+Tab toggles approvals without changing the draft or cursor" {
+test "Shift+Tab cycles approvals without changing the draft or cursor" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []
@@ -43,12 +43,15 @@ test "Shift+Tab toggles approvals without changing the draft or cursor" {
             assert ui.mode is .Auto
             std.sys.Stdio.Capture.feed_text("/mo${key}\t\r")
             assert edit_line("❯ ", mut history, mut ui) == .Some("/model")
+            assert ui.mode is .Full
+            std.sys.Stdio.Capture.feed_text("again$key\r")
+            assert edit_line("❯ ", mut history, mut ui) == .Some("again")
             assert ui.mode is .Ask
         }
     }
 }
 
-test "pasting a shortcut or typing Z cannot enable auto-approve" {
+test "pasting a shortcut or typing Z cannot change approvals" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = []

@@ -13,22 +13,11 @@ priv struct EditorUi {
     plain: bool = false,
 }
 
-@derive(Copy, Eq)
-priv enum ApprovalMode { Ask, Auto, ReadOnly }
-
-priv fn approval_mode(o: Options, task: str = "") -> ApprovalMode {
-    if o.read_only { return .ReadOnly }
-    if task.starts_with("/") || task.starts_with("$") {
-        let (name, _) = split_command(task[1..].clone())
-        if read_only_skill(name) { return .ReadOnly }
-    }
-    if o.yes { .Auto } else { .Ask }
-}
-
 priv fn mode_label(mode: ApprovalMode) -> str {
     match mode {
         .Ask => "ask before changes"
-        .Auto => "auto-approve"
+        .Auto => "auto edits"
+        .Full => "full"
         .ReadOnly => "read only"
     }
 }
@@ -36,7 +25,8 @@ priv fn mode_label(mode: ApprovalMode) -> str {
 priv fn switch_approval(mode: ApprovalMode) -> ApprovalMode {
     match mode {
         .Ask => .Auto
-        .Auto => .Ask
+        .Auto => .Full
+        .Full => .Ask
         .ReadOnly => .ReadOnly
     }
 }
@@ -102,7 +92,8 @@ priv fn mode_badge(mode: ApprovalMode, width: u64, color: bool) -> (str, u64) {
     if width == 0 { return ("", 0) }
     let text = fit_row(mode_label(mode), width)
     let free = width - std.text.str_width(text)
-    let label = tint(text, if mode is .Auto { "31" } else { "2" }, color)
+    let style = match mode { .Full => "31", .Auto => "33", _ => "2" }
+    let label = tint(text, style, color)
     (label, free)
 }
 

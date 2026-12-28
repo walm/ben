@@ -140,6 +140,32 @@ test("a non-interactive write requires explicit approval", async t => {
   done();
 });
 
+test("auto mode gives the model guarded file edits and denies non-interactive Bash", async t => {
+  const { cwd, ben, done } = await fixture(t, [
+    body => {
+      assert.ok(toolNames(body).includes("write"));
+      return call("write", { path: "note", content: "updated" });
+    },
+    body => {
+      assert.match(result(body, "write"), /note/);
+      return call("write", { path: ".env", content: "blocked" });
+    },
+    body => {
+      assert.match(result(body, "write"), /protected/);
+      return call("bash", { command: "echo ran > blocked" });
+    },
+    body => {
+      assert.match(result(body, "bash"), /denied/i);
+      return answer("Done");
+    },
+  ]);
+  assert.equal(await ben(["--mode", "auto", "-p", "Try tools"], "yes\n"), "Done");
+  assert.equal(readFileSync(join(cwd, "note"), "utf8"), "updated");
+  assert.ok(!existsSync(join(cwd, ".env")));
+  assert.ok(!existsSync(join(cwd, "blocked")));
+  done();
+});
+
 test("read-only blocks unadvertised shell calls even with automatic approval", async t => {
   const { cwd, ben, done } = await fixture(t, [
     body => {

@@ -183,7 +183,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     fails { std.sys.IoError } {
     let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode }
     defer {
-        if !(p.mode is .ReadOnly) { o.yes = p.mode is .Auto }
+        set_mode(mut o, p.mode)
         clear_panel(mut p)
         leave_page(mut p)
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
@@ -254,7 +254,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 // child. Consume type-ahead as a draft before *showing* the
                 // confirmation. Only subsequent keystrokes can approve it.
                 if msg.kind == "approval" {
-                    let automatic = p.mode is .Auto
+                    let automatic = auto_allows(p.mode, msg.name)
                     while input_ready(0)? {
                         if poll_keys(mut f, mut p.mode)? == "cancel" {
                             child.close_stdin()
@@ -265,9 +265,9 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                         }
                     }
                     if p.stopped { continue }
-                    // A request received in ask mode always gets its own
+                    // A request that needed approval still gets its own
                     // decision, even if Shift+Tab arrived with type-ahead.
-                    if automatic && p.mode is .Auto {
+                    if automatic && auto_allows(p.mode, msg.name) {
                         child.write_all("allow\n")?
                         paint = 0
                         continue
@@ -293,8 +293,8 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     let active = o.clone()
     active.interactive = true
     // Let the terminal decide each request with the current setting. A
-    // worker that inherited --yes could not be switched back mid-turn.
-    active.yes = false
+    // worker inheriting Auto or Full could bypass a mid-turn revocation.
+    active.mode = .Ask
     let child = start_turn(active, text, session)?
     let mode = approval_mode(o, text)
     let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode) catch {

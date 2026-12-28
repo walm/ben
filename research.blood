@@ -21,7 +21,7 @@ priv fn worker_options(o: Options) -> Options {
     let write = writable_worker(o)
     Options {
         action: "run", worker_job: true, ephemeral: true, clean: true,
-        files: true, read_only: !write, yes: write, json: true, stream: false,
+        files: true, read_only: !write, mode: if write { .Auto } else { .Ask }, json: true, stream: false,
         workers: o.worker_depth > 1, worker_depth: o.worker_depth.saturating_sub(1),
         parallelism: o.parallelism, turns: std.num.min(o.turns, 5),
         provider: o.provider.clone(), model: o.model.clone(), account: o.account,
@@ -104,15 +104,16 @@ priv fn run_worker(o: Options, assignment: str, dir: str, env: Vec<str>) -> (Out
 }
 
 test "worker capabilities are bounded and subagents cannot escape a spending limit" {
-    let o = Options { workers: true, worker_writes: true, trust: true, yes: true, code: true,
+    let o = Options { workers: true, worker_writes: true, trust: true, mode: .Full, code: true,
         worker_depth: 2, effort: "high", account: 3, pre_bash_hook: "/hook", interactive: true }
     let worker = worker_options(o)
+    assert worker.mode is .Auto && !auto_allows(worker.mode, "bash")
     assert !worker.trust && !worker.interactive && !worker.code && worker.clean && worker.ephemeral
     assert worker.account == 3 && worker.effort == "high" && worker.pre_bash_hook.is_empty()
     assert offered(available(worker), "write") && !offered(available(worker), "bash")
     assert offered(available(worker), "subagent")
     let nested = worker_options(worker)
-    assert nested.read_only && !nested.yes && !can_delegate(nested)
+    assert nested.read_only && nested.mode is .Ask && !can_delegate(nested)
     assert !offered(available(nested), "subagent")
     o.read_only = true
     assert worker_options(o).read_only

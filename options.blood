@@ -1,5 +1,8 @@
 namespace ben
 
+@derive(Copy, Eq, std.Json)
+pub enum ApprovalMode { Ask, Auto, Full, ReadOnly }
+
 @derive(std.Json)
 pub struct Options {
     // Set only for a supervised turn. No credentials travel in Options.
@@ -45,7 +48,7 @@ pub struct Options {
     code: bool = false,
     workers: bool = false,
     trust: bool = false,
-    yes: bool = false,
+    mode: ApprovalMode = .Ask,
     read_only: bool = false,
     json: bool = false,
     stream: bool = true,
@@ -118,7 +121,8 @@ Ben  ·  terminal coding agent
   --worker-depth N              Worker levels (1–3, default 1)
   --parallelism N               Concurrent workers (1–4, default 2)
   --code-mode                   Enable JavaScript over the tool set
-  -y, --yes                     Approve shell commands and writes automatically
+  --mode ask|auto|full          Ask (default), auto edits, or full approval
+  -y, --yes                     Same as --mode full
   --json                        Emit JSON lines with -p, run or each
   --no-stream                   Display complete responses in chat and JSON mode
   -h, --help                    Show this page
@@ -133,9 +137,18 @@ pub fn options() -> Options needs { std.sys.Env } {
     }
 }
 
+// An inspection-only skill must not change the mode of the next task.
+// Entering Auto makes native edits available without enabling them globally.
+priv fn set_mode(mut o: Options, mode: ApprovalMode) {
+    if o.read_only || mode is .ReadOnly { return }
+    if mode is .Auto && !(o.mode is .Auto) { o.files = true }
+    o.mode = mode
+}
+
 pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     let i: u64 = 0
     let jobs = false
+    let requested: Option<ApprovalMode> = .None
     while i < args.len() {
         let arg = args[i].clone()
         i += 1
@@ -168,7 +181,20 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--no-stream" => o.stream = false
             "--no-session" => o.ephemeral = true
             "--no-config" => o.clean = true
-            "-y" | "--yes" => o.yes = true
+            "-y" | "--yes" | "--mode" => {
+                let mode = if arg == "--mode" {
+                    if i == args.len() || flag(args[i]) { return "Missing value for --mode." }
+                    i += 1
+                    match args[i - 1] {
+                        "ask" => ApprovalMode.Ask
+                        "auto" => ApprovalMode.Auto
+                        "full" => ApprovalMode.Full
+                        _ => return "Choose --mode ask, auto or full."
+                    }
+                } else { ApprovalMode.Full }
+                if requested is .Some(previous) && mode != previous { return "Conflicting approval modes. Choose one." }
+                requested = .Some(mode)
+            }
             "--read-only" => o.read_only = true
             "-c" | "--continue" => o.resume = "latest"
             "chat" | "doctor" | "sessions" | "prompt" | "skills" | "trust" | "untrust" | "stats" | "acp" => o.action = arg.clone()
@@ -300,6 +326,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     if o.ephemeral && o.resume != "" { return "Cannot resume with --no-session." }
     if o.turns == 0 || o.turns > 200 { return "--max-turns must be between 1 and 200." }
     if o.system != "" && o.prompt_file != "" { return "Choose one base prompt." }
+    if requested is .Some(mode) { set_mode(mut o, mode) }
     if o.code || o.read_only { o.files = true }
     let default_model = match o.provider {
         "chatgpt" => "auto",
@@ -363,6 +390,32 @@ test "flags work on either side of the prompt and scope keys by endpoint" {
     assert o.action == "run" && o.code && o.files && o.resume == "latest"
     assert key_name(o) == "BEN_API_KEY"
     assert api_url(o) == "http://localhost/v1/chat/completions"
+}
+
+test "approval flags keep read-only locked and both yes aliases select full" {
+    let o = Options {}
+    assert parse_options(mut o, ["--mode", "auto", "-p", "write"]) == ""
+    assert approval_mode(o) is .Auto && offered(local_tools(o), "edit")
+    assert parse_options(mut o, ["--mode", "ask"]) == "" && approval_mode(o) is .Ask
+    let full: Vec<Vec<str>> = [["--yes"], ["-y"], ["--mode", "full"]]
+    for flags in full {
+        assert parse_options(mut o, flags) == ""
+        assert approval_mode(o) is .Full
+    }
+    let locked_args: Vec<Vec<str>> = [["--read-only", "--mode", "auto"], ["-y", "--read-only"]]
+    for flags in locked_args {
+        let locked = Options {}
+        assert parse_options(mut locked, flags) == ""
+        assert approval_mode(locked) is .ReadOnly
+        assert !offered(local_tools(locked), "write")
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["--mode"], ["--mode", "unsafe"], ["--mode", "--yes"],
+        ["--mode", "auto", "-y"], ["-y", "--mode", "ask"],
+    ]
+    for flags in invalid {
+        assert !parse_options(mut o, flags).is_empty()
+    }
 }
 
 test "malformed calls are rejected before the first turn" {

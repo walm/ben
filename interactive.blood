@@ -51,7 +51,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
-    if !std.sys.Stdio.is_tty(0) && !o.yes {
+    if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) {
         let (verb, _) = split_command(rest)
         if command == "/sandbox" || (command == "/prompt" && verb == "file") || command == "/image" {
             return event(o, "error", "Piped file and sandbox controls require --yes.")
@@ -68,7 +68,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             let inspect = if command == "/mcp" {
                 verb == "servers" || verb == "list" || verb == "reload" || verb == "refresh" || verb == "help"
             } else { verb == "info" || verb == "list" }
-            if !std.sys.Stdio.is_tty(0) && !o.yes && !verb.is_empty() && !inspect {
+            if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && !inspect {
                 return event(o, "error", "Piped integration commands require --yes.")
             }
             return respond(o, integration_command(o, command[1..], rest)?)
@@ -103,7 +103,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 return event(o, "error", "Use /diff [--redo], /undo or /redo.")
             }
             if !preview && o.read_only { return event(o, "error", "File changes disabled in read-only mode.") }
-            if !preview && !std.sys.Stdio.is_tty(0) && !o.yes {
+            if !preview && !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) {
                 return event(o, "error", "Piped undo and redo require --yes.")
             }
             let action = if rest == "--redo" { "preview" } else { command.clone() }
@@ -137,7 +137,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         _ => {
             if text.starts_with("!") {
                 if o.read_only { return event(o, "error", "Shell disabled in read-only mode.") }
-                if !std.sys.Stdio.is_tty(0) && !o.yes { return event(o, "error", "Piped commands require --yes.") }
+                if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) { return event(o, "error", "Piped commands require --yes.") }
                 return respond(o, shell(text[1..].clone(), o))
             }
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
@@ -201,7 +201,7 @@ pub fn chat(mut o: Options) -> u8
             item
         } else {
             let input = edit_line(prompt, mut history, mut ui, move pending) ?? break
-            if rich && !o.read_only { o.yes = ui.mode is .Auto }
+            if rich { set_mode(mut o, ui.mode) }
             pending = Followups {}
             input
         }

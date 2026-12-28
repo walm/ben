@@ -55,6 +55,17 @@ class CodeModeTest(unittest.TestCase):
         self.assertIn(b"Permission denied", denied.stderr)
         self.assertFalse((self.root / "blocked.txt").exists())
 
+    def test_auto_mode_allows_native_writes_and_edits_but_denies_piped_bash(self):
+        code = """await tools.write({path:"note", content:"old"})
+                  await tools.edit({path:"note", oldText:"old", newText:"edited"})
+                  return await tools.bash({command:"echo ran > blocked"})"""
+        result = subprocess.run([BEN, "--mode", "auto", "code", code], input=b"yes\n",
+                                capture_output=True, timeout=TIMEOUT, **self.options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Permission denied", result.stderr)
+        self.assertEqual((self.root / "note").read_text(), "edited")
+        self.assertFalse((self.root / "blocked").exists())
+
     def test_promise_all_serializes_nested_requests_and_keeps_replies_private(self):
         code = '''const data = await Promise.all(["a", "b"].map(path => tools.read({path})));
                   text(data[0].length); return data[1];'''

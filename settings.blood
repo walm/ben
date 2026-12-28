@@ -96,6 +96,6 @@ test "saved settings exclude permissions and workers can opt out" {
         assert !std.json.encode(defaults).contains("trust")
         let opts = Options {}
         assert configure(mut opts, ["--no-config", "--read-only", "-p", "-"])? == ""
-        assert opts.read_only && !opts.yes && !opts.workers
+        assert opts.read_only && opts.mode is .Ask && !opts.workers
     }
 }
