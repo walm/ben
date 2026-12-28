@@ -25,7 +25,7 @@ printf '%s\n' main.blood options.blood | ben each 'Find a missing test for {}'
 git ls-files -z '*.blood' | ben each -0 -j 3 --json 'Review {} and cite line numbers'
 ```
 
-Ben substitutes each `{}` in the prompt with the item as a JSON string. With no placeholder, Ben appends the quoted item. Use `-0` or `--null` for NUL-separated paths containing newlines. Ben preserves spaces and duplicates.
+Ben substitutes each `{}` in the prompt with the item as a JSON string. With no placeholder, Ben appends the quoted item. Use `-0` or `--null` for NUL-separated items, including multiline text. Ben preserves spaces and duplicates. File tools still reject paths containing control characters, colons or backslashes.
 
 - Set `-j`, `--jobs` or `--parallelism` to 1–4 concurrent workers. The default is two. Each worker gets up to five model calls and five minutes. Use `--max-turns` to lower the call limit. Batches do not support nested workers, resuming or `--max-cost`.
 - Ben checks the entire input before starting. The limits are 1 MiB of UTF-8 input, 64 KiB per expanded assignment and 128 read-only items. Empty input is an error.
