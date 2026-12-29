@@ -288,6 +288,22 @@ class LiveTest(unittest.TestCase):
         self.assertFalse((self.root / "requests.jsonl").exists())
         self.quit_chat()
 
+    def test_idle_page_up_reopens_collapsed_output_without_changing_the_draft(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        done = self.send(b"!for i in {1..60}; do echo task-$i; done\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"[50 lines collapsed]", done)
+        self.send(b"my draft", b"my draft")
+        latest = self.send(b"\x1b[5~", b"Esc prompt")
+        self.assertIn(b"task-60", latest)
+        self.assertNotIn(b"task-1\r", latest)
+        first = self.send(b"\x1b[H", b"Esc prompt")
+        self.assertIn(b"task-1\r", first)
+        # A paste in the pager must not close it, edit or submit the draft.
+        self.send(b"\x1b[200~qignore\r\x1b[201~\x1b", b"\x1b[?1049l")
+        self.send(b" intact\r", b"fixture-model", new_prompt=True)
+        self.assertEqual([r["content"] for r in self.requests()], ["my draft intact"])
+        self.quit_chat()
+
     def test_progress_animation_and_scrollable_command_output(self):
         self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         pending = self.send(b"watch\r", b"Allow once?")

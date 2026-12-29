@@ -19,7 +19,7 @@ priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi, move ini
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files) ?? return .None
+    let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files, initial.recent) ?? return .None
     if input is .Some(value) {
         remember_input(mut history, value)
     }
@@ -274,7 +274,7 @@ priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
     true
 }
 
-priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, mut ui: EditorUi, mut c: Composer, mut files: FileMenu) -> Option<str>
+priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, mut ui: EditorUi, mut c: Composer, mut files: FileMenu, recent: str) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     c.index = history.len()
     let keys = KeyInput {}
@@ -331,6 +331,10 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 let seq = key_escape(mut keys)?
                 if seq == "shift-tab" { ui.mode = switch_approval(ui.mode); continue }
                 if file_key(mut files, mut c, seq) { picker = Picker {}; continue }
+                if (seq == "5~" || seq == "1;2A") && !recent.is_empty() {
+                    browse_recent(stdin, mut keys, recent, ui.color)?
+                    continue
+                }
                 if seq == "esc" {
                     picker = Picker { hidden: true }
                     continue
@@ -368,6 +372,8 @@ test "multiline display keeps logical lines and tracks the caret" {
 // A running turn owns the terminal. The approval editor is deliberately
 // separate from both the draft and the queue, including bracketed pastes.
 priv struct Followups {
+    // A single prompt can revisit the previous turn's bounded output.
+    recent: str = "",
     queue: Vec<str> = [],
     draft: Composer = Composer { index: 0 },
     files: FileMenu = FileMenu {},
