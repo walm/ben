@@ -206,7 +206,7 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
 
 // Leave each finished panel in the transcript once, in request order.
 // A fast job stays visible while its neighbors are still working.
-priv fn finish_panels(mut p: LivePane, ms: u64, stopped: bool = false) needs { std.sys.Stdio, std.sys.Tty } {
+priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopped: bool = false) needs { std.sys.Stdio, std.sys.Tty } {
     if p.jobs.is_empty() { return }
     let done: u64 = 0
     for i in 0..p.jobs.len() {
@@ -219,16 +219,12 @@ priv fn finish_panels(mut p: LivePane, ms: u64, stopped: bool = false) needs { s
     }
     let width = terminal_width(1)
     let text = ""
-    for job in p.jobs {
-        let lines = command_panel(job, width, COMMAND_ROWS + 3, p.state.markdown.color, ms)
-        text.push("${std.text.join(lines, "\n")}\n")
-        // Keep the full review path accessible even when the worker wrote
-        // more than ten lines or the terminal is narrower than the path.
-        if !job.worktree.is_empty() { text.push("  ${job.worktree}\n") }
+    p.command_shown = p.jobs[0].name == "bash"
+    let jobs = std.mem.replace(mut p.jobs, [])
+    for job in move jobs {
+        text.push(finish_panel(mut history, move job, width, p.state.markdown.color, ms))
     }
     render_live(mut p, text)
-    p.command_shown = p.jobs[0].name == "bash"
-    p.jobs.clear()
     p.has_output = false
     p.tool = ""
 }
@@ -264,7 +260,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
     if msg.kind == "command-end" && !p.jobs.is_empty() {
         complete_panel(mut p.jobs[0], ms, visible(msg.content))
         remember_output(mut p, "\n└─ ${p.jobs[0].status}\n")
-        finish_panels(mut p, ms)
+        finish_panels(mut p, mut f.panels, ms)
         return
     }
     if msg.kind == "job-done" || msg.kind == "job-failed" {
@@ -279,7 +275,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         complete_panel(mut p.jobs[index], ms, failure)
         let job = p.jobs[index]
         remember_output(mut p, "\n${job.name} · ${job.title}\n${visible(msg.content)}\n└─ ${job.status}\n")
-        finish_panels(mut p, ms)
+        finish_panels(mut p, mut f.panels, ms)
         return
     }
     if msg.kind == "delta" {
@@ -367,7 +363,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             }
             if action == "cancel" {
                 child.close_stdin()
-                finish_panels(mut p, now, true)
+                finish_panels(mut p, mut f.panels, now, true)
                 p.stopped = true
                 f.approval = false
                 f.queue.clear()

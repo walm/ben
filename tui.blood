@@ -9,6 +9,7 @@ priv struct EditorUi {
     mode: ApprovalMode = .Ask,
     skills: str = "",
     servers: Vec<str> = [],
+    panels: Vec<Suggestion> = [],
     color: bool = false,
     plain: bool = false,
 }
@@ -146,7 +147,11 @@ priv struct Picker {
 
 priv fn menu_options(p: Picker, c: Composer, ui: EditorUi) -> Vec<Suggestion> {
     if p.hidden || c.at != c.text.len() { return [] }
-    suggestions(c.text, ui.skills, ui.servers)
+    let matches = suggestions(c.text, ui.skills, ui.servers)
+    if c.text.starts_with("/expand ") {
+        for item in ui.panels { offer(mut matches, c.text, item.clone()) }
+    }
+    matches
 }
 
 // An exact command shows usage text. Only a visible list consumes the arrows.

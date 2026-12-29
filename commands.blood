@@ -35,6 +35,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/context", hint: "Show token limits, edits and instructions" },
         Suggestion { value: "/effort", alias: "/e", args: "[low|medium|high|default]", hint: "Set reasoning effort" },
         Suggestion { value: "/verbose", args: "[on|off]", hint: "Toggle live command panels" },
+        Suggestion { value: "/expand", args: "[number|list]", hint: "Show collapsed output" },
         Suggestion { value: "/sandbox", args: "[on|off]", hint: "Limit Bash writes to the workspace" },
         Suggestion { value: "/mcp", args: "<action>", hint: "Manage servers and tools · /mcp help" },
         Suggestion { value: "/image", alias: "/view", args: "[path|clear]", hint: "Attach an image to the next message" },
@@ -91,6 +92,7 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
         "/model" => options.push(Suggestion { value: "$word --list", hint: "List model choices" })
         "/models" => options.push(Suggestion { value: "$word --save", hint: "Pick a default for future chats" })
         "/diff" => options.push(Suggestion { value: "$word --redo", hint: "Preview the next redo" })
+        "/expand" => options.push(Suggestion { value: "$word list", hint: "List collapsed panels" })
         "/effort" => {
             for level in ["low", "medium", "high", "default"] {
                 options.push(Suggestion { value: "$word $level", hint: "Reasoning effort" })

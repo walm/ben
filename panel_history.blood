@@ -1,0 +1,63 @@
+namespace ben
+
+// Local to the terminal. Never serialize command output into a session or
+// send it back to a model when the user expands a panel.
+priv struct PanelHistory {
+    latest: u64 = 0,
+    items: Vec<CommandPanel> = [],
+}
+
+priv fn finish_panel(mut history: PanelHistory, move job: CommandPanel, width: u64, color: bool, ms: u64) -> str {
+    if row_count(job) > COMMAND_ROWS {
+        history.latest += 1
+        job.number = history.latest
+    }
+    let rows = command_panel(job, width, COMMAND_ROWS + 3, color, ms)
+    let text = "${std.text.join(rows, "\n")}\n"
+    // A worker's full review path must stay accessible even in a narrow terminal.
+    if !job.worktree.is_empty() { text.push("  ${job.worktree}\n") }
+    if job.number > 0 {
+        if history.items.len() >= 8 { let _ = history.items.try_remove(0) }
+        history.items.push(move job)
+    }
+    text
+}
+
+priv fn panel_choices(history: PanelHistory) -> Vec<Suggestion> {
+    let choices: Vec<Suggestion> = []
+    for i in 0..history.items.len() {
+        let job = history.items[history.items.len() - 1 - i]
+        let hint = "${job.name} · ${row_count(job)} lines · ${job.title}"
+        choices.push(Suggestion { value: "/expand ${job.number}", hint })
+    }
+    choices
+}
+
+priv fn expanded_panel(job: CommandPanel, color: bool) -> str {
+    // Let the terminal wrap long lines. Preserve indentation and blank rows.
+    let output = visible(job.output.to_str()).replace("\t", "  ")
+    let end = if output.ends_with("\n") { output.len() - 1 } else { output.len() }
+    let text = "· ${tint(job.name, "1;36", color)}$ ${job.title}\n│ "
+    text.push(output[..end].clone().replace("\n", "\n│ "))
+    let style = if job.failed { "1;31" } else { "35" }
+    text.push("\n${tint("└─ ${job.status}", style, color)}")
+    if !job.worktree.is_empty() { text.push("\n  ${job.worktree}") }
+    text
+}
+
+priv fn expand_panel(history: PanelHistory, arg: str, width: u64, color: bool) -> str {
+    if history.items.is_empty() { return "No collapsed output to expand. Use /verbose on to follow commands." }
+    if arg == "list" {
+        let lines: Vec<str> = []
+        for choice in panel_choices(history) {
+            lines.push(fit_row("  ${choice.value}  ${choice.hint}", width))
+        }
+        return std.text.join(lines, "\n")
+    }
+    let number = if arg.is_empty() { history.latest }
+        else { std.num.parse_u64(arg) ?? return "Use /expand, /expand <number> or /expand list." }
+    for job in history.items {
+        if job.number == number { return expanded_panel(job, color) }
+    }
+    "No saved panel $number. Use /expand list to see available panels."
+}

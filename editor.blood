@@ -372,6 +372,7 @@ test "multiline display keeps logical lines and tracks the caret" {
 // A running turn owns the terminal. The approval editor is deliberately
 // separate from both the draft and the queue, including bracketed pastes.
 priv struct Followups {
+    panels: PanelHistory = PanelHistory {},
     // A single prompt can revisit the previous turn's bounded output.
     recent: str = "",
     queue: Vec<str> = [],

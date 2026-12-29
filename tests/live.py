@@ -229,6 +229,10 @@ class LiveTest(unittest.TestCase):
         self.assertIn("└─ Failed · Exit 7", second)
         self.assertNotIn("row-12", second)
         self.assertIn("Result received.", second)
+        # The short failure must not replace the earlier collapsed output.
+        expanded = self.send(b"/expand\r", b"fixture-model", new_prompt=True)
+        self.assertEqual(expanded.count(b"row-01"), 1)
+        self.assertEqual(expanded.count(b"stage-failed"), 0)
         _, success, failure = self.requests()
         self.assertIn("[truncated]", success["content"])
         self.assertNotIn("row-12", success["content"])
@@ -285,6 +289,44 @@ class LiveTest(unittest.TestCase):
         self.assertFalse((self.root / "a").exists())
         result = self.send(b'/code return load("name")\r', b"fixture-model", new_prompt=True)
         self.assertIn(b"saved", result)
+        self.assertFalse((self.root / "requests.jsonl").exists())
+        self.quit_chat()
+
+    def test_expand_replays_numbered_panels_across_turns_without_rerunning(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        for number, name in enumerate(("alpha", "beta"), start=1):
+            cmd = f"!printf '{name}-%02d\\n' {{1..13}}; echo {name} >> runs\r"
+            panel = self.send(cmd.encode(), b"fixture-model", new_prompt=True)
+            self.assertIn(b"[3 lines collapsed]", panel)
+            self.assertIn(f"/expand {number}".encode(), panel)
+        listing = self.send(b"/expand list\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"alpha-", listing)
+        self.assertIn(b"beta-", listing)
+        choices = self.send(b"/expand ", b"alpha-")
+        self.assertIn(b"/expand 2", choices)
+        self.assertIn(b"13 lines", choices)
+        self.send(b"\x03", b"fixture-model", new_prompt=True)
+        for request, name in [(b"/expand\r", "beta"), (b"/expand 1\r", "alpha")]:
+            expanded = plain(self.send(request, b"fixture-model", new_prompt=True))
+            self.assertEqual(re.findall(r"(?:alpha|beta)-\d+", expanded),
+                             [f"{name}-{i:02}" for i in range(1, 14)])
+        self.send(b"/clear\r", b"fixture-model", new_prompt=True)
+        empty = self.send(b"/expand 1\r", b"fixture-model", new_prompt=True)
+        self.assertNotIn(b"alpha-", empty)
+        self.assertIn(b"No ", empty)
+        self.assertEqual((self.root / "runs").read_text(), "alpha\nbeta\n")
+        self.assertFalse((self.root / "requests.jsonl").exists())
+        self.quit_chat()
+
+    def test_expand_retains_early_lines_beyond_scrollback_and_sanitizes_controls(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        # 2,200 rows of 65 bytes exceed both the model and PgUp buffers.
+        cmd = b"!printf '\\033[95mfirst-%s\\n' hidden; printf '%064d\\n' {1..2200}\r"
+        self.send(cmd, b"fixture-model", new_prompt=True)
+        expanded = self.send(b"/expand\r", b"fixture-model", new_prompt=True)
+        self.assertEqual(expanded.count(b"first-hidden"), 1)
+        self.assertEqual(expanded.count(b"\x1b[95m"), 0)
+        self.assertEqual(len(re.findall(rb"\d{64}", expanded)), 2200)
         self.assertFalse((self.root / "requests.jsonl").exists())
         self.quit_chat()
 

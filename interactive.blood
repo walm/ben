@@ -117,9 +117,14 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             return respond(o, result)
         }
         "/context" => context_info(o, session)
+        "/expand" => {
+            let expanded = expand_panel(pending.panels, rest, terminal_width(2), terminal_color())
+            return std.sys.Stdio.eprintln(expanded)
+        }
         "/transcript" => transcript_path(session)
         "/sessions" => sessions(rest == "--all")?
         "/clear" => {
+            pending.panels.items.clear()
             if o.markdown_width > 0 { std.sys.Stdio.write_err_bytes("\x1b[2J\x1b[H")? }
             return
         }
@@ -132,6 +137,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             o.images.clear()
             session = move next
             edits = EditHistory {}
+            pending.panels.items.clear()
             recap(o, session)
             transcript_path(session)
         }
@@ -219,9 +225,11 @@ pub fn chat(mut o: Options) -> u8
             remember_input(mut history, item)
             item
         } else {
+            let panels = std.mem.replace(mut pending.panels, PanelHistory {})
+            ui.panels = panel_choices(panels)
             let input = edit_line(prompt, mut history, mut ui, move pending) ?? break
             if rich { set_mode(mut o, ui.mode) }
-            pending = Followups {}
+            pending = Followups { panels }
             input
         }
         let text = expand_command(raw.trim())

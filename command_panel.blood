@@ -1,7 +1,7 @@
 namespace ben
 
-// Keep the last complete rows and one partial line independently of both
-// the model's result and the PgUp scrollback.
+// Each command has a bounded output stream. Index only the last complete
+// rows, so redraws never scan the full text saved for /expand.
 priv const COMMAND_ROWS: u64 = 10
 
 priv struct CommandPanel {
@@ -11,21 +11,12 @@ priv struct CommandPanel {
     status: str = "",
     failed: bool = false,
     worktree: str = "",
-    rows: Vec<str> = [],
+    number: u64 = 0,
+    output: std.text.Builder = std.text.Builder.new(),
+    rows: Vec<u64> = [],
     completed: u64 = 0,
-    partial: str = "",
+    line_start: u64 = 0,
     carriage: bool = false,
-}
-
-priv fn command_line(mut c: CommandPanel, part: str) {
-    // Limit a single wide row even when a command never writes a newline.
-    if c.partial.len() > 4096 { return }
-    let room = 4096 - c.partial.len()
-    if part.len() <= room { c.partial.push(part) }
-    else {
-        c.partial.push(part[..part.floor_char_boundary(room)])
-        c.partial.push(" …")
-    }
 }
 
 priv fn command_output(mut c: CommandPanel, chunk: str) {
@@ -35,19 +26,31 @@ priv fn command_output(mut c: CommandPanel, chunk: str) {
         // CRLF ends a line. A bare CR replaces the current progress line,
         // even when the next character arrives in a different pipe read.
         if c.carriage {
-            if b != 10 { c.partial = "" }
+            if b != 10 { c.output.truncate(c.line_start) }
             c.carriage = false
         }
         if b != 10 && b != 13 { continue }
-        command_line(mut c, chunk[start..i])
+        c.output.push_str(chunk[start..i])
         start = i + 1
         if b == 13 { c.carriage = true; continue }
-        let line = std.mem.replace(mut c.partial, "")
-        if c.rows.len() < COMMAND_ROWS { c.rows.push(move line) }
-        else { c.rows[c.completed % COMMAND_ROWS] = move line }
+        c.output.push_byte(10)
+        if c.rows.len() < COMMAND_ROWS { c.rows.push(c.line_start) }
+        else { c.rows[c.completed % COMMAND_ROWS] = c.line_start }
+        c.line_start = c.output.len()
         c.completed += 1
     }
-    if start < chunk.len() { command_line(mut c, chunk[start..]) }
+    if start < chunk.len() { c.output.push_str(chunk[start..]) }
+}
+
+priv fn command_row(c: CommandPanel, i: u64) -> str {
+    let start = if i == c.completed { c.line_start } else { c.rows[i % COMMAND_ROWS] }
+    let end = if i == c.completed { c.output.len() }
+        else if i + 1 == c.completed { c.line_start - 1 }
+        else { c.rows[(i + 1) % COMMAND_ROWS] - 1 }
+    let limit = c.output.floor_char_boundary(std.num.min(end, start + 4096))
+    let row = visible(std.text.from_utf8_lossy(c.output.view_of()[start..limit]))
+    if limit < end { row.push("…") }
+    row
 }
 
 priv fn command_time(ms: u64) -> str {
@@ -66,7 +69,7 @@ priv fn complete_panel(mut c: CommandPanel, ms: u64, failure: str) {
 }
 
 priv fn row_count(c: CommandPanel) -> u64 {
-    c.completed + if c.partial.is_empty() { 0 } else { 1 }
+    c.completed + if c.line_start == c.output.len() { 0 } else { 1 }
 }
 
 priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool, ms: u64) -> Vec<str> {
@@ -89,11 +92,16 @@ priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool, ms:
         room = std.num.min(COMMAND_ROWS, height - 3)
         let hidden = count - room
         let label = if hidden == 1 { "line" } else { "lines" }
-        lines.push(tint(fit_row("[$hidden $label collapsed]", width), "2", color))
+        let summary = "[$hidden $label collapsed]"
+        let hint = if c.number > 0 { "  /expand ${c.number}" } else { "" }
+        let text = if hint.is_empty() || summary.len() + hint.len() <= width { "$summary$hint" }
+            else if "$hidden".len() + hint.len() + 2 <= width { "[$hidden]$hint" }
+            else { "/expand ${c.number}" }
+        lines.push(tint(fit_row(text, width), "2", color))
     }
     let gutter = tint("│ ", "35", color)
     for i in count.saturating_sub(room)..count {
-        let line = if i == c.completed { visible(c.partial) } else { visible(c.rows[i % COMMAND_ROWS]) }
+        let line = command_row(c, i)
         lines.push("$gutter${fit_row(line.replace("\t", "  "), width - 2)}")
     }
     lines.push(tint(fit_row("└─ $status", width), style, color))

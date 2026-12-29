@@ -99,6 +99,18 @@ Each Bash call inside `/code` also gets its own panel. [Code mode](code-mode.md)
 
 When Ben runs independent file inspections or subagents in parallel, their panels share the available rows. Results appear as each task finishes. The panels stay in the original request order, so you can see which tasks are still running.
 
+## Expand finished output
+
+When a panel finishes with hidden lines, Ben shows a shortcut such as `[15 lines collapsed]  /expand 2`. Enter it at the prompt to print the full captured output in your terminal, even after later turns. Ben reads the saved text locally without running the command again or contacting the model.
+
+| Command | What it shows |
+| --- | --- |
+| `/expand` | The most recent collapsed panel. |
+| `/expand 2` | Panel 2, using the number beside the collapsed count. |
+| `/expand list` | Available panel numbers, commands and line counts, newest first. |
+
+Type `/expand ` with a space to choose a panel from the completion menu. Ben keeps the last eight collapsed panels in memory, separate from the **PgUp** buffer. Each tool's usual output limit applies. The saved panels are cleared by `/clear`, `/new`, switching chats with `/resume`, or quitting Ben.
+
 ## Read the status bar
 
 The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.

@@ -32,7 +32,8 @@ test "command panel fits the space available and follows the newest line" {
 test "command rows are safe, bounded and clipped at a cell boundary" {
     let c = CommandPanel { title: "test combining marks" }
     command_output(mut c, "a\tb\x1b[2J\n${std.text.repeat("🩸", 3000)}")
-    assert c.partial.len() <= 4100
+    assert command_row(c, 1).len() <= 4100
+    assert c.output.len() > 12000
     complete_panel(mut c, 1500, "")
     let rows = command_panel(c, 12, 13, false, 1500)
     assert rows[1] == "│ a  b�[2J"
@@ -57,4 +58,43 @@ test "parallel panels share height and keep completed timers fixed" {
     assert panel_heights(jobs, 80) == [2, 3, 13]
     assert command_panel(jobs[1], 40, 3, false, 3000)[2] == "└─ Done in 0.5s"
     assert command_panel(jobs[0], 40, 2, false, 3000)[1] == "└─ Running… 3.0s"
+}
+
+test "expansion keeps the latest eight collapsed panels with stable numbers" {
+    let history = PanelHistory {}
+    for i in 1..11 {
+        let c = CommandPanel { title: "build $i" }
+        command_output(mut c, std.text.repeat("build-$i\n", 12))
+        complete_panel(mut c, 1234, "")
+        let panel = finish_panel(mut history, move c, 60, false, 1234)
+        assert panel.contains("[2 lines collapsed]  /expand $i")
+    }
+    let quiet = CommandPanel { title: "quiet" }
+    command_output(mut quiet, std.text.repeat("row\n", 10))
+    complete_panel(mut quiet, 2345, "")
+    assert !finish_panel(mut history, move quiet, 60, false, 2345).contains("/expand")
+    assert history.items.len() == 8
+    assert expand_panel(history, "2", 60, false).starts_with("No saved panel")
+    assert expand_panel(history, "3", 60, false).contains("build-3")
+    assert expand_panel(history, "", 60, false).contains("build-10")
+    assert expand_panel(history, "bad", 60, false).starts_with("Use /expand")
+    let choices = panel_choices(history)
+    assert choices[0].value == "/expand 10" && choices[7].value == "/expand 3"
+    assert choices[0].hint.contains("12 lines")
+    assert command_panel(history.items[7], 14, 13, false, 0)[1].contains("/expand 10")
+}
+
+test "expansion preserves wide rows, progress updates and partial output without control codes" {
+    let history = PanelHistory {}
+    let c = CommandPanel { name: "read", title: "build.log" }
+    let long = std.text.repeat("語", 2000)
+    command_output(mut c, "first\r")
+    command_output(mut c, "updated\r")
+    command_output(mut c, "\n\n$long\n${std.text.repeat("row\n", 10)}\x1b[2Jpartial")
+    complete_panel(mut c, 350, "Exit 4")
+    let _ = finish_panel(mut history, move c, 40, false, 350)
+    let text = expand_panel(history, "1", 40, false)
+    assert text.contains("│ updated\n│ \n│ $long\n")
+    assert text.contains("│ �[2Jpartial\n└─ Failed · Exit 4")
+    assert !text.contains("first") && !text.contains("\x1b")
 }
