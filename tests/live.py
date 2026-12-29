@@ -94,6 +94,22 @@ def plain(frame):
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", frame.decode())
 
 
+class ColoredPanelTest(unittest.TestCase):
+    def test_completed_output_is_dim_until_expanded(self):
+        fixture = terminal.TerminalTest.fixture(self, color=True, read_only=False)
+        fixture["args"][0] = os.getenv("BEN_TEST_BINARY", terminal.BEN)
+        fixture["env"]["PATH"] += ":/bin:/usr/bin"
+        send, quit_chat, _ = terminal.TerminalTest.terminal(self, fixture)
+        panel = send(b"!printf 'step-%d\\n' {1..4}\r", b"fixture-model", new_prompt=True)
+        self.assertIn("[1 line collapsed]", plain(panel))
+        for i in range(2, 5):
+            self.assertRegex(panel.decode(), rf"\x1b\[2m(?:│ )?step-{i}\x1b\[0m")
+        expanded = send(b"/expand\r", b"fixture-model", new_prompt=True)
+        self.assertIn("│ step-1\r\n│ step-2\r\n│ step-3\r\n│ step-4", plain(expanded))
+        self.assertNotRegex(expanded.decode(), r"\x1b\[2m(?:│ )?step-")
+        quit_chat()
+
+
 class LiveTest(unittest.TestCase):
     def setUp(self):
         home = tempfile.TemporaryDirectory()
@@ -184,12 +200,16 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((self.root / "result.txt").read_text(), "changed")
         pending = self.send(b"\x1b[Z", b"full")
         self.assertIn(b"Allow once?", pending)
-        self.send(b"\r", b"full", new_prompt=True)
+        refused = self.send(b"\r", b"full", new_prompt=True)
+        self.assertIn(b"Permission denied", refused)
+        self.assertNotIn("· bash$", plain(refused))
         self.assertFalse((self.root / "greeting.txt").exists())
         self.assertIn("Permission denied", self.requests()[2]["content"])
-        quiet = self.send(b"preview\r", b"full", new_prompt=True)
-        self.assertNotIn("· bash$", plain(quiet))
-        self.assertNotIn(b"first", quiet)
+        approved = plain(self.send(b"preview\r", b"full", new_prompt=True))
+        self.assertIn("· bash$ echo first", approved)
+        self.assertIn("│ first", approved)
+        self.assertNotIn("› bash", approved)
+        self.assertNotIn("ok ·", approved)
         self.assertEqual((self.root / "greeting.txt").read_text(), "last\n")
         self.quit_chat()
 
@@ -205,8 +225,7 @@ class LiveTest(unittest.TestCase):
         self.send(b"\x03", b"auto edits", new_prompt=True)
         self.quit_chat()
 
-    def test_verbose_command_panels_follow_the_tail_and_keep_each_result(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+    def test_default_command_panels_shrink_after_completion_and_keep_each_result(self):
         self.send(b"\x1b[Z", b"auto edits")
         self.send(b"\x1b[Z", b"full")
         self.addCleanup((self.root / "release").touch)
@@ -216,14 +235,16 @@ class LiveTest(unittest.TestCase):
         turn = plain(running + self.send(b"", b"fixture-model", new_prompt=True))
         self.assertIn("└─ Done in ", turn)
         before, after = turn.split("└─ Done in ", 1)
-        # The last live redraw and the completed panel must have the same tail.
+        # A live panel follows ten rows. Once complete it keeps just three.
         panels = before.split("· bash$ printf")[1:]
         self.assertGreaterEqual(len(panels), 2)
         self.assertIn("└─ Running…", panels[-2])
-        for panel in panels[-2:]:
-            self.assertIn("[514 lines collapsed]", panel)
+        for panel, count in zip(panels[-2:], (10, 3)):
+            self.assertIn(f"[{524 - count} lines collapsed]", panel)
             rows = [line.strip() for line in panel.splitlines() if line.strip().startswith("│ ")]
-            self.assertEqual(rows, [f"│ row-{i:02}" for i in range(3, 13)])
+            self.assertEqual(rows, [f"│ row-{i:02}" for i in range(13 - count, 13)])
+        self.assertIn("/expand 1", panels[-1])
+        self.assertNotIn("› bash", turn)
         second = after.rpartition("· bash$ echo")[2]
         self.assertIn("│ stage-failed", second)
         self.assertIn("└─ Failed · Exit 7", second)
@@ -237,6 +258,18 @@ class LiveTest(unittest.TestCase):
         self.assertIn("[truncated]", success["content"])
         self.assertNotIn("row-12", success["content"])
         self.assertIn("Exit 7", failure["content"])
+        self.quit_chat()
+
+    def test_verbose_toggles_inspection_details_without_disabling_commands(self):
+        (self.root / "note.txt").write_text("private fixture text\n")
+        for value in ("on", "off"):
+            self.send(f"/verbose {value}\r".encode(), b"fixture-model", new_prompt=True)
+            read = plain(self.send(b'Read @"note.txt"\r', b"fixture-model", new_prompt=True))
+            self.assertEqual("private fixture text" in read, value == "on")
+            panel = self.send(b"!printf 'line-%d\\n' {1..4}\r", b"fixture-model", new_prompt=True)
+            self.assertIn(b"[1 line collapsed]", panel)
+            self.assertIn("│ line-2\r\n│ line-3\r\n│ line-4", plain(panel))
+            self.assertNotIn(b"\x1b[2m", panel)
         self.quit_chat()
 
     def test_verbose_parallel_panels_show_early_results_in_request_order(self):
@@ -256,13 +289,11 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_local_bash_panels_work_without_a_provider_or_extra_approval(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         cmd = b"!for i in {1..11}; do echo item-$i; done; printf 'last'; exit 3\r"
         result = plain(self.send(cmd, b"fixture-model", new_prompt=True))
         self.assertIn("· bash$ for i", result)
-        self.assertIn("[2 lines collapsed]", result)
-        self.assertIn("│ item-3", result)
-        self.assertIn("│ last", result)
+        self.assertIn("[9 lines collapsed]", result)
+        self.assertIn("│ item-10\r\n│ item-11\r\n│ last", result)
         self.assertIn("└─ Failed · Exit 3", result)
         self.assertNotIn("Allow once?", result)
         self.assertNotIn("item-1\r", result)
@@ -271,7 +302,6 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_local_code_panels_preserve_approvals_store_and_edits(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         self.send(b"/tools enable codemode\r", b"fixture-model", new_prompt=True)
         script = (b'/code await tools.bash({command:"echo first"}); '
                   b'await tools.bash({command:"echo second"}); '
@@ -297,7 +327,7 @@ class LiveTest(unittest.TestCase):
         for number, name in enumerate(("alpha", "beta"), start=1):
             cmd = f"!printf '{name}-%02d\\n' {{1..13}}; echo {name} >> runs\r"
             panel = self.send(cmd.encode(), b"fixture-model", new_prompt=True)
-            self.assertIn(b"[3 lines collapsed]", panel)
+            self.assertIn(b"[10 lines collapsed]", panel)
             self.assertIn(f"/expand {number}".encode(), panel)
         listing = self.send(b"/expand list\r", b"fixture-model", new_prompt=True)
         self.assertIn(b"alpha-", listing)
@@ -343,7 +373,6 @@ class LiveTest(unittest.TestCase):
                 self.send(b"", b"\x1b[?1006h")
 
     def test_expand_shortcut_works_without_a_cursor_reply_and_preserves_a_draft(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         self.offer_expansion()
         self.send(b"\x1b[200~my draft\nsecond line\x1b[201~", b"second line")
         # Move to the start so the next insertion also checks caret restoration.
@@ -361,10 +390,9 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_expand_mouse_targets_prompt_hint_and_transcript_once_each(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
-        # The hint is just below the prompt. The collapsed line is 13 rows
-        # above it (the count, ten output rows, footer and blank separator).
-        for row in (22, 8):
+        # The hint is just below the prompt. The count, three output rows,
+        # footer and blank separator put the count six rows above the prompt.
+        for row in (22, 15):
             self.offer_expansion(mouse=True)
             click = f"\x1b[<0;6;{row}M\x1b[<0;6;{row}m".encode()
             expanded = self.send(click, b"report-01")
@@ -410,9 +438,8 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_idle_page_up_reopens_collapsed_output_without_changing_the_draft(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         done = self.send(b"!for i in {1..60}; do echo task-$i; done\r", b"fixture-model", new_prompt=True)
-        self.assertIn(b"[50 lines collapsed]", done)
+        self.assertIn(b"[57 lines collapsed]", done)
         self.send(b"my draft", b"my draft")
         latest = self.send(b"\x1b[5~", b"Esc prompt")
         self.assertIn(b"task-60", latest)
@@ -426,7 +453,6 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_progress_animation_and_scrollable_command_output(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         pending = self.send(b"watch\r", b"Allow once?")
         self.assertNotIn("└─ Running", plain(pending))
         frame = self.send(b"y\r", b"end-of-preview\r")
@@ -502,7 +528,6 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_escape_during_bash_restores_the_editor(self):
-        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         self.send(b"long task\r", b"Allow once?")
         self.send(b"y\r", "Running…".encode())
         self.wait_for("running")

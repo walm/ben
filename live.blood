@@ -223,7 +223,7 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
     p.command_shown = p.jobs[0].name == "bash"
     let jobs = std.mem.replace(mut p.jobs, [])
     for job in move jobs {
-        let hidden = row_count(job).saturating_sub(COMMAND_ROWS)
+        let hidden = row_count(job).saturating_sub(FINISHED_ROWS)
         let text = finish_panel(mut history, move job, width, p.state.markdown.color, ms)
         if hidden > 0 { mark_panel(mut p.expand, history.latest, hidden, width) }
         render_live(mut p, text)
@@ -308,7 +308,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
             p.has_output = false
             p.command_shown = false
             p.tool = name.clone()
-            if o.verbose && (name == "bash" || name == "code → bash") { return }
+            if name == "bash" || name == "code → bash" { return }
             if o.verbose && !has_approval_preview(p.mode, name) { "  › $name  $content" }
             else {
                 remember_output(mut p, "\n› $name  $content\n")

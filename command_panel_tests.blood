@@ -41,7 +41,7 @@ test "command rows are safe, bounded and clipped at a cell boundary" {
     for line in rows { assert !line.contains("\x1b") && std.text.str_width(line) <= 12 }
     complete_panel(mut c, 1500, "Exit 1")
     let styled = command_panel(c, 40, 13, true, 1500)
-    assert styled[0].contains("\x1b[1;36m") && styled[3].contains("\x1b[1;31m")
+    assert styled[0].contains("\x1b[2;36m") && styled[3].contains("\x1b[1;31m")
     assert command_time(0) == "0.0s" && command_time(1460) == "1.5s"
 }
 
@@ -67,10 +67,10 @@ test "expansion keeps the latest eight collapsed panels with stable numbers" {
         command_output(mut c, std.text.repeat("build-$i\n", 12))
         complete_panel(mut c, 1234, "")
         let panel = finish_panel(mut history, move c, 60, false, 1234)
-        assert panel.contains("[2 lines collapsed]  /expand $i")
+        assert panel.contains("[9 lines collapsed]  /expand $i")
     }
     let quiet = CommandPanel { title: "quiet" }
-    command_output(mut quiet, std.text.repeat("row\n", 10))
+    command_output(mut quiet, std.text.repeat("row\n", 3))
     complete_panel(mut quiet, 2345, "")
     assert !finish_panel(mut history, move quiet, 60, false, 2345).contains("/expand")
     assert history.items.len() == 8

@@ -117,7 +117,7 @@ pub fn shell(command: str, o: Options) -> Outcome
     if interrupted(o) { return problem("Interrupted.") }
     // Open a panel only after permission, validation and hooks have passed.
     // Code mode can run several commands inside a single tool call.
-    let panel = live_chat(o) && o.verbose
+    let panel = live_chat(o)
     if panel { event(o, "command-start", clipped(command, 4096)) }
     let result = run_bash(command, o) catch {
         std.sys.IoError { kind: .TimedOut, .. } => problem("Bash exceeded 60 seconds."),
@@ -147,7 +147,7 @@ priv fn run_bash(command: str, o: Options) -> Outcome
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
     let shown: u64 = 0
-    let preview = if !live_chat(o) { 0 } else if o.verbose { BASH_LIMIT } else { 32768 }
+    let preview = if live_chat(o) { BASH_LIMIT } else { 0 }
     while true {
         let n = controlled_read(o, mut child, mut bytes, 60000) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }

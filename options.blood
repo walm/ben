@@ -112,7 +112,7 @@ Ben  ·  terminal coding agent
   --trust                       Load project instructions and skills
   --files                       Enable list, read, search, write and edit
   --read-only                   Only allow file inspection
-  --verbose                     Show command and result previews
+  --verbose                     Show extra tool arguments and results
   --sandbox                     Restrict Bash writes to the workspace
   --worktree                    Start in a fresh detached Git worktree
   --pre-bash-hook PATH          Allow an absolute executable to veto Bash

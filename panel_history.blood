@@ -8,11 +8,11 @@ priv struct PanelHistory {
 }
 
 priv fn finish_panel(mut history: PanelHistory, move job: CommandPanel, width: u64, color: bool, ms: u64) -> str {
-    if row_count(job) > COMMAND_ROWS {
+    if row_count(job) > FINISHED_ROWS {
         history.latest += 1
         job.number = history.latest
     }
-    let rows = command_panel(job, width, COMMAND_ROWS + 3, color, ms)
+    let rows = command_panel(job, width, FINISHED_ROWS + 3, color, ms)
     let text = "${std.text.join(rows, "\n")}\n"
     // A worker's full review path must stay accessible even in a narrow terminal.
     if !job.worktree.is_empty() { text.push("  ${job.worktree}\n") }
@@ -46,7 +46,7 @@ priv fn expanded_panel(job: CommandPanel, color: bool) -> str {
 }
 
 priv fn expand_panel(history: PanelHistory, arg: str, width: u64, color: bool) -> str {
-    if history.items.is_empty() { return "No collapsed output to expand. Use /verbose on to follow commands." }
+    if history.items.is_empty() { return "No collapsed output to expand." }
     if arg == "list" {
         let lines: Vec<str> = []
         for choice in panel_choices(history) {
