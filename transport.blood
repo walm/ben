@@ -1,11 +1,11 @@
 namespace ben
 
 // Keep retry decisions tied to the transport status, never provider text.
-@derive(Copy)
 priv struct HttpAttempt {
     retry: bool = false,
     delay_ms: u64 = 0,
     rejected: bool = false,
+    rejected_param: str = "",
 }
 
 priv fn retry_policy(mut attempt: HttpAttempt, code: str, after: str) {
@@ -91,7 +91,10 @@ priv fn http_result(raw: str, plan: bool, mut attempt: HttpAttempt) -> Outcome {
         let message = try {
             let root = std.json.Cursor.new(body)
             if plan {
-                if root.opt_field("error")? is .Some(err) { response_error(err)? }
+                if root.opt_field("error")? is .Some(err) {
+                    if attempt.rejected { attempt.rejected_param = err.str_or("param", "")? }
+                    response_error(err)?
+                }
                 else { root.str_or("detail", "Request rejected")? }
             } else { root.field("error")?.field("message")?.as_str()? }
         } catch { std.json.Bad { .. } => "Request rejected" }
@@ -126,7 +129,8 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
     }
     if !key.is_empty() && !valid_secret(key) { return Reply { error: "Invalid API key." } }
     let anthropic = o.provider == "anthropic"
-    let body = if plan { responses_request(o.model, system, history, tools, o.effort) }
+    let summary = plan && live_chat(o) && o.stream
+    let body = if plan { responses_request(o.model, system, history, tools, o.effort, summary) }
         else if anthropic { anthropic_request(o.model, system, history, tools, o.effort) }
         else { chat_request(o.model, system, history, tools, o.effort, o.provider == "gemini") }
     let state = StreamState {}
@@ -143,6 +147,14 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
         }
         if interrupted(o) { return Reply { error: "Interrupted." } }
         if response.ok { break }
+        // A model can reject the optional summary parameter. Retry once
+        // without it only on an explicit rejection before streaming starts.
+        if summary && !state.received && i < 3 && attempt.rejected &&
+            (attempt.rejected_param == "reasoning.summary" || (attempt.rejected_param == "reasoning" && o.effort.is_empty())) {
+            summary = false
+            body = responses_request(o.model, system, history, tools, o.effort)
+            continue
+        }
         // Never repeat any part of a stream, including a pending tool call.
         if !attempt.retry || i == 3 || state.received {
             return Reply { error: response.content, rejected: attempt.rejected }

@@ -7,6 +7,7 @@ priv const FINISHED_ROWS: u64 = 3
 
 priv struct CommandPanel {
     name: str = "bash",
+    prose: bool = false,
     title: str = "",
     started: u64 = 0,
     status: str = "",
@@ -100,7 +101,9 @@ priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool, ms:
         return lines
     }
     let prefix = std.text.str_width(c.name) + 4
-    if width > prefix {
+    if c.prose {
+        lines.push(tint(fit_row("· ${c.name}", width), if done { "2;36" } else { "1;36" }, color))
+    } else if width > prefix {
         let name = tint(c.name, if done { "2;36" } else { "1;36" }, color)
         let title = tint(fit_row(c.title, width - prefix), "2", color && done)
         lines.push("· $name$ $title")

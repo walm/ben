@@ -27,7 +27,8 @@ priv fn panel_choices(history: PanelHistory) -> Vec<Suggestion> {
     let choices: Vec<Suggestion> = []
     for i in 0..history.items.len() {
         let job = history.items[history.items.len() - 1 - i]
-        let hint = "${job.name} · ${row_count(job)} lines · ${job.title}"
+        let hint = "${job.name} · ${row_count(job)} lines"
+        if !job.title.is_empty() { hint.push(" · ${job.title}") }
         choices.push(Suggestion { value: "/expand ${job.number}", hint })
     }
     choices
@@ -37,7 +38,9 @@ priv fn expanded_panel(job: CommandPanel, color: bool) -> str {
     // Let the terminal wrap long lines. Preserve indentation and blank rows.
     let output = visible(job.output.to_str()).replace("\t", "  ")
     let end = if output.ends_with("\n") { output.len() - 1 } else { output.len() }
-    let text = "· ${tint(job.name, "1;36", color)}$ ${job.title}\n│ "
+    let text = "· ${tint(job.name, "1;36", color)}"
+    if !job.prose { text.push("$ ${job.title}") }
+    text.push("\n│ ")
     text.push(output[..end].clone().replace("\n", "\n│ "))
     let style = if job.failed { "1;31" } else { "35" }
     text.push("\n${tint("└─ ${job.status}", style, color)}")

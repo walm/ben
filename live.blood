@@ -15,6 +15,9 @@ priv struct LivePane {
     stopped: bool = false,
     animate: bool = true,
     thinking: bool = false,
+    thinking_since: u64 = 0,
+    note: str = "",
+    note_width: u64 = 0,
     scrollback: str = "",
     frozen: str = "",
     page_width: u64 = 0,
@@ -168,6 +171,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let panel = ""
     let rows: u64 = 1
     if !f.files.open && !p.jobs.is_empty() {
+        layout_note(mut p, width)
         let heights = panel_heights(p.jobs, size.rows.to_u64() - 3)
         for i in 0..p.jobs.len() {
             let lines = command_panel(p.jobs[i], width, heights[i], p.state.markdown.color, ms)
@@ -206,6 +210,21 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
     p.streamed = false
 }
 
+// Public summaries are prose. Wrap to the actual panel width so a long
+// paragraph can collapse and expand just like multi-line command output.
+// Reflow on a paint or resize, never on every streamed token.
+priv fn layout_note(mut p: LivePane, width: u64) {
+    if p.note.is_empty() || p.note_width == width || p.jobs.is_empty() { return }
+    let md = Markdown { width: width.saturating_sub(2) }
+    let text = md_feed(mut md, p.note)
+    text.push(md_finish(mut md))
+    let next = CommandPanel { name: p.jobs[0].name.clone(), prose: true, started: p.jobs[0].started,
+        status: p.jobs[0].status.clone(), failed: p.jobs[0].failed }
+    command_output(mut next, text)
+    p.jobs[0] = move next
+    p.note_width = width
+}
+
 // Leave each finished panel in the transcript once, in request order.
 // A fast job stays visible while its neighbors are still working.
 priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopped: bool = false) needs { std.sys.Stdio, std.sys.Tty } {
@@ -220,6 +239,9 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
         return
     }
     let width = terminal_width(1)
+    layout_note(mut p, width)
+    p.note = ""
+    p.note_width = 0
     p.command_shown = p.jobs[0].name == "bash"
     let jobs = std.mem.replace(mut p.jobs, [])
     for job in move jobs {
@@ -232,11 +254,39 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
     p.tool = ""
 }
 
+priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs { std.sys.Stdio, std.sys.Tty } {
+    if p.note.is_empty() { return }
+    remember_output(mut p, "\n")
+    complete_panel(mut p.jobs[0], ms, "")
+    finish_panels(mut p, mut history, ms)
+    p.thinking = false
+}
+
 priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms: u64)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } {
+    if msg.kind == "summary" {
+        if msg.content.is_empty() { return }
+        if p.note.is_empty() {
+            finish_delta(mut p, o)
+            let started = if p.thinking { p.thinking_since } else { ms }
+            if !p.thinking { remember_output(mut p, "\n  Thinking…\n") }
+            p.jobs.push(CommandPanel { name: "Thinking", prose: true, started })
+        }
+        p.thinking = true
+        p.had_panels = true
+        p.has_output = true
+        p.note.push(msg.content)
+        p.note_width = 0
+        remember_output(mut p, msg.content)
+        return
+    }
+    finish_note(mut p, mut f.panels, ms)
     if msg.kind == "phase" {
         p.thinking = msg.content == "thinking"
-        if p.thinking { remember_output(mut p, "\n  Thinking…\n") }
+        if p.thinking {
+            p.thinking_since = ms
+            remember_output(mut p, "\n  Thinking…\n")
+        }
         return
     }
     if msg.kind == "command" {
@@ -401,6 +451,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 let result = std.json.decode<TurnResult>(msg.content) ?? fail std.sys.io(.Invalid, "Turn result")
                 session = move result.session
                 let streamed = p.answer_seen
+                finish_note(mut p, mut f.panels, timer.elapsed_ms())
                 finish_delta(mut p, o)
                 if p.stopped { return problem("Interrupted. Queued prompts cleared.") }
                 // A manual shell panel already includes the exit status.
@@ -437,7 +488,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 }
                 live_event(mut p, mut f, msg, o, timer.elapsed_ms())
                 if f.approval { draw_panel(mut p, mut f, stdin, now)?; paint = now + 250 }
-                else if p.paste && msg.kind != "command" { paint = 0 }
+                else if p.paste && msg.kind != "command" && msg.kind != "summary" { paint = 0 }
             }
         }
         if start == bytes.len() { bytes.clear(); start = 0 }

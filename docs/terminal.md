@@ -81,23 +81,23 @@ Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order.
 
 - An animated indicator shows activity and elapsed time. Ben shows **Thinking** when the provider signals a reasoning phase, **Writing** while text streams and the active tool name during execution. Set `BEN_NO_ANIMATION=1` to keep the labels without the spinner.
 - **PgUp** freezes a view of recent messages, tool calls and output while work continues. Use **PgUp/PgDn** or **Shift+↑/↓** to move by page, **↑/↓** for individual lines, and **Home/End** for the first or last page. **Esc** returns to live output.
-- Use `/verbose on` to follow Bash commands in compact panels. Each panel shows the command, up to 10 recent lines of combined output and a count of older lines. When the command ends, its last lines, elapsed time and exit status stay in the transcript. Commands run in order.
-- After a verbose turn with panels, press **PgUp** at the next prompt to review recent output, including collapsed lines. Press **Esc** to return to your draft. Ben holds up to 128 KiB of scrollback in memory. With `/verbose off`, **PgUp** works during the turn and includes up to the first 32 KiB per Bash command. Terminal control characters appear as plain text.
+- Bash commands appear in compact panels by default. Each panel follows up to 10 lines while the command runs. When it finishes, Ben dims the last three lines and shows a count of older lines. Failures keep a red status. Commands run in order.
+- In streaming ChatGPT sessions, Ben requests a public thinking summary. When one arrives, it gets the same rolling view and three-line preview. If the provider only signals a thinking phase, Ben shows the activity indicator. The final answer stays at normal brightness.
+- After a turn with panels, press **PgUp** at the next prompt to review recent output, including collapsed lines. Press **Esc** to return to your draft. Ben holds up to 128 KiB of scrollback in memory. Terminal control characters appear as plain text.
 - At live output, **Esc** or **Ctrl+C** stops the current turn and drops queued prompts. Completed changes stay on disk.
-- Use `/verbose` to toggle future tool argument and result previews. `/clear` clears the terminal view while keeping the chat.
+- `/verbose on` adds tool arguments, successful result previews and detailed panels for file inspections and subagents. `/verbose off` keeps command and thinking panels. Use `/verbose` to toggle the extra details.
 - Use `/sessions` and `/resume` to find and reopen conversations. `/resume` displays earlier prompts and replies. See [Automation and history](automation.md).
 - Manage accounts with `/login`, `/login status` and `/logout`. Use `!command` to run a local shell command yourself.
 
-You can try the panels locally without a provider. Run these two lines separately in chat. Press **PgUp** during the loop to look back, then **Esc** to follow it again.
+You can try the panels locally without a provider. Enter this command in chat. Press **PgUp** during the loop to look back, then **Esc** to follow it again.
 
 ```text
-/verbose on
 !for i in {1..25}; do echo "Step $i"; sleep 0.2; done
 ```
 
 Each Bash call inside `/code` also gets its own panel. [Code mode](code-mode.md) keeps its usual approval checks.
 
-When Ben runs independent file inspections or subagents in parallel, their panels share the available rows. Results appear as each task finishes. The panels stay in the original request order, so you can see which tasks are still running.
+With `/verbose on`, parallel file inspections and subagents share the available rows. Results appear as each task finishes. The panels stay in the original request order, so you can see which tasks are still running.
 
 ## Expand finished output
 

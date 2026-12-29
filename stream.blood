@@ -2,6 +2,7 @@ namespace ben
 
 priv struct StreamState {
     reply: Reply = Reply {},
+    summary: SummaryStream = SummaryStream {},
     markdown: Markdown = Markdown {},
     preview: str = "",
     done: bool = false,
@@ -24,16 +25,19 @@ priv fn chunk(mut state: StreamState, o: Options, raw: [u8]) needs { std.sys.Std
     let data = text[5..].trim()
     let thinking = thinking_block(state)
     let piece = try {
-        if o.provider == "chatgpt" { responses_delta(mut state, data)? }
+        if o.provider == "chatgpt" { responses_delta(mut state, data, live_chat(o) && o.stream)? }
         else if o.provider == "anthropic" { claude_delta(mut state, data)? }
         else { chat_delta(mut state, data)? }
     } catch {
         std.json.Bad { .. } => { state.reply.error = "Invalid model stream event."; return }
     }
-    // Send only the phase transition to the terminal. Provider reasoning
-    // contents and opaque replay data never enter the display stream.
-    if live_chat(o) && thinking != thinking_block(state) {
-        event(o, "phase", if thinking_block(state) { "thinking" } else { "working" })
+    // A public summary is display-only. It never counts as an answer delta
+    // and cannot hide a final answer delivered in the completed response.
+    if live_chat(o) {
+        let active = thinking_block(state)
+        if active && !thinking { event(o, "phase", "thinking") }
+        if !state.summary.piece.is_empty() { event(o, "summary", state.summary.piece) }
+        if !active && (thinking || !state.summary.piece.is_empty()) { event(o, "phase", "working") }
     }
     if o.stream && !piece.is_empty() {
         state.reply.streamed = true

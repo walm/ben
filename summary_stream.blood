@@ -1,0 +1,65 @@
+namespace ben
+
+// Only explicit summary_text is public. Do not copy reasoning content,
+// signatures or encrypted replay items into a terminal event.
+priv struct SummaryStream {
+    piece: str = "",
+    part: u64 = 0,
+    seen: bool = false,
+    emitted: bool = false,
+}
+
+priv fn summary_text(mut s: SummaryStream, part: u64, text: str, complete: bool) {
+    if text.is_empty() || (s.seen && (part < s.part || (part == s.part && complete))) { return }
+    if s.seen && part > s.part { s.piece.push("\n") }
+    s.piece.push(text)
+    s.part = part
+    s.seen = true
+    s.emitted = true
+}
+
+// Some streams provide only the finished summary, others repeat every
+// streamed part in both output_item.done and response.completed.
+priv fn summary_parts(mut s: SummaryStream, item: std.json.Cursor) {
+    let parts = item.field("summary") ?? return
+    let i: u64 = 0
+    while (parts.next_elem() ?? return) is .Some(part) {
+        if (part.str_or("type", "") ?? "") == "summary_text" {
+            summary_text(mut s, i, part.str_or("text", "") ?? "", true)
+        }
+        i += 1
+    }
+}
+
+priv fn summary_event(mut s: SummaryStream, kind: str, event: std.json.Cursor) {
+    s.piece = ""
+    match kind {
+        "response.output_item.added" => s.seen = false
+        "response.reasoning_summary_text.delta" => {
+            summary_text(mut s, event.u64_or("summary_index", 0) ?? return, event.str_or("delta", "") ?? return, false)
+        }
+        "response.reasoning_summary_text.done" => {
+            summary_text(mut s, event.u64_or("summary_index", 0) ?? return, event.str_or("text", "") ?? return, true)
+        }
+        "response.reasoning_summary_part.done" => {
+            let part = event.field("part") ?? return
+            if (part.str_or("type", "") ?? "") == "summary_text" {
+                summary_text(mut s, event.u64_or("summary_index", 0) ?? return, part.str_or("text", "") ?? return, true)
+            }
+        }
+        "response.output_item.done" => {
+            let item = event.field("item") ?? return
+            if (item.str_or("type", "") ?? "") == "reasoning" { summary_parts(mut s, item) }
+        }
+        "response.completed" if !s.emitted => {
+            let items = (event.field("response") ?? return).field("output") ?? return
+            while (items.next_elem() ?? return) is .Some(item) {
+                if (item.str_or("type", "") ?? "") != "reasoning" { continue }
+                if !s.piece.is_empty() { s.piece.push("\n") }
+                s.seen = false
+                summary_parts(mut s, item)
+            }
+        }
+        _ => ()
+    }
+}

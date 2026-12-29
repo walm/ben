@@ -1,0 +1,51 @@
+namespace ben
+
+test "summary part boundaries are separate from answer and replay data" {
+    let state = StreamState {}
+    let _ = responses_delta(mut state, r#"{"type":"response.output_item.added","item":{"type":"reasoning"}}"#, true)?
+    let _ = responses_delta(mut state, r#"{"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"Inspect"}"#, true)?
+    assert state.summary.piece == "Inspect"
+    let _ = responses_delta(mut state, r#"{"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":" files"}"#, true)?
+    assert state.summary.piece == " files"
+    let _ = responses_delta(mut state, r#"{"type":"response.reasoning_summary_text.done","summary_index":0,"text":"Inspect files"}"#, true)?
+    assert state.summary.piece.is_empty()
+    let _ = responses_delta(mut state, r#"{"type":"response.reasoning_summary_part.done","summary_index":1,"part":{"type":"summary_text","text":"Check tests"}}"#, true)?
+    assert state.summary.piece == "\nCheck tests"
+    let _ = responses_delta(mut state, r#"{"type":"response.output_item.done","item":{"type":"reasoning","id":"r","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"Inspect files"},{"type":"summary_text","text":"Check tests"}]}}"#, true)?
+    assert state.summary.piece.is_empty() && !state.reply.streamed
+    let _ = responses_delta(mut state, r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Answer"}]}]}}"#, true)?
+    assert state.done && !state.reply.streamed && state.reply.message.content == "Answer"
+    let body = responses_request("m", "", [state.reply.message], [])
+    assert body.contains("opaque") && !body.contains("Inspect files") && !body.contains("Check tests")
+}
+
+test "only explicitly public summaries reach the live renderer" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty } {
+        let o = Options { provider: "chatgpt", json: true, interactive: true, control: true }
+        for action in ["run", "acp", "chat"] {
+            o.action = action.clone()
+            let state = StreamState {}
+            chunk(mut state, o, r#"data: {"type":"response.reasoning_text.delta","delta":"hidden"}"#)
+            chunk(mut state, o, r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"text","text":"hidden"},{"type":"summary_text","text":"Public update"}],"content":[{"type":"reasoning_text","text":"hidden"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Answer"}]}]}}"#)
+            let data = std.sys.Stdio.Capture.stdout_text()?
+            assert !data.contains("hidden") && data.contains("Public update") == (action == "chat")
+            assert state.done && !state.reply.streamed && state.reply.message.content == "Answer"
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+    }
+}
+
+test "thinking paragraphs reflow at terminal width and finish as a dim expandable preview" {
+    let p = LivePane { mode: .Ask, note: "**Update**\n${std.text.repeat("one two three ", 10)}" }
+    p.jobs.push(CommandPanel { name: "Thinking", prose: true })
+    layout_note(mut p, 50)
+    let wide = row_count(p.jobs[0])
+    layout_note(mut p, 24)
+    assert row_count(p.jobs[0]) > wide
+    complete_panel(mut p.jobs[0], 1500, "")
+    let rows = command_panel(p.jobs[0], 48, 30, true, 1500)
+    assert rows.len() == 6 && rows[0].contains("Thinking") && !rows[0].contains("$")
+    assert rows[1].contains("lines collapsed") && rows[2].contains("\x1b[2m")
+    let expanded = expanded_panel(p.jobs[0], false)
+    assert expanded.contains("│ Update\n") && !expanded.contains("**")
+}

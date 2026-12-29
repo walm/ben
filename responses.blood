@@ -107,7 +107,7 @@ priv fn replay(msg: Message, mut input: Vec<std.json.Value>) -> bool {
     true
 }
 
-pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "") -> str {
+pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools: Vec<Tool>, effort: str = "", summary: bool = false) -> str {
     let request = ResponseRequest { model: model.clone(), instructions: system.clone() }
     if !tools.is_empty() {
         let group = ResponseNamespace {}
@@ -133,8 +133,11 @@ pub fn responses_request(model: str, system: str, messages: Vec<Message>, tools:
         for call in msg.tool_calls { request.input.push(call_item(call)) }
     }
     let body = std.json.encode(request)
-    if effort.is_empty() { return body }
-    "${body[..body.len() - 1]},\"reasoning\":{\"effort\":${std.json.encode(effort)}}}"
+    if effort.is_empty() && !summary { return body }
+    let reasoning = std.json.object()
+    if !effort.is_empty() { reasoning.push("effort", .Str(effort.clone())) }
+    if summary { reasoning.push("summary", .Str("auto")) }
+    "${body[..body.len() - 1]},\"reasoning\":${std.json.encode(std.json.ObjectBuilder.finish(move reasoning))}}"
 }
 
 priv fn response_error(err: std.json.Cursor) -> str fails { std.json.Bad } {
@@ -211,13 +214,18 @@ priv fn completed_response(response: std.json.Cursor, pending: Vec<std.json.Valu
     reply
 }
 
-priv fn responses_delta(mut s: StreamState, data: str) -> str fails { std.json.Bad } {
+priv fn responses_delta(mut s: StreamState, data: str, show_summary: bool = false) -> str fails { std.json.Bad } {
     if !s.reply.error.is_empty() { return "" }
     if s.done { s.reply.error = "Unexpected data after response.completed."; return "" }
     let source = std.json.Cursor.new(data)
     let .Some(event) = source.next_doc()? else { s.reply.error = "Empty Responses event."; return "" }
     if !source.at_end() { s.reply.error = "Unexpected data after Responses event."; return "" }
-    match event.field("type")?.as_str()? {
+    let kind = event.field("type")?.as_str()?
+    if show_summary {
+        summary_event(mut s.summary, kind, event)
+        if !s.summary.piece.is_empty() && s.active.is_empty() { s.active = "reasoning" }
+    }
+    match kind {
         "response.output_text.delta" | "response.refusal.delta" => return event.field("delta")?.as_str()?
         "response.output_item.added" => {
             s.active = event.field("item")?.field("type")?.as_str()?
@@ -238,6 +246,7 @@ priv fn responses_delta(mut s: StreamState, data: str) -> str fails { std.json.B
             }
         }
         "response.completed" => {
+            s.active = ""
             let final = completed_response(event.field("response")?, s.reply.message.response_items)?
             final.streamed = s.reply.streamed
             s.reply = move final

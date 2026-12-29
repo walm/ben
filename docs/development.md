@@ -24,6 +24,7 @@ python3 tests/codemode.py
 python3 tests/changes.py
 python3 tests/terminal.py
 python3 tests/live.py
+python3 tests/thinking.py
 python3 tests/external_editor.py
 python3 tests/mentions.py
 python3 tests/mcp.py
