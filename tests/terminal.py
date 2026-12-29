@@ -135,6 +135,90 @@ class TerminalTest(unittest.TestCase):
 
         quit_chat()
 
+    def test_models_picker_follows_numbered_list_and_resets_metrics(self):
+        send, quit_chat, _ = self.terminal(self.fixture("--no-session"))
+        send(b"hello\r", b"ctx 234", new_prompt=True)
+        listed = send(b"/model --list\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"1  openai:fixture-model", listed)
+        second = re.search(rb"2  openai:([^\r\n]+)", listed).group(1)
+
+        send(b"/models\r", b"Select model")
+        chosen = send(b"\x1b[B\r", second, new_prompt=True)
+        status = chosen.partition(EDITING)[2]
+        self.assertIn("ctx —".encode(), status)
+        self.assertIn(b"read only", status)
+        send(b"/model 1\r", b"fixture-model", new_prompt=True)
+        send(b"/model local-test\r", b"local-test", new_prompt=True)
+        quit_chat()
+
+    def test_models_picker_uses_visible_chatgpt_catalog_and_only_saves_on_request(self):
+        fixture = self.fixture("--no-session")
+        root = Path(fixture["cwd"])
+        fixture["args"] = [BEN, "--provider", "chatgpt", "--no-session"]
+        private = root / ".ben"
+        private.mkdir(mode=0o700)
+        auth = private / "auth.json"
+        auth.write_text(json.dumps({"active": 1, "accounts": [{
+            "client_id": "test-client", "subject": "test", "access_token": "fixture",
+            "expires_at": int(time.time()) + 3600, "scope": "chatgpt.tokens.use.direct",
+            "model": "fixture-model",
+        }]}))
+        auth.chmod(0o600)
+        catalog = {"models": [
+            {"visibility": "hide", "slug": "hidden"},
+            {"visibility": "list", "slug": "first", "display_name": "First\ninjected"},
+            {"visibility": "list", "slug": "fixture-model"},
+            {"visibility": "list", "slug": "third", "context_window": 125000},
+        ]}
+        (root / "curl").write_text(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '%s' "
+            + shlex.quote(json.dumps(catalog) + "\n200") + "\n"
+        )
+        send, quit_chat, _ = self.terminal(fixture)
+        panel = send(b"/models\r", b"Esc cancel")
+        self.assertIn("› chatgpt:fixture-model ✓".encode(), panel)
+        self.assertNotIn(b"hidden", panel)
+        self.assertNotIn(b"injected", panel)
+        send(b"\x1b[B\r", b"third", new_prompt=True)
+        settings = private / "settings.json"
+        self.assertFalse(settings.exists())
+        self.assertEqual(json.loads(auth.read_text())["accounts"][0]["context_windows"]["third"], 125000)
+        send(b"/models --save\r", b"Select model")
+        send(b"first\r", b"first", new_prompt=True)
+        self.assertEqual(json.loads(settings.read_text())["model"], "first")
+        quit_chat()
+
+    def test_plain_models_lists_without_consuming_the_next_command(self):
+        fixture = self.fixture("--no-session")
+        result = subprocess.run(**fixture, input=b"/models\n/model 2\n/q\n", capture_output=True,
+                                timeout=5, check=True)
+        self.assertIn(b"1  openai:fixture-model", result.stderr)
+        second = re.search(rb"2  openai:([^\r\n]+)", result.stderr).group(1)
+        self.assertIn("openai · ".encode() + second, result.stderr)
+        self.assertNotIn(b"\x1b", result.stderr)
+        self.assertEqual(result.stdout, b"")
+
+    def test_models_picker_filters_providers_and_recovers_from_no_matches(self):
+        send, quit_chat, _ = self.terminal(self.fixture("--no-session"))
+        send(b"/models\r", b"Select model")
+        send(b"ANTHROPICx", b"No matching models")
+        # Enter on an empty result must never accept the previous highlight.
+        chosen = send(b"\r\x7f\r", b"claude", new_prompt=True)
+        self.assertIn("anthropic · ".encode(), chosen)
+        self.assertIn(b"claude", chosen.partition(EDITING)[2])
+        quit_chat()
+
+    def test_models_picker_escape_keeps_model_and_approval_on_narrow_terminal(self):
+        fixture = self.fixture("--mode", "auto", read_only=False)
+        send, quit_chat, slave = self.terminal(fixture)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 38, 0, 0))
+        send(b"/models\r", b"Select model")
+        cancelled = send(b"\x1b[B\x1b", b"fixture-model", new_prompt=True)
+        self.assertIn(b"auto edits", cancelled.partition(EDITING)[2])
+        current = send(b"/model\r", b"fixture-model", new_prompt=True)
+        self.assertIn("openai · fixture-model".encode(), current)
+        quit_chat()
+
     def test_approval_mode_on_status_bar(self):
         labels = rb"ask before changes|auto edits|full|read only"
         red = rb"\x1b\[31mfull\x1b\[0m"

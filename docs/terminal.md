@@ -18,7 +18,13 @@ After you move the selection, **Enter** fills the draft so you can review it. Pr
 | `/s` | `/stats` | Show the latest request and cumulative session usage, including worker calls. |
 | `/q` | `/quit` | Exit Ben. |
 
-Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`. The numbered model menu shows the current model or signed-in ChatGPT catalog and provider defaults. It also accepts explicit model IDs.
+Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`.
+
+## Pick a model
+
+Type `/models` and press **Enter**. The check mark shows the current model. Start typing a provider or model name to filter the list, move with **↑/↓**, and press **Enter** to switch. **Esc** cancels. Use **Ctrl+U** to clear the filter.
+
+The selection applies to this chat. Start with `/models --save` to make the selection your default for future chats. The picker uses the same choices as `/model --list`, including your visible ChatGPT models when using ChatGPT. In a plain or piped terminal, `/models` prints the numbered list instead. You can still use `/model 5` or `/model provider:model`.
 
 **Changing providers sends the existing conversation to the selected provider on the next request.** Start with `/new` to keep that content separate.
 

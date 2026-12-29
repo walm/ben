@@ -187,6 +187,11 @@ priv fn menu_panel(ui: EditorUi, c: Composer, p: Picker, width: u64, limit: u64)
         lines.push(tint(fit_row(line, width), "2", ui.color))
         return lines
     }
+    // A complete command may also prefix a longer one (/model, /models).
+    // Retain its argument syntax alongside the other completions.
+    if options[0].value == c.text && !options[0].args.is_empty() {
+        options[0].hint = "${options[0].args}  ${options[0].hint}"
+    }
     let selected = std.num.min(n - 1, p.index)
     let (first, size) = menu_window(n, selected, limit)
     let longest: u64 = 0

@@ -1,5 +1,38 @@
 namespace ben
 
+test "model search keeps catalog indices and restores the active choice when cleared" {
+    let ids: Vec<str> = ["openai:a", "chatgpt:x", "chatgpt:y", "gemini:z"]
+    let menu = ModelPicker {}
+    filter_models(mut menu, ids, ids[2])
+    assert menu.selection.index == 2
+    menu.query = "CHATGPT"
+    filter_models(mut menu, ids, ids[2])
+    assert menu.rows.len() == 2 && menu.rows[0] == 1 && menu.rows[1] == 2
+    assert menu.selection.index == 0
+    menu.query = "unknown"
+    filter_models(mut menu, ids, ids[2])
+    assert menu.rows.is_empty()
+    menu.query = ""
+    filter_models(mut menu, ids, ids[2])
+    assert menu.selection.index == 2
+}
+
+test "model rows scroll on a small screen and keep terminal controls out" {
+    let ids: Vec<str> = ["a:1", "a:2", "a:3", "a:4", "a:5", "a:6", "a:7", "a:8", "a:終\x1b[2J\n9"]
+    let menu = ModelPicker {}
+    filter_models(mut menu, ids, ids[8])
+    for height in 3..12 {
+        for width in 6..54 {
+            let rows = model_panel(menu, ids, ids[8], width, height, false, false)
+            assert rows.len() <= height && std.text.join(rows, "").contains("›")
+            for row in rows {
+                assert std.text.str_width(row) <= width
+                assert !row.contains("\x1b") && !row.contains("\n")
+            }
+        }
+    }
+}
+
 test "slash menu scrolls within terminal height and shows usage after completion" {
     let ui = EditorUi { model: "test-model", skills: "/lint" }
     let c = Composer { index: 0, text: "/", at: 1 }

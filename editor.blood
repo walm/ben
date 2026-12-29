@@ -33,7 +33,7 @@ priv struct KeyInput {
     pos: u64 = 0,
 }
 
-priv fn KeyInput.byte(mut keys: KeyInput) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn key_byte(mut keys: KeyInput) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     if keys.pos == keys.bytes.len() {
         keys.pos = 0
         keys.bytes.clear()
@@ -43,6 +43,13 @@ priv fn KeyInput.byte(mut keys: KeyInput) -> u8 needs { std.sys.Stdio } fails { 
     }
     keys.pos += 1
     keys.bytes.view_of()[keys.pos - 1]
+}
+
+priv fn key_text(mut keys: KeyInput, first: u8) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    data.push_byte(first)
+    while data.len() < std.text.scalar_len(first) { data.push_byte(key_byte(mut keys)?) }
+    data.to_str() ?? "�"
 }
 
 priv fn input_ready(timeout: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
@@ -61,14 +68,14 @@ priv fn escape_key(prefix: u8, move key: str) -> str {
     move key
 }
 
-priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+priv fn key_escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     // A standalone Escape has no terminating byte. Only wait for a possible
     // arrow / bracketed-paste sequence when the read buffer is exhausted.
     if keys.pos == keys.bytes.len() {
         let ready = input_ready(45_000_000) ?? false
         if !ready { return "esc" }
     }
-    let first = keys.byte()?
+    let first = key_byte(mut keys)?
     if first == 13 || first == 10 { return "newline" }
     if first != 91 && first != 79 {
         keys.pos -= 1
@@ -76,7 +83,7 @@ priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sy
     }
     let seq = std.bytes.Bytes.new()
     while seq.len() < 32 {
-        let b = keys.byte()?
+        let b = key_byte(mut keys)?
         if b < 32 {
             keys.pos -= 1
             return ""
@@ -87,11 +94,11 @@ priv fn KeyInput.escape(mut keys: KeyInput) -> str needs { std.sys.Stdio, std.sy
     escape_key(first, seq.to_str() ?? "")
 }
 
-priv fn KeyInput.paste(mut keys: KeyInput) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn key_paste(mut keys: KeyInput) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     let data = std.bytes.Bytes.new()
     let end = "\x1b[201~"
     while data.len() < INPUT_BYTES + end.len() {
-        let b = keys.byte()?
+        let b = key_byte(mut keys)?
         data.push_byte(b)
         if b == 126 && std.bytes.ends_with(data.view_of(), end) {
             let s = std.text.from_utf8_lossy(data.view_of()[..data.len() - end.len()])
@@ -289,7 +296,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame")?
             rewind = move next
         }
-        let b = keys.byte()?
+        let b = key_byte(mut keys)?
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
@@ -321,7 +328,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             23 => { files.open = false; c.navigate("word", history) }
             8 | 127 => c.navigate("backspace", history)
             27 => {
-                let seq = keys.escape()?
+                let seq = key_escape(mut keys)?
                 if seq == "shift-tab" { ui.mode = switch_approval(ui.mode); continue }
                 if file_key(mut files, mut c, seq) { picker = Picker {}; continue }
                 if seq == "esc" {
@@ -338,15 +345,12 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                     }
                     continue
                 }
-                if seq == "200~" { c.insert(keys.paste()?) }
+                if seq == "200~" { c.insert(key_paste(mut keys)?) }
                 else { c.navigate(seq, history) }
             }
             _ if b >= 32 => {
                 if b == 64 { start_reference(mut files, c) }
-                let data = std.bytes.Bytes.new()
-                data.push_byte(b)
-                while data.len() < std.text.scalar_len(b) { data.push_byte(keys.byte()?) }
-                c.insert(data.to_str() ?? "�")
+                c.insert(key_text(mut keys, b)?)
             }
             _ => ()
         }

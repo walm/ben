@@ -2,16 +2,15 @@ namespace ben
 
 // Keep the numbers stable until the next explicit listing. A model change
 // never silently switches a custom endpoint to a hosted provider.
-priv fn model_choices(mut o: Options) -> str
+priv fn refresh_model_menu(mut o: Options) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let ids: Vec<str> = []
-    let lines: Vec<str> = []
     if o.provider == "chatgpt" {
-        let listing = plan_models(o.account)?
-        if !listing.ok { return listing.content }
-        for item in listing.content.lines() {
-            let (id, _) = split_command(item)
-            ids.push("chatgpt:$id")
+        match plan_catalog(o.account)? {
+            .Err(reason) => return reason
+            .Ok(models) => {
+                for item in models { ids.push("chatgpt:${item.slug}") }
+            }
         }
         resolve_model(mut o)?
     } else { ids.push("${o.provider}:${o.model}") }
@@ -28,8 +27,16 @@ priv fn model_choices(mut o: Options) -> str
             if !ids.contains(id) { ids.push(id) }
         }
     }
-    for i in 0..ids.len() { lines.push("  ${i + 1}  ${ids[i]}") }
     o.menu_models = move ids
+    ""
+}
+
+priv fn model_choices(mut o: Options) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let error = refresh_model_menu(mut o)?
+    if !error.is_empty() { return error }
+    let lines: Vec<str> = []
+    for i in 0..o.menu_models.len() { lines.push("  ${i + 1}  ${o.menu_models[i]}") }
     lines.push("  /model NUMBER or /model provider:model [--save]")
     std.text.join(lines, "\n")
 }

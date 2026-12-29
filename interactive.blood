@@ -61,6 +61,11 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         // Help is built entirely from Ben's own labels and styles. Keep
         // other command replies on the sanitized output path below.
         "/help" | "/" => return std.sys.Stdio.eprintln(command_help(terminal_width(2), terminal_color()))
+        "/models" => {
+            let result = select_model(mut o, mut session, rest)?
+            if result.is_empty() { return }
+            result
+        }
         "/tools" | "/prompt" | "/effort" | "/model" | "/sandbox" | "/verbose" => preference(mut o, mut session, command, rest)?
         "/skills" => skills(o.trust, o.clean)
         "/plugins" | "/mcp" => {

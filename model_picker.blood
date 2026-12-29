@@ -1,0 +1,143 @@
+namespace ben
+
+// Keep the full menu intact. Filtered rows refer back to the same IDs and
+// numbers used by /model --list, even when the current model is not first.
+priv struct ModelPicker {
+    query: str = "",
+    rows: Vec<u64> = [],
+    selection: Picker = Picker {},
+}
+
+priv fn filter_models(mut menu: ModelPicker, ids: Vec<str>, current: str) {
+    menu.rows.clear()
+    menu.selection = Picker {}
+    let needle = std.text.ascii_lower_str(menu.query.trim())
+    for i in 0..ids.len() {
+        if !needle.is_empty() && !std.text.ascii_lower_str(ids[i]).contains(needle) { continue }
+        if needle.is_empty() && ids[i] == current { menu.selection.index = menu.rows.len() }
+        menu.rows.push(i)
+    }
+}
+
+priv fn model_panel(menu: ModelPicker, ids: Vec<str>, current: str, width: u64, height: u64, color: bool, save: bool)
+    -> Vec<str> {
+    let n = menu.rows.len()
+    let selected = menu.selection.index
+    let count = if n == 0 { "" } else { "${selected + 1}/$n " }
+    let title = if save { "  Select model · save default" } else { "  Select model" }
+    let lines: Vec<str> = [tint(aligned(title, count, width), "1", color)]
+    if height > 2 {
+        let search = if menu.query.is_empty() { "  Type to filter" }
+            else { "  / ${fit_path(menu.query, width.saturating_sub(4))}" }
+        lines.push(tint(fit_row(search, width), "2", color))
+    }
+    let limit = height.saturating_sub(lines.len())
+    if limit == 0 { return lines }
+    if n == 0 {
+        lines.push(tint(fit_row("  No matching models", width), "33", color))
+    } else {
+        let (first, size) = menu_window(n, selected, limit)
+        for i in first..first + size {
+            let id = ids[menu.rows[i]]
+            let name = visible(id).replace("\n", " ").replace("\t", " ")
+            let marker = if i == selected { "  › " } else { "    " }
+            let active = if id == current { " ✓" } else { "" }
+            let room = width.saturating_sub(4 + std.text.str_width(active))
+            let row = fit_row("$marker${fit_row(name, room)}$active", width)
+            lines.push(tint(row, "1;36", color && i == selected))
+        }
+    }
+    if lines.len() < height {
+        let keys = if width >= 51 { "  ↑↓ move   Enter select   Esc cancel   ✓ current" }
+            else { "  ↑↓   Enter select   Esc cancel" }
+        lines.push(tint(fit_row(keys, width), "2", color))
+    }
+    lines
+}
+
+priv fn pick_model(ids: Vec<str>, current: str, save: bool, color: bool) -> Option<u64>
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let saved = std.sys.Tty.raw_mode(stdin)?
+    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J\x1b[?25h\x1b[?2004l") }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h\x1b[?25l")?
+    let keys = KeyInput {}
+    let menu = ModelPicker {}
+    filter_models(mut menu, ids, current)
+    let page: u64 = 6
+    loop {
+        if keys.pos == keys.bytes.len() {
+            let size = std.sys.Tty.winsize(stdin)?
+            let width = if size.cols > 0 { size.cols.to_u64() - 1 } else { 79 }
+            let height = if size.rows > 0 { size.rows.to_u64() } else { 24 }
+            if width < 6 || height < 2 { return .None }
+            let lines = model_panel(menu, ids, current, width, height, color, save)
+            page = std.num.max(1, lines.len().saturating_sub(3))
+            // Always return to the title row before redrawing a shorter list.
+            let panel = std.text.join(lines, "\r\n")
+            std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J$panel\r\x1b[${lines.len() - 1}A")?
+        }
+        let b = key_byte(mut keys)?
+        let n = menu.rows.len()
+        match b {
+            3 | 4 => return .None
+            10 | 13 => {
+                if n > 0 { return .Some(menu.rows[menu.selection.index]) }
+                continue
+            }
+            9 => { move_selection(mut menu.selection, n, false); continue }
+            21 => menu.query = ""
+            8 | 127 => {
+                if menu.query.is_empty() { continue }
+                menu.query = menu.query[..menu.query.prev_grapheme(menu.query.len())].clone()
+            }
+            27 => {
+                let key = key_escape(mut keys)?
+                match key {
+                    "esc" => return .None
+                    "A" | "B" | "shift-tab" => move_selection(mut menu.selection, n, key != "B")
+                    "H" | "1~" | "7~" => menu.selection.index = 0
+                    "F" | "4~" | "8~" => menu.selection.index = n.saturating_sub(1)
+                    "5~" => menu.selection.index = menu.selection.index.saturating_sub(page)
+                    "6~" => menu.selection.index = std.num.min(n.saturating_sub(1), menu.selection.index + page)
+                    "200~" => {
+                        let paste = key_paste(mut keys)?.replace("\n", " ").replace("\t", " ")
+                        if menu.query.len() + paste.len() <= 256 { menu.query.push(paste) }
+                        filter_models(mut menu, ids, current)
+                    }
+                    _ => ()
+                }
+                continue
+            }
+            _ if b >= 32 => {
+                let text = visible(key_text(mut keys, b)?)
+                if menu.query.len() + text.len() <= 256 { menu.query.push(text) }
+            }
+            _ => continue
+        }
+        filter_models(mut menu, ids, current)
+    }
+}
+
+priv fn select_model(mut o: Options, mut session: Session, args: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let save = args == "--save"
+    if !args.is_empty() && !save { return "Use /models [--save] or /model ID." }
+    if save && o.clean { return "Cannot save with --no-config." }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) || std.sys.Env.var("TERM") == .Some("dumb") {
+        return model_choices(mut o)?
+    }
+    let error = if o.provider == "chatgpt" {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("  Loading ChatGPT models…")?
+        defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J") }
+        refresh_model_menu(mut o)?
+    } else { refresh_model_menu(mut o)? }
+    if !error.is_empty() { return error }
+    let current = "${o.provider}:${o.model}"
+    let .Some(index) = pick_model(o.menu_models, current, save, terminal_color())? else { return "" }
+    let suffix = if save { " --save" } else { "" }
+    preference(mut o, mut session, "/model", "${index + 1}$suffix")?
+}

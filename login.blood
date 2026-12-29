@@ -84,15 +84,24 @@ priv fn remember_catalog(number: u64, token: str, models: Vec<PlanModel>)
     save_credentials(data)?
 }
 
-priv fn plan_models(number: u64) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+priv fn plan_catalog(number: u64) -> Result<Vec<PlanModel>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
     fails { std.sys.IoError } {
     let access = plan_access(number)?
-    if !access.ok { return access }
+    if !access.ok { return .Err(access.content) }
     let reply = oauth_http(CATALOG, "", access.content)?
-    if reply.status != 200 { return problem("Could not list ChatGPT models (HTTP ${reply.status}).") }
+    if reply.status != 200 { return .Err("Could not list ChatGPT models (HTTP ${reply.status}).") }
     let models = visible_models(reply.body)
-    if models.is_empty() { return problem("No visible ChatGPT models for this account.") }
+    if models.is_empty() { return .Err("No visible ChatGPT models for this account.") }
     remember_catalog(number, access.content, models)?
+    .Ok(move models)
+}
+
+priv fn plan_models(number: u64) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let models = match plan_catalog(number)? {
+        .Ok(items) => move items
+        .Err(reason) => return problem(reason)
+    }
     let lines: Vec<str> = []
     for m in models { lines.push("${m.slug}  ${m.display_name}") }
     Outcome { ok: true, content: std.text.join(lines, "\n") }

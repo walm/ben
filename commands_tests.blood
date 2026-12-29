@@ -17,7 +17,8 @@ test "completion prioritizes exact commands, aliases and trusted skill names" {
     assert rows[0].value == "/s" && rows[0].alias == "/stats"
     for row in rows { assert row.value.starts_with("/s") }
     let commands = suggestions("/model", "")
-    assert commands.len() == 1 && commands[0].value == "/model"
+    assert commands.len() == 2 && commands[0].value == "/model" && commands[1].value == "/models"
+    assert suggestions("/models ", "")[0].value == "/models --save"
     assert commands[0].args.contains("--list")
     assert suggestions("/ex", "")[0].value == "/exit"
     assert suggestions("/mo", "/mo")[0].value == "/mo"
