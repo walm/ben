@@ -224,6 +224,43 @@ class LiveTest(unittest.TestCase):
         self.assertIn("Exit 7", failure["content"])
         self.quit_chat()
 
+    def test_local_bash_panels_work_without_a_provider_or_extra_approval(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        cmd = b"!for i in {1..11}; do echo item-$i; done; printf 'last'; exit 3\r"
+        result = plain(self.send(cmd, b"fixture-model", new_prompt=True))
+        self.assertIn("· bash$ for i", result)
+        self.assertIn("[2 lines collapsed]", result)
+        self.assertIn("│ item-3", result)
+        self.assertIn("│ last", result)
+        self.assertIn("└─ Failed · Exit 3", result)
+        self.assertNotIn("Allow once?", result)
+        self.assertNotIn("item-1\r", result)
+        self.assertEqual(result.count("Exit 3"), 1)
+        self.assertFalse((self.root / "requests.jsonl").exists())
+        self.quit_chat()
+
+    def test_local_code_panels_preserve_approvals_store_and_edits(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        self.send(b"/tools enable codemode\r", b"fixture-model", new_prompt=True)
+        script = (b'/code await tools.bash({command:"echo first"}); '
+                  b'await tools.bash({command:"echo second"}); '
+                  b'await tools.write({path:"a",content:"changed"}); '
+                  b'store("name","saved"); return "finished"\r')
+        self.send(script, b"Allow once?")
+        for expected in ["first", "second"]:
+            panel = plain(self.send(b"y\r", b"Allow once?"))
+            self.assertIn(f"· bash$ echo {expected}", panel)
+            self.assertIn(f"│ {expected}", panel)
+            self.assertEqual(panel.count("└─ Done in "), 1)
+        self.assertIn(b"finished", self.send(b"y\r", b"fixture-model", new_prompt=True))
+        self.assertEqual((self.root / "a").read_text(), "changed")
+        self.send(b"/undo\r", b"fixture-model", new_prompt=True)
+        self.assertFalse((self.root / "a").exists())
+        result = self.send(b'/code return load("name")\r', b"fixture-model", new_prompt=True)
+        self.assertIn(b"saved", result)
+        self.assertFalse((self.root / "requests.jsonl").exists())
+        self.quit_chat()
+
     def test_progress_animation_and_scrollable_command_output(self):
         self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         pending = self.send(b"watch\r", b"Allow once?")

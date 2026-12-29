@@ -137,12 +137,26 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         }
         "/code" => {
             if !o.code { return event(o, "error", "Enable with /tools enable codemode.") }
+            if o.verbose && o.markdown_width > 0 {
+                // A local script only needs its store and edit batch. Keep
+                // the conversation out of the worker and out of its reply.
+                let local = Session { store: session.store.clone(), changes: EditBatch { enabled: true } }
+                let result = run_live(mut o, rest, mut local, mut pending, .Code)?
+                session.store = move local.store
+                session.changes = move local.changes
+                return respond(o, result)
+            }
             return respond(o, code_mode(o, rest, mut session.store, mut session.changes))
         }
         _ => {
             if text.starts_with("!") {
                 if o.read_only { return event(o, "error", "Shell disabled in read-only mode.") }
                 if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) { return event(o, "error", "Piped commands require --yes.") }
+                if o.verbose && o.markdown_width > 0 {
+                    let local = Session {}
+                    let result = run_live(mut o, text[1..], mut local, mut pending, .Bash)?
+                    return respond(o, result)
+                }
                 return respond(o, shell(text[1..].clone(), o))
             }
             if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }

@@ -88,6 +88,15 @@ Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order.
 - Use `/sessions` and `/resume` to find and reopen conversations. `/resume` displays earlier prompts and replies. See [Automation and history](automation.md).
 - Manage accounts with `/login`, `/login status` and `/logout`. Use `!command` to run a local shell command yourself.
 
+You can try the panels locally without a provider. Run these two lines separately in chat. Press **PgUp** during the loop to look back, then **Esc** to follow it again.
+
+```text
+/verbose on
+!for i in {1..25}; do echo "Step $i"; sleep 0.2; done
+```
+
+Each Bash call inside `/code` also gets its own panel. [Code mode](code-mode.md) keeps its usual approval checks.
+
 ## Read the status bar
 
 The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.

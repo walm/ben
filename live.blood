@@ -271,7 +271,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
     render_live(mut p, "$text\n")
 }
 
-priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode)
+priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode,
@@ -341,7 +341,11 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 let streamed = p.answer_seen
                 finish_delta(mut p, o)
                 if p.stopped { return problem("Interrupted. Queued prompts cleared.") }
-                if streamed && result.outcome.ok { return Outcome { ok: true, content: "" } }
+                // A manual shell panel already includes the exit status.
+                // Preserve errors raised before execution, such as a hook veto.
+                if (kind is .Bash && p.command_shown) || (streamed && result.outcome.ok) {
+                    return Outcome { ok: true, content: "" }
+                }
                 return result.outcome
             }
             if !p.stopped {
@@ -378,7 +382,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     }
 }
 
-priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups) -> Outcome
+priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, kind: TurnKind = .Prompt) -> Outcome
     needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
@@ -390,9 +394,9 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     // Let the terminal decide each request with the current setting. A
     // worker inheriting Auto or Full could bypass a mid-turn revocation.
     active.mode = .Ask
-    let child = start_turn(active, text, session)?
-    let mode = approval_mode(o, text)
-    let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode) catch {
+    let child = start_turn(active, text, session, "", kind)?
+    let mode = if kind is .Prompt { approval_mode(o, text) } else { approval_mode(o) }
+    let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode, kind) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?

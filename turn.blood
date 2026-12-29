@@ -3,8 +3,13 @@ namespace ben
 // Each interactive turn has one private, duplex connection to its supervisor.
 // First send a bounded length-prefixed job, then only explicit approval replies.
 // Closing the writer signals cancellation, even when no response is streaming.
+// Only the interactive command dispatcher may select a local job. Prompts
+// from other clients remain prompts even when their text starts with '!'.
+@derive(Copy, std.Json)
+priv enum TurnKind { Prompt, Bash, Code }
+
 @derive(std.Json)
-priv struct TurnJob { options: Options, text: str, session: Session }
+priv struct TurnJob { options: Options, text: str, session: Session, kind: TurnKind = .Prompt }
 
 @derive(std.Json)
 priv struct TurnResult { session: Session, outcome: Outcome }
@@ -16,12 +21,12 @@ priv fn live_chat(o: Options) -> bool {
     o.interactive && o.control && o.json && o.action == "chat"
 }
 
-priv fn start_turn(o: Options, text: str, session: Session, cwd: str = "") -> std.sys.PipeChild
+priv fn start_turn(o: Options, text: str, session: Session, cwd: str = "", kind: TurnKind = .Prompt) -> std.sys.PipeChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     cmd.args = ["--turn-pipe"]
     cmd.cwd = cwd.clone()
-    let job = TurnJob { options: o.clone(), text: text.clone(), session: session.clone() }
+    let job = TurnJob { options: o.clone(), text: text.clone(), session: session.clone(), kind }
     let raw = std.json.encode(job)
     if raw.len() > TURN_LIMIT { fail std.sys.io(.Invalid, "Turn exceeds transport limit") }
     let child = std.sys.spawn_stdin(cmd)?
@@ -51,8 +56,12 @@ priv fn supervised_turn() -> u8
     o.json = true
     o.markdown_width = 0
     let session = job.session
-    let outcome = submit(o, job.text, mut session) catch {
-        std.sys.IoError { path, kind } => problem("$path · ${kind.message()}")
+    let outcome = match job.kind {
+        .Bash => shell(job.text, o)
+        .Code => code_mode(o, job.text, mut session.store, mut session.changes)
+        .Prompt => submit(o, job.text, mut session) catch {
+            std.sys.IoError { path, kind } => problem("$path · ${kind.message()}")
+        }
     }
     let result = TurnResult { session, outcome }
     event(o, "finish", std.json.encode(result))
