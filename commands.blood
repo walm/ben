@@ -34,7 +34,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/clear", hint: "Clear the screen, keep the chat" },
         Suggestion { value: "/context", hint: "Show token limits, edits and instructions" },
         Suggestion { value: "/effort", alias: "/e", args: "[low|medium|high|default]", hint: "Set reasoning effort" },
-        Suggestion { value: "/verbose", args: "[on|off]", hint: "Expand or collapse tool previews" },
+        Suggestion { value: "/verbose", args: "[on|off]", hint: "Toggle live command panels" },
         Suggestion { value: "/sandbox", args: "[on|off]", hint: "Limit Bash writes to the workspace" },
         Suggestion { value: "/mcp", args: "<action>", hint: "Manage servers and tools · /mcp help" },
         Suggestion { value: "/image", alias: "/view", args: "[path|clear]", hint: "Attach an image to the next message" },

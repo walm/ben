@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import tempfile
@@ -40,6 +41,8 @@ prompt = last["content"]
 if last["role"] == "tool":
     if messages[-3]["content"] == "edit and run":
         msg = call("bash", command="echo shell > greeting.txt")
+    elif messages[-3]["content"] == "stages":
+        msg = call("bash", command="echo stage-failed >&2; exit 7")
     else:
         msg = answer("Result received.")
 else:
@@ -55,6 +58,11 @@ else:
         msg = call("read", path=json.loads(prompt[len("Read @"):]))
     elif prompt == "long task":
         msg = call("bash", command="echo $$ > running; /bin/sleep 10")
+    elif prompt == "stages":
+        # All twelve numbered rows arrive beyond the model's 32 KiB cap.
+        msg = call("bash", command=r"""printf '%064d\n' {1..512}
+printf 'row-%02d\n' {1..12}
+while [ ! -f release ]; do /bin/sleep 0.02; done""")
     elif prompt == "watch":
         msg = call("bash", command=r"""for i in {1..55}; do echo "output-$i"; done
 printf '\033[95mend-of-preview\n'
@@ -69,6 +77,10 @@ print(json.dumps({"choices": [{"message": msg, "finish_reason": finish}],
                   "usage": {"prompt_tokens": 15, "completion_tokens": 5}}))
 sys.stdout.write("200")
 '''
+
+
+def plain(frame):
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", frame.decode())
 
 
 class LiveTest(unittest.TestCase):
@@ -164,7 +176,9 @@ class LiveTest(unittest.TestCase):
         self.send(b"\r", b"full", new_prompt=True)
         self.assertFalse((self.root / "greeting.txt").exists())
         self.assertIn("Permission denied", self.requests()[2]["content"])
-        self.send(b"preview\r", b"full", new_prompt=True)
+        quiet = self.send(b"preview\r", b"full", new_prompt=True)
+        self.assertNotIn("· bash$", plain(quiet))
+        self.assertNotIn(b"first", quiet)
         self.assertEqual((self.root / "greeting.txt").read_text(), "last\n")
         self.quit_chat()
 
@@ -180,10 +194,41 @@ class LiveTest(unittest.TestCase):
         self.send(b"\x03", b"auto edits", new_prompt=True)
         self.quit_chat()
 
+    def test_verbose_command_panels_follow_the_tail_and_keep_each_result(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        self.send(b"\x1b[Z", b"auto edits")
+        self.send(b"\x1b[Z", b"full")
+        self.addCleanup((self.root / "release").touch)
+        running = self.send(b"stages\r", b"row-12")
+        self.assertNotIn(b"Done", running)
+        (self.root / "release").touch()
+        turn = plain(running + self.send(b"", b"fixture-model", new_prompt=True))
+        self.assertIn("└─ Done in ", turn)
+        before, after = turn.split("└─ Done in ", 1)
+        # The last live redraw and the completed panel must have the same tail.
+        panels = before.split("· bash$ printf")[1:]
+        self.assertGreaterEqual(len(panels), 2)
+        self.assertIn("└─ Running…", panels[-2])
+        for panel in panels[-2:]:
+            self.assertIn("[514 lines collapsed]", panel)
+            rows = [line.strip() for line in panel.splitlines() if line.strip().startswith("│ ")]
+            self.assertEqual(rows, [f"│ row-{i:02}" for i in range(3, 13)])
+        second = after.rpartition("· bash$ echo")[2]
+        self.assertIn("│ stage-failed", second)
+        self.assertIn("└─ Failed · Exit 7", second)
+        self.assertNotIn("row-12", second)
+        self.assertIn("Result received.", second)
+        _, success, failure = self.requests()
+        self.assertIn("[truncated]", success["content"])
+        self.assertNotIn("row-12", success["content"])
+        self.assertIn("Exit 7", failure["content"])
+        self.quit_chat()
+
     def test_progress_animation_and_scrollable_command_output(self):
         self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
-        self.send(b"watch\r", b"Allow once?")
-        frame = self.send(b"y\r", b"end-of-preview")
+        pending = self.send(b"watch\r", b"Allow once?")
+        self.assertNotIn("└─ Running", plain(pending))
+        frame = self.send(b"y\r", b"end-of-preview\r")
         self.assertIn(b"PgUp output", frame)
         self.assertNotIn(b"\x1b[95m", frame)
         page = self.send(b"\x1b[5~", b"PgUp/PgDn")
@@ -256,11 +301,13 @@ class LiveTest(unittest.TestCase):
         self.quit_chat()
 
     def test_escape_during_bash_restores_the_editor(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         self.send(b"long task\r", b"Allow once?")
-        self.send(b"y\r", b"Esc stop")
+        self.send(b"y\r", "Running…".encode())
         self.wait_for("running")
-        cancelled = self.send(b"\x1b", b"fixture-model")
-        self.assertIn(b"Interrupted", cancelled)
+        cancelled = plain(self.send(b"\x1b", b"fixture-model"))
+        self.assertIn("└─ Interrupted", cancelled)
+        self.assertNotIn("└─ Done", cancelled)
         self.send(b"continue\r", b"fixture-model")
         self.assertEqual(self.requests()[-1]["content"], "continue")
         shell_pid = int((self.root / "running").read_text())

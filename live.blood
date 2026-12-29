@@ -5,7 +5,7 @@ namespace ben
 priv struct LivePane {
     state: StreamState = StreamState {},
     mode: ApprovalMode,
-    painted: bool = false,
+    panel_rows: u64 = 0,
     asking: bool = false,
     paging: bool = false,
     paste: bool = false,
@@ -20,7 +20,9 @@ priv struct LivePane {
     page_offset: u64 = 0,
     held: str = "",
     tool: str = "",
-    tail: str = "",
+    has_output: bool = false,
+    command: CommandPanel = CommandPanel {},
+    command_shown: bool = false,
 }
 
 priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
@@ -29,11 +31,12 @@ priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
         p.asking = false
         return
     }
-    if !p.painted { return }
+    if p.panel_rows == 0 { return }
     let col = std.text.str_width(p.state.preview)
     let back = if col > 0 { "\x1b[${col}C" } else { "" }
-    std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[A\x1b[J\x1b[A$back") ?? return
-    p.painted = false
+    let up = if p.panel_rows == 1 { "\x1b[A" } else { "\x1b[${p.panel_rows}A" }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\r$up\x1b[J\x1b[A$back") ?? return
+    p.panel_rows = 0
 }
 
 priv fn leave_page(mut p: LivePane) needs { std.sys.Stdio } {
@@ -130,25 +133,35 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
-        else if !p.tail.is_empty() { "$activity · ${ms / 1000}s · PgUp output · ${p.tail}" }
+        else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
         else {
             let (mode, room) = status_prefix(p.mode, width, p.state.markdown.color)
             "$mode${fit_row(info, room)}"
         }
-    let panel = "\r\n$status\r\n"
+    // Reserve the anchor, status and editable draft. The file picker and
+    // the rolling command view take turns using the remaining rows.
+    let panel = ""
+    let rows: u64 = 1
+    if !f.files.open && !p.command.title.is_empty() {
+        let elapsed = command_time(ms.saturating_sub(p.command.started))
+        let lines = command_panel(p.command, width, size.rows.to_u64() - 3, p.state.markdown.color, "Running… $elapsed")
+        for line in lines { panel.push("\r\n$line") }
+        rows += lines.len()
+    }
+    panel.push("\r\n$status\r\n")
     if !p.stopped {
         let (draft, cursor) = draft_row(f, width + 1)
         panel.push(draft)
         let lines = file_panel(f.files, width, size.rows.to_u64() - 3, p.state.markdown.color)
         for line in lines { panel.push("\r\n$line") }
-        // Keep clear_panel anchored two rows below the last streamed text.
+        // Keep the cursor on the draft so clear_panel can find the anchor.
         if !lines.is_empty() { panel.push("\x1b[${lines.len()}A") }
         if !lines.is_empty() || cursor != std.text.str_width(draft) { panel.push("\r\x1b[${cursor}C") }
     }
     std.sys.Stdio.write_err_bytes_no_sigpipe(panel)?
-    p.painted = true
+    p.panel_rows = rows
 }
 
 priv fn render_live(mut p: LivePane, text: str) needs { std.sys.Stdio } {
@@ -167,8 +180,23 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
     p.streamed = false
 }
 
-priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
-    needs { std.sys.Stdio, std.sys.Env } {
+priv fn finish_command(mut p: LivePane, ms: u64, failure: str) needs { std.sys.Stdio, std.sys.Tty } {
+    if p.command.title.is_empty() { return }
+    let elapsed = command_time(ms.saturating_sub(p.command.started))
+    let status = if failure.is_empty() { "Done in $elapsed" }
+        else if failure == "Interrupted" { "Interrupted · $elapsed" }
+        else { "Failed · $failure · $elapsed" }
+    let rows = command_panel(p.command, terminal_width(1), COMMAND_ROWS + 3, p.state.markdown.color, status, !failure.is_empty())
+    render_live(mut p, "${std.text.join(rows, "\n")}\n")
+    remember_output(mut p, "\n└─ $status\n")
+    p.command = CommandPanel {}
+    p.command_shown = true
+    p.has_output = false
+    p.tool = ""
+}
+
+priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms: u64)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } {
     if msg.kind == "phase" {
         p.thinking = msg.content == "thinking"
         if p.thinking { remember_output(mut p, "\n  Thinking…\n") }
@@ -177,12 +205,20 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
     if msg.kind == "command" {
         let output = visible(msg.content.replace("\r\n", "\n").replace("\r", "\n")).replace("\t", "  ")
         remember_output(mut p, output)
-        p.tail = "Esc stop"
-        if o.verbose {
-            let preview = output.trim_end()
-            let start = (preview.rfind("\n") ?? 0)
-            if !preview.is_empty() { p.tail = clipped(preview[start..].trim(), 220) }
-        }
+        p.has_output = true
+        if !p.command.title.is_empty() { command_output(mut p.command, msg.content) }
+        return
+    }
+    if msg.kind == "command-start" {
+        let title = visible(msg.content).replace("\n", " ↵ ").replace("\t", "  ")
+        remember_output(mut p, "\n· bash$ $title\n")
+        p.command = CommandPanel { title, started: ms }
+        p.has_output = true
+        if p.tool.is_empty() { p.tool = "bash" }
+        return
+    }
+    if msg.kind == "command-end" {
+        finish_command(mut p, ms, visible(msg.content))
         return
     }
     if msg.kind == "delta" {
@@ -209,8 +245,10 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
         "tool" => {
             p.answer_seen = false
             p.thinking = false
-            p.tail = ""
+            p.has_output = false
+            p.command_shown = false
             p.tool = name.clone()
+            if o.verbose && (name == "bash" || name == "code → bash") { return }
             if o.verbose && !has_approval_preview(p.mode, name) { "  › $name  $content" }
             else {
                 remember_output(mut p, "\n› $name  $content\n")
@@ -219,7 +257,10 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options)
         }
         "result" => {
             p.tool = ""
-            p.tail = ""
+            p.has_output = false
+            // Denials and hook errors have no command panel. Keep those
+            // results, as well as the enclosing code mode result.
+            if name == "bash" && p.command_shown { return }
             if o.verbose { "    ↳ $content" }
             else { fit_row("  › $name  ${content.replace("\n", " ")}", o.markdown_width) }
         }
@@ -264,6 +305,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             }
             if action == "cancel" {
                 child.close_stdin()
+                finish_command(mut p, now, "Interrupted")
                 p.stopped = true
                 f.approval = false
                 f.queue.clear()
@@ -327,9 +369,9 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     }
                     f.pending.clear()
                 }
-                live_event(mut p, mut f, msg, o)
+                live_event(mut p, mut f, msg, o, timer.elapsed_ms())
                 if f.approval { draw_panel(mut p, mut f, stdin, now)?; paint = now + 250 }
-                else if p.paste { paint = 0 }
+                else if p.paste && msg.kind != "command" { paint = 0 }
             }
         }
         if start == bytes.len() { bytes.clear(); start = 0 }

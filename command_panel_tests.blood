@@ -1,0 +1,43 @@
+namespace ben
+
+test "command tail preserves split lines, blank lines and progress rewrites" {
+    let c = CommandPanel { title: "build" }
+    for part in ["step ", "one\r", "\n\n20%\r", "60%\r100%\r\n編", "譯"] {
+        command_output(mut c, part)
+    }
+    let rows = command_panel(c, 48, 13, false, "Running…")
+    assert rows.len() == 6 && rows[0] == "· bash$ build"
+    assert rows[1] == "│ step one" && rows[2] == "│ "
+    assert rows[3] == "│ 100%" && rows[4] == "│ 編譯"
+    assert rows[5] == "└─ Running…"
+    command_output(mut c, "\n")
+    assert command_panel(c, 48, 13, false, "Running…") == rows
+}
+
+test "command panel fits the space available and follows the newest line" {
+    let c = CommandPanel { title: "build" }
+    for i in 1..11 { command_output(mut c, "line $i\n") }
+    command_output(mut c, "line 11")
+    let rows = command_panel(c, 40, 13, false, "Done")
+    assert rows.len() == 13 && rows[1] == "[1 line collapsed]"
+    assert rows[2] == "│ line 2" && rows[11] == "│ line 11"
+    for i in 12..33 { command_output(mut c, "\nline $i") }
+    let small = command_panel(c, 40, 5, false, "Running…")
+    assert c.rows.len() == 10 && small.len() == 5 && small[1] == "[30 lines collapsed]"
+    assert small[2] == "│ line 31" && small[3] == "│ line 32"
+    assert command_panel(c, 40, 1, false, "Running…").is_empty()
+    assert command_panel(c, 3, 10, true, "Running…").is_empty()
+}
+
+test "command rows are safe, bounded and clipped at a cell boundary" {
+    let c = CommandPanel { title: "test combining marks" }
+    command_output(mut c, "a\tb\x1b[2J\n${std.text.repeat("🩸", 3000)}")
+    assert c.partial.len() <= 4100
+    let rows = command_panel(c, 12, 13, false, "Done in 1.5s")
+    assert rows[1] == "│ a  b�[2J"
+    assert rows[2].ends_with("…")
+    for line in rows { assert !line.contains("\x1b") && std.text.str_width(line) <= 12 }
+    let styled = command_panel(c, 40, 13, true, "Failed · Exit 1", true)
+    assert styled[0].contains("\x1b[1;36m") && styled[3].contains("\x1b[1;31m")
+    assert command_time(0) == "0.0s" && command_time(1460) == "1.5s"
+}

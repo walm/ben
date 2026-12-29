@@ -81,7 +81,8 @@ Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order.
 
 - An animated indicator shows activity and elapsed time. Ben shows **Thinking** when the provider signals a reasoning phase, **Writing** while text streams and the active tool name during execution. Set `BEN_NO_ANIMATION=1` to keep the labels without the spinner.
 - **PgUp** freezes a view of recent messages, tool calls and output while work continues. Use **PgUp/PgDn** or **Shift+↑/↓** to move by page, **↑/↓** for individual lines, and **Home/End** for the first or last page. **Esc** returns to live output.
-- For Bash commands started by the model, Ben includes up to the first 32 KiB of combined output in scrollback. Use `/verbose on` for a live preview in the status bar. Terminal controls are shown as plain text.
+- Use `/verbose on` to follow Bash commands in compact panels. Each panel shows the command, up to 10 recent lines of combined output and a count of older lines. When the command ends, its last lines, elapsed time and exit status stay in the transcript. Commands run in order.
+- **PgUp** includes recent output from verbose panels, up to the rolling scrollback limit. With `/verbose off`, Ben keeps up to the first 32 KiB per command for **PgUp**. Terminal control characters appear as plain text.
 - At live output, **Esc** or **Ctrl+C** stops the current turn and drops queued prompts. Completed changes stay on disk.
 - Use `/verbose` to toggle future tool argument and result previews. `/clear` clears the terminal view while keeping the chat.
 - Use `/sessions` and `/resume` to find and reopen conversations. `/resume` displays earlier prompts and replies. See [Automation and history](automation.md).

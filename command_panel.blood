@@ -1,0 +1,77 @@
+namespace ben
+
+// Bash writes arbitrary chunks. Keep the last complete rows and one partial
+// line independently of both the model's result and the PgUp scrollback.
+priv const COMMAND_ROWS: u64 = 10
+
+priv struct CommandPanel {
+    title: str = "",
+    started: u64 = 0,
+    rows: Vec<str> = [],
+    completed: u64 = 0,
+    partial: str = "",
+    carriage: bool = false,
+}
+
+priv fn command_line(mut c: CommandPanel, part: str) {
+    // Limit a single wide row even when a command never writes a newline.
+    if c.partial.len() > 4096 { return }
+    let room = 4096 - c.partial.len()
+    if part.len() <= room { c.partial.push(part) }
+    else {
+        c.partial.push(part[..part.floor_char_boundary(room)])
+        c.partial.push(" …")
+    }
+}
+
+priv fn command_output(mut c: CommandPanel, chunk: str) {
+    let start: u64 = 0
+    for i in 0..chunk.len() {
+        let b = chunk.byte(i)
+        // CRLF ends a line. A bare CR replaces the current progress line,
+        // even when the next character arrives in a different pipe read.
+        if c.carriage {
+            if b != 10 { c.partial = "" }
+            c.carriage = false
+        }
+        if b != 10 && b != 13 { continue }
+        command_line(mut c, chunk[start..i])
+        start = i + 1
+        if b == 13 { c.carriage = true; continue }
+        let line = std.mem.replace(mut c.partial, "")
+        if c.rows.len() < COMMAND_ROWS { c.rows.push(move line) }
+        else { c.rows[c.completed % COMMAND_ROWS] = move line }
+        c.completed += 1
+    }
+    if start < chunk.len() { command_line(mut c, chunk[start..]) }
+}
+
+priv fn command_time(ms: u64) -> str {
+    let tenths = (ms + 50) / 100
+    "${tenths / 10}.${tenths % 10}s"
+}
+
+priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool,
+    status: str, failed: bool = false) -> Vec<str> {
+    let lines: Vec<str> = []
+    if height < 2 || width < 4 || c.title.is_empty() { return lines }
+    if width > 8 {
+        lines.push("· ${tint("bash", "1;36", color)}$ ${fit_row(c.title, width - 8)}")
+    } else { lines.push(fit_row("· bash$ ", width)) }
+    let count = c.completed + if c.partial.is_empty() { 0 } else { 1 }
+    let room = std.num.min(COMMAND_ROWS, height - 2)
+    if count > room && height > 2 {
+        room = std.num.min(COMMAND_ROWS, height - 3)
+        let hidden = count - room
+        let label = if hidden == 1 { "line" } else { "lines" }
+        lines.push(tint(fit_row("[$hidden $label collapsed]", width), "2", color))
+    }
+    let gutter = tint("│ ", "35", color)
+    for i in count.saturating_sub(room)..count {
+        let line = if i == c.completed { visible(c.partial) } else { visible(c.rows[i % COMMAND_ROWS]) }
+        lines.push("$gutter${fit_row(line.replace("\t", "  "), width - 2)}")
+    }
+    let style = if failed { "1;31" } else { "35" }
+    lines.push(tint(fit_row("└─ $status", width), style, color))
+    lines
+}

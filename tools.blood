@@ -115,14 +115,25 @@ pub fn shell(command: str, o: Options) -> Outcome
         return problem("Bash denied by pre-execution hook. Check the command and hook permissions.")
     }
     if interrupted(o) { return problem("Interrupted.") }
-    run_bash(command, o) catch {
+    // Open a panel only after permission, validation and hooks have passed.
+    // Code mode can run several commands inside a single tool call.
+    let panel = live_chat(o) && o.verbose
+    if panel { event(o, "command-start", clipped(command, 4096)) }
+    let result = run_bash(command, o) catch {
         std.sys.IoError { kind: .TimedOut, .. } => problem("Bash exceeded 60 seconds."),
         std.sys.IoError { kind, .. } => {
-            if o.sandbox { return problem("Sandboxed Bash failed (${kind.message()}). Check sandbox-exec or bubblewrap.") }
-            problem("Bash failed (${kind.message()}).")
+            if o.sandbox { problem("Sandboxed Bash failed (${kind.message()}). Check sandbox-exec or bubblewrap.") }
+            else { problem("Bash failed (${kind.message()}).") }
         }
     }
+    if panel {
+        let detail = if result.ok { "" } else { result.content[..(result.content.find("\n") ?? result.content.len())].clone() }
+        event(o, "command-end", detail)
+    }
+    result
 }
+
+priv const BASH_LIMIT: u64 = 1_048_576
 
 priv fn run_bash(command: str, o: Options) -> Outcome
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
@@ -136,15 +147,16 @@ priv fn run_bash(command: str, o: Options) -> Outcome
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
     let shown: u64 = 0
+    let preview = if !live_chat(o) { 0 } else if o.verbose { BASH_LIMIT } else { 32768 }
     while true {
         let n = controlled_read(o, mut child, mut bytes, 60000) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }
         }
-        if live_chat(o) && shown < 32768 && shown < bytes.len() {
+        if shown < preview && shown < bytes.len() {
             let buf = bytes.view_of()
-            let end = std.num.min(bytes.len(), 32768)
+            let end = std.num.min(bytes.len(), preview)
             // Hold a partial UTF-8 scalar until the next pipe read.
-            if n > 0 && end < 32768 {
+            if n > 0 && end < preview {
                 let i = end - 1
                 while i > shown && end - i < 4 && (buf[i] & 192) == 128 { i -= 1 }
                 if std.text.scalar_len(buf[i]) > end - i { end = i }
@@ -155,7 +167,7 @@ priv fn run_bash(command: str, o: Options) -> Outcome
             }
         }
         if n == 0 { break }
-        if bytes.len() > 1_048_576 {
+        if bytes.len() > BASH_LIMIT {
             std.sys.PipeChild.abort(move child)
             return problem("Bash stopped after 1 MiB. Narrow the output.")
         }
