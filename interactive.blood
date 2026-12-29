@@ -150,6 +150,8 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 let result = run_live(mut o, rest, mut local, mut pending, .Code)?
                 session.store = move local.store
                 session.changes = move local.changes
+                if !result.ok { pending.expand.labels.clear() }
+                else if !result.content.is_empty() { advance_hint(mut pending.expand, "${visible(result.content)}\n") }
                 return respond(o, result)
             }
             return respond(o, code_mode(o, rest, mut session.store, mut session.changes))
@@ -161,6 +163,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 if o.verbose && o.markdown_width > 0 {
                     let local = Session {}
                     let result = run_live(mut o, text[1..], mut local, mut pending, .Bash)?
+                    if !result.ok { pending.expand.labels.clear() }
                     return respond(o, result)
                 }
                 return respond(o, shell(text[1..].clone(), o))
@@ -170,8 +173,11 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 else { submit(o, text, mut session)? }
             o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
-                return send_output("${model_display(o, result.content)}\n")
+                let answer = "${model_display(o, result.content)}\n"
+                advance_hint(mut pending.expand, answer)
+                return send_output(answer)
             }
+            if !result.ok { pending.expand.labels.clear() }
             return respond(o, result)
         }
     }
@@ -217,7 +223,10 @@ pub fn chat(mut o: Options) -> u8
     let persist = rich && !o.ephemeral
     let history: Vec<str> = if persist { load_inputs() } else { [] }
     loop {
-        if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("") }
+        if std.sys.Stdio.is_tty(2) {
+            std.sys.Stdio.eprintln("")
+            advance_hint(mut pending.expand, "\n")
+        }
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
         let raw = if !pending.queue.is_empty() {
             let item = pending.queue.try_remove(0) ?? break
@@ -241,7 +250,10 @@ pub fn chat(mut o: Options) -> u8
         if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
         session.changes = EditBatch { enabled: true }
         handle(mut o, mut session, text, mut pending, mut edits) catch {
-            std.sys.IoError { path, kind } => event(o, "error", "$path · ${kind.message()}")
+            std.sys.IoError { path, kind } => {
+                pending.expand.labels.clear()
+                event(o, "error", "$path · ${kind.message()}")
+            }
         }
         remember_changes(o, mut session, mut edits)
     }

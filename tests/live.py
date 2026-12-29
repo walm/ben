@@ -330,6 +330,85 @@ class LiveTest(unittest.TestCase):
         self.assertFalse((self.root / "requests.jsonl").exists())
         self.quit_chat()
 
+    def offer_expansion(self, *, mouse=False):
+        cmd = b"!printf 'report-%02d\\n' {1..13}; echo ran >> runs\r"
+        prompt = self.send(cmd, b"\x1b[6n" if mouse else b"fixture-model", new_prompt=True)
+        self.assertIn(b"Ctrl+O", prompt)
+        self.assertNotIn(b"\x1b[?1000h", prompt)
+        if mouse:
+            # A PTY has no emulator. Reply to Ben's cursor query with the
+            # draft on row 21, deliberately away from the bottom of the screen.
+            enabled = self.send(b"\x1b[21;3R", b"\x1b[?1000h")
+            if b"\x1b[?1006h" not in enabled:
+                self.send(b"", b"\x1b[?1006h")
+
+    def test_expand_shortcut_works_without_a_cursor_reply_and_preserves_a_draft(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        self.offer_expansion()
+        self.send(b"\x1b[200~my draft\nsecond line\x1b[201~", b"second line")
+        # Move to the start so the next insertion also checks caret restoration.
+        expanded = self.send(b"\x01\x0f", b"report-01")
+        if b"second line" not in expanded.partition(b"report-01")[2]:
+            expanded += self.send(b"", b"second line")
+        self.assertIn(b"report-13", expanded)
+        self.assertNotIn(b"Ctrl+O", expanded.partition(b"report-13")[2])
+        self.assertFalse((self.root / "requests.jsonl").exists())
+        next_turn = self.send(b"\x0fcomplete \r", b"fixture-model", new_prompt=True)
+        self.assertNotIn(b"report-01", next_turn)
+        self.assertNotIn(b"Ctrl+O", next_turn)
+        self.assertEqual([r["content"] for r in self.requests()], ["complete my draft\nsecond line"])
+        self.assertEqual((self.root / "runs").read_text(), "ran\n")
+        self.quit_chat()
+
+    def test_expand_mouse_targets_prompt_hint_and_transcript_once_each(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        # The hint is just below the prompt. The collapsed line is 13 rows
+        # above it (the count, ten output rows, footer and blank separator).
+        for row in (22, 8):
+            self.offer_expansion(mouse=True)
+            click = f"\x1b[<0;6;{row}M\x1b[<0;6;{row}m".encode()
+            expanded = self.send(click, b"report-01")
+            if b"fixture-model" not in expanded.partition(b"report-01")[2]:
+                expanded += self.send(b"", b"fixture-model")
+            self.assertEqual(re.findall(rb"report-(\d+)", expanded),
+                             [f"{i:02}".encode() for i in range(1, 14)])
+            self.assertIn(b"\x1b[?1000l", expanded)
+            self.assertIn(b"\x1b[?1006l", expanded)
+        self.assertEqual((self.root / "runs").read_text(), "ran\nran\n")
+        self.assertFalse((self.root / "requests.jsonl").exists())
+        self.quit_chat()
+
+    def test_expand_mouse_ignores_other_events_and_esc_releases_capture(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        self.offer_expansion(mouse=True)
+        # Release, wheel, drag, right button, unrelated text, empty space.
+        ignored = (b"\x1b[<0;6;22m\x1b[<64;6;22M\x1b[<32;6;22M"
+                   b"\x1b[<2;6;22M\x1b[<0;6;10M\x1b[<0;97;22M")
+        frame = self.send(ignored + b"\x1b", b"\x1b[?1000l")
+        frame += self.send(b"\x1b[<0;6;22M\x0fdraft\r", b"fixture-model", new_prompt=True)
+        self.assertIn(b"\x1b[?1006l", frame)
+        self.assertNotIn(b"report-01", frame)
+        self.assertEqual([r["content"] for r in self.requests()], ["draft"])
+        self.assertIn(b"report-01", self.send(b"/expand\r", b"fixture-model", new_prompt=True))
+        self.quit_chat()
+
+    def test_expand_mouse_releases_capture_before_pager_editor_or_submission(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        editor = self.root / "vim"
+        editor.write_text("#!/bin/sh\necho entered-editor\n")
+        editor.chmod(0o700)
+        for key, boundary in [(b"\x1b[5~", b"\x1b[?1049h"), (b"\x07", b"entered-editor"),
+                              (b"\r", terminal.RESTORED)]:
+            self.offer_expansion(mouse=True)
+            before, _, after = self.send(key, boundary).partition(boundary)
+            self.assertIn(b"\x1b[?1000l", before)
+            self.assertIn(b"\x1b[?1006l", before)
+            if key == b"\x1b[5~":
+                after = self.send(b"\x1b", b"\x1b[?1049l")
+            if b"fixture-model" not in after:
+                self.send(b"", b"fixture-model")
+        self.quit_chat()
+
     def test_idle_page_up_reopens_collapsed_output_without_changing_the_draft(self):
         self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         done = self.send(b"!for i in {1..60}; do echo task-$i; done\r", b"fixture-model", new_prompt=True)

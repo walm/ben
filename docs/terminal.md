@@ -101,7 +101,11 @@ When Ben runs independent file inspections or subagents in parallel, their panel
 
 ## Expand finished output
 
-When a panel finishes with hidden lines, Ben shows a shortcut such as `[15 lines collapsed]  /expand 2`. Enter it at the prompt to print the full captured output in your terminal, even after later turns. Ben reads the saved text locally without running the command again or contacting the model.
+At the next prompt after a panel finishes with hidden lines, press **Ctrl+O** to expand the latest collapsed panel. Your draft stays in place. The shortcut disappears after you use it, dismiss the hint with **Esc** or submit another prompt.
+
+When the hint says **Ctrl+O or click**, click **Expand output** or a visible **[N lines collapsed]** label from that turn. Each label opens its own panel. Typing releases the mouse for text selection. Set `BEN_NO_MOUSE=1` to leave mouse handling to your terminal. The keyboard shortcut also works in terminals without mouse support.
+
+For older output, use the number printed beside the collapsed count, such as `[15 lines collapsed]  /expand 2`. Ben prints the saved text locally without running the command again or contacting the model.
 
 | Command | What it shows |
 | --- | --- |

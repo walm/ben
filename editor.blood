@@ -246,7 +246,7 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
     let limit = rows.saturating_sub(2 + above + below)
     let lines = if files.open { file_panel(files, width, limit, ui.color) }
         else { menu_panel(ui, c, picker, width, limit) }
-    if limit > 0 && lines.is_empty() && expand.number > 0 {
+    if limit > 0 && width > 2 && lines.is_empty() && expand.number > 0 {
         lines.push(expand_hint(expand, width, ui.color))
     }
     if rows >= 2 && !ui.model.is_empty() { lines.push(status_line(ui, width)) }
@@ -291,6 +291,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
     let final = ""
     let rewind = ""
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J$final") }
+    defer release_expand(mut expand)
     loop {
         if keys.pos == keys.bytes.len() {
             if (try std.sys.Tty.winsize(stdin)) is .Ok(s) {
@@ -299,10 +300,12 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             }
             refresh_files(mut files, c)
             let (frame, next) = c.paint_input(prompt, ui, picker, cols, rows, files, expand)
-            std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame")?
+            let query = if c.text.is_empty() && !files.open { probe_expand(mut expand, cols, rows) } else { "" }
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame$query")?
             rewind = move next
         }
         let b = key_byte(mut keys)?
+        if b != 27 { release_expand(mut expand) }
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
@@ -341,6 +344,12 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = key_escape(mut keys)?
+                if seq.starts_with("<") || seq.ends_with("R") {
+                    let number = expand_report(mut expand, seq, stdin)?
+                    if number > 0 { show_expansion(mut expand, panels, number, mut rewind, ui.color)? }
+                    continue
+                }
+                release_expand(mut expand)
                 if seq == "shift-tab" { ui.mode = switch_approval(ui.mode); continue }
                 if file_key(mut files, mut c, seq) { picker = Picker {}; continue }
                 if (seq == "5~" || seq == "1;2A") && !recent.is_empty() {

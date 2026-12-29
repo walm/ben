@@ -1,22 +1,144 @@
 namespace ben
 
+@derive(Copy)
+priv struct PanelLabel { number: u64, line: u64, cells: u64 }
+
 // The hint belongs to one prompt. Older output stays available via /expand.
 priv struct ExpandHint {
     number: u64 = 0,
+    labels: Vec<PanelLabel> = [],
+    line: u64 = 0,
+    column: u64 = 0,
+    width: u64 = 0,
+    cols: u64 = 0,
+    rows: u64 = 0,
+    waiting: bool = false,
+    mouse_row: u64 = 0,
+}
+
+// The collapsed count follows the header. Keep positions relative to the
+// prompt, since scrolling moves every committed row by the same amount.
+priv fn mark_panel(mut h: ExpandHint, number: u64, hidden: u64, width: u64) {
+    if h.width != width { h.labels.clear() }
+    h.number = number
+    h.width = width
+    if width < 4 { return }
+    if h.labels.len() >= 8 { let _ = h.labels.try_remove(0) }
+    let cells = std.text.str_width(collapsed_label(hidden, number, width))
+    h.labels.push(PanelLabel { number, line: h.line + 1, cells })
+}
+
+// Count only committed text, never the transient spinner, pager or draft.
+// If the terminal may have reflowed the output, keep the prompt action but
+// stop treating old transcript positions as click targets.
+priv fn advance_hint(mut h: ExpandHint, text: str) {
+    if h.labels.is_empty() { return }
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 27 && text[i..].starts_with("\x1b[") {
+            i += 2
+            while i < text.len() && text.byte(i) < 64 { i += 1 }
+            if i == text.len() || (text.byte(i) != 'm' && text.byte(i) != 'K') {
+                h.labels.clear()
+                return
+            }
+            i += 1
+        } else if b == 10 || b == 13 {
+            if b == 10 { h.line += 1 }
+            h.column = 0
+            i += 1
+        } else {
+            let next = text.next_grapheme(i)
+            h.column += std.text.grapheme_width(text[i..next])
+            if b == 9 || h.column > h.width + 1 {
+                h.labels.clear()
+                h.column = 0
+                return
+            }
+            i = next
+        }
+    }
+}
+
+priv fn expand_button(h: ExpandHint, width: u64) -> str {
+    let title = "Expand output #${h.number}"
+    let action = if h.mouse_row > 0 && width >= title.len() + 20 { "Ctrl+O or click" } else { "Ctrl+O" }
+    fit_row("$action  $title", width.saturating_sub(2))
 }
 
 priv fn expand_hint(h: ExpandHint, width: u64, color: bool) -> str {
-    let label = "  Ctrl+O  Expand output #${h.number}"
+    let label = expand_button(h, width)
     let dismiss = "   ·   Esc dismiss"
-    let text = if std.text.str_width(label) + std.text.str_width(dismiss) <= width { "$label$dismiss" }
-        else { fit_row(label, width) }
-    tint(text, "36", color)
+    let style = if h.mouse_row > 0 { "4;36" } else { "36" }
+    let text = "  ${tint(label, style, color)}"
+    if 2 + std.text.str_width(label) + std.text.str_width(dismiss) <= width {
+        text.push(tint(dismiss, "2", color))
+    }
+    text
+}
+
+// Query once after painting the empty prompt. A terminal without cursor
+// reports simply keeps the keyboard hint, with no delay or mouse capture.
+priv fn probe_expand(mut h: ExpandHint, cols: u64, rows: u64) -> str needs { std.sys.Env } {
+    if h.number == 0 || h.cols != 0 || cols < 12 || rows < 3 { return "" }
+    if std.sys.Env.var_non_empty("BEN_NO_MOUSE").is_some() { return "" }
+    h.cols = cols
+    h.rows = rows
+    h.waiting = true
+    "\x1b[6n"
+}
+
+priv fn release_expand(mut h: ExpandHint) needs { std.sys.Stdio } {
+    h.waiting = false
+    if h.mouse_row == 0 { return }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1000l\x1b[?1006l") ?? return
+    h.mouse_row = 0
+}
+
+priv fn expand_target(h: ExpandHint, seq: str) -> u64 {
+    // Only an unmodified left-button press in SGR mouse mode.
+    if h.mouse_row == 0 || !seq.starts_with("<0;") || !seq.ends_with("M") { return 0 }
+    let coords = seq[3..seq.len() - 1].clone().split(";")
+    if coords.len() != 2 { return 0 }
+    let x = std.num.parse_u64(coords[0]) ?? return 0
+    let y = std.num.parse_u64(coords[1]) ?? return 0
+    if x == 0 || y == 0 || x > h.cols || y > h.rows { return 0 }
+    if y == h.mouse_row + 1 && x > 2 && x <= 2 + std.text.str_width(expand_button(h, h.cols - 1)) {
+        return h.number
+    }
+    if y >= h.mouse_row || h.width + 1 != h.cols { return 0 }
+    for label in h.labels {
+        if label.line + h.mouse_row - y == h.line && x <= label.cells { return label.number }
+    }
+    0
+}
+
+priv fn expand_report(mut h: ExpandHint, seq: str, stdin: std.os.Fd) -> u64
+    needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    if !h.waiting && h.mouse_row == 0 { return 0 }
+    let size = std.sys.Tty.winsize(stdin) ?? return 0
+    if size.cols.to_u64() != h.cols || size.rows.to_u64() != h.rows {
+        release_expand(mut h)
+        return 0
+    }
+    // A blank draft leaves the caret after the two-cell prompt.
+    if h.waiting && seq.ends_with(";3R") {
+        let row = std.num.parse_u64(seq[..seq.len() - 3]) ?? return 0
+        if row == 0 || row > h.rows - 2 { return 0 }
+        h.waiting = false
+        h.mouse_row = row
+        std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1006h\x1b[?1000h")?
+        return 0
+    }
+    expand_target(h, seq)
 }
 
 // Print directly above this editor and redraw the same draft. No command
 // is submitted or added to history, even if the draft contains a newline.
 priv fn show_expansion(mut h: ExpandHint, panels: PanelHistory, number: u64, mut rewind: str, color: bool)
     needs { std.sys.Stdio } fails { std.sys.IoError } {
+    release_expand(mut h)
     let output = expand_panel(panels, "$number", 0, color).replace("\n", "\r\n")
     std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J$output\r\n\r\n")?
     rewind = ""

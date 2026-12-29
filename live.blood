@@ -192,6 +192,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
 priv fn render_live(mut p: LivePane, text: str) needs { std.sys.Stdio } {
     if text.is_empty() { return }
     clear_panel(mut p)
+    advance_hint(mut p.expand, text)
     let raw = text.replace("\n", "\r\n")
     if p.paging { p.held.push(raw) } else { send_output(raw) }
 }
@@ -219,15 +220,14 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
         return
     }
     let width = terminal_width(1)
-    let text = ""
     p.command_shown = p.jobs[0].name == "bash"
     let jobs = std.mem.replace(mut p.jobs, [])
     for job in move jobs {
-        let previous = history.latest
-        text.push(finish_panel(mut history, move job, width, p.state.markdown.color, ms))
-        if history.latest != previous { p.expand.number = history.latest }
+        let hidden = row_count(job).saturating_sub(COMMAND_ROWS)
+        let text = finish_panel(mut history, move job, width, p.state.markdown.color, ms)
+        if hidden > 0 { mark_panel(mut p.expand, history.latest, hidden, width) }
+        render_live(mut p, text)
     }
-    render_live(mut p, text)
     p.has_output = false
     p.tool = ""
 }

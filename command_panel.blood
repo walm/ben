@@ -72,6 +72,16 @@ priv fn row_count(c: CommandPanel) -> u64 {
     c.completed + if c.line_start == c.output.len() { 0 } else { 1 }
 }
 
+priv fn collapsed_label(hidden: u64, number: u64, width: u64) -> str {
+    let label = if hidden == 1 { "line" } else { "lines" }
+    let summary = "[$hidden $label collapsed]"
+    let hint = if number > 0 { "  /expand $number" } else { "" }
+    let text = if hint.is_empty() || summary.len() + hint.len() <= width { "$summary$hint" }
+        else if "$hidden".len() + hint.len() + 2 <= width { "[$hidden]$hint" }
+        else { "/expand $number" }
+    fit_row(text, width)
+}
+
 priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool, ms: u64) -> Vec<str> {
     let lines: Vec<str> = []
     if height == 0 || width < 4 { return lines }
@@ -90,14 +100,7 @@ priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool, ms:
     let room = std.num.min(COMMAND_ROWS, height - 2)
     if count > room && height > 3 {
         room = std.num.min(COMMAND_ROWS, height - 3)
-        let hidden = count - room
-        let label = if hidden == 1 { "line" } else { "lines" }
-        let summary = "[$hidden $label collapsed]"
-        let hint = if c.number > 0 { "  /expand ${c.number}" } else { "" }
-        let text = if hint.is_empty() || summary.len() + hint.len() <= width { "$summary$hint" }
-            else if "$hidden".len() + hint.len() + 2 <= width { "[$hidden]$hint" }
-            else { "/expand ${c.number}" }
-        lines.push(tint(fit_row(text, width), "2", color))
+        lines.push(tint(collapsed_label(count - room, c.number, width), "2", color))
     }
     let gutter = tint("│ ", "35", color)
     for i in count.saturating_sub(room)..count {

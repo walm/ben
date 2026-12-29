@@ -1,0 +1,44 @@
+namespace ben
+
+test "mouse target follows each panel across styled text and streamed updates" {
+    let h = ExpandHint { cols: 80, rows: 44, mouse_row: 39 }
+    mark_panel(mut h, 5, 1, 79)
+    advance_hint(mut h, std.text.repeat("one\n", 13))
+    mark_panel(mut h, 6, 20, 79)
+    advance_hint(mut h, std.text.repeat("two\n", 13))
+    advance_hint(mut h, "stream")
+    advance_hint(mut h, "\r\x1b[2K\x1b[1;36mDone ✓\x1b[0m\n\n")
+    assert expand_target(h, "<0;3;12M") == 5
+    assert expand_target(h, "<0;6;25M") == 6
+    assert expand_target(h, "<0;6;40M") == 6
+    assert expand_target(h, "<0;6;39M") == 0
+    assert expand_target(h, "<0;6;13M") == 0
+    assert expand_target(h, "<0;66;12M") == 0
+    advance_hint(mut h, std.text.repeat("w", 81))
+    assert expand_target(h, "<0;3;12M") == 0
+    assert expand_target(h, "<0;6;40M") == 6
+}
+
+test "mouse presses require a valid position and a visible target" {
+    let h = ExpandHint { number: 12, cols: 60, rows: 24 }
+    assert expand_target(h, "<0;4;13M") == 0
+    h.mouse_row = 12
+    assert expand_target(h, "<0;4;13M") == 12
+    for bad in ["<0;4;13m", "<1;4;13M", "<32;4;13M", "<64;4;13M", "<0;0;13M",
+                "<0;4;0M", "<0;4;13;2M", "<0;4;24M", "<0;4M", "<0;;13M", "<0;4;13", "3;4R"] {
+        assert expand_target(h, bad) == 0
+    }
+    for width in [10u64, 18u64, 32u64, 80u64] {
+        assert std.text.str_width(expand_hint(h, width, false)) <= width
+        assert expand_hint(h, width, false).contains("Ctrl+O")
+    }
+}
+
+test "mouse opt out retains the temporary shortcut without requesting a position" {
+    let env = std.sys.EnvMap.from([("BEN_NO_MOUSE", "1")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let h = ExpandHint { number: 1 }
+        assert probe_expand(mut h, 80, 24).is_empty()
+        assert !h.waiting && expand_hint(h, 79, false).contains("Ctrl+O")
+    }
+}
