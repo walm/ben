@@ -1,12 +1,16 @@
 namespace ben
 
-// Bash writes arbitrary chunks. Keep the last complete rows and one partial
-// line independently of both the model's result and the PgUp scrollback.
+// Keep the last complete rows and one partial line independently of both
+// the model's result and the PgUp scrollback.
 priv const COMMAND_ROWS: u64 = 10
 
 priv struct CommandPanel {
+    name: str = "bash",
     title: str = "",
     started: u64 = 0,
+    status: str = "",
+    failed: bool = false,
+    worktree: str = "",
     rows: Vec<str> = [],
     completed: u64 = 0,
     partial: str = "",
@@ -51,16 +55,37 @@ priv fn command_time(ms: u64) -> str {
     "${tenths / 10}.${tenths % 10}s"
 }
 
-priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool,
-    status: str, failed: bool = false) -> Vec<str> {
+priv fn complete_panel(mut c: CommandPanel, ms: u64, failure: str) {
+    let elapsed = command_time(ms.saturating_sub(c.started))
+    c.failed = !failure.is_empty()
+    c.status = match failure {
+        "" => "Done in $elapsed"
+        "Interrupted" | "Failed" => "$failure · $elapsed"
+        _ => "Failed · $failure · $elapsed"
+    }
+}
+
+priv fn row_count(c: CommandPanel) -> u64 {
+    c.completed + if c.partial.is_empty() { 0 } else { 1 }
+}
+
+priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool, ms: u64) -> Vec<str> {
     let lines: Vec<str> = []
-    if height < 2 || width < 4 || c.title.is_empty() { return lines }
-    if width > 8 {
-        lines.push("· ${tint("bash", "1;36", color)}$ ${fit_row(c.title, width - 8)}")
-    } else { lines.push(fit_row("· bash$ ", width)) }
-    let count = c.completed + if c.partial.is_empty() { 0 } else { 1 }
+    if height == 0 || width < 4 { return lines }
+    let status = if c.status.is_empty() { "Running… ${command_time(ms.saturating_sub(c.started))}" }
+        else { c.status.clone() }
+    let style = if c.failed { "1;31" } else { "35" }
+    if height == 1 {
+        lines.push(tint(fit_row("${c.name} · $status · ${c.title}", width), style, color))
+        return lines
+    }
+    let prefix = std.text.str_width(c.name) + 4
+    if width > prefix {
+        lines.push("· ${tint(c.name, "1;36", color)}$ ${fit_row(c.title, width - prefix)}")
+    } else { lines.push(fit_row("· ${c.name}$ ", width)) }
+    let count = row_count(c)
     let room = std.num.min(COMMAND_ROWS, height - 2)
-    if count > room && height > 2 {
+    if count > room && height > 3 {
         room = std.num.min(COMMAND_ROWS, height - 3)
         let hidden = count - room
         let label = if hidden == 1 { "line" } else { "lines" }
@@ -71,7 +96,27 @@ priv fn command_panel(c: CommandPanel, width: u64, height: u64, color: bool,
         let line = if i == c.completed { visible(c.partial) } else { visible(c.rows[i % COMMAND_ROWS]) }
         lines.push("$gutter${fit_row(line.replace("\t", "  "), width - 2)}")
     }
-    let style = if failed { "1;31" } else { "35" }
     lines.push(tint(fit_row("└─ $status", width), style, color))
     lines
+}
+
+// Share the available height between jobs. Short or silent jobs leave
+// room for more output from their neighbors.
+priv fn panel_heights(jobs: Vec<CommandPanel>, height: u64) -> Vec<u64> {
+    let sizes: Vec<u64> = []
+    let left = height
+    for _ in jobs { sizes.push(0) }
+    while left > 0 {
+        let before = left
+        for i in 0..jobs.len() {
+            let count = row_count(jobs[i])
+            let desired = if count > COMMAND_ROWS { COMMAND_ROWS + 3 } else { count + 2 }
+            if sizes[i] >= desired { continue }
+            sizes[i] += 1
+            left -= 1
+            if left == 0 { break }
+        }
+        if left == before { break }
+    }
+    sizes
 }

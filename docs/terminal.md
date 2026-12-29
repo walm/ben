@@ -97,6 +97,8 @@ You can try the panels locally without a provider. Run these two lines separatel
 
 Each Bash call inside `/code` also gets its own panel. [Code mode](code-mode.md) keeps its usual approval checks.
 
+When Ben runs independent file inspections or subagents in parallel, their panels share the available rows. Results appear as each task finishes. The panels stay in the original request order, so you can see which tasks are still running.
+
 ## Read the status bar
 
 The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.

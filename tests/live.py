@@ -43,10 +43,12 @@ if last["role"] == "tool":
         msg = call("bash", command="echo shell > greeting.txt")
     elif messages[-3]["content"] == "stages":
         msg = call("bash", command="echo stage-failed >&2; exit 7")
+    elif last.get("tool_call_id") == "quick":
+        msg = answer("Joined " + " then ".join(m["content"] for m in messages[-2:]))
     else:
         msg = answer("Result received.")
 else:
-    if prompt in {"first", "propose", "stall"} or prompt.endswith("\n\nreview fixture"):
+    if prompt in {"first", "propose", "stall"} or prompt.endswith(("\n\nreview fixture", "\nslow job")):
         Path("waiting").touch()
         until = time.monotonic() + 10
         while not Path("release").exists() and time.monotonic() < until:
@@ -58,6 +60,15 @@ else:
         msg = call("read", path=json.loads(prompt[len("Read @"):]))
     elif prompt == "long task":
         msg = call("bash", command="echo $$ > running; /bin/sleep 10")
+    elif prompt == "workers":
+        msg = call("subagent", task="slow job")
+        quick = call("subagent", task="quick job")["tool_calls"][0]
+        quick["id"] = "quick"
+        msg["tool_calls"].append(quick)
+    elif prompt.endswith("\nslow job"):
+        msg = answer("slow finding")
+    elif prompt.endswith("\nquick job"):
+        msg = answer("quick finding")
     elif prompt == "stages":
         # All twelve numbered rows arrive beyond the model's 32 KiB cap.
         msg = call("bash", command=r"""printf '%064d\n' {1..512}
@@ -222,6 +233,22 @@ class LiveTest(unittest.TestCase):
         self.assertIn("[truncated]", success["content"])
         self.assertNotIn("row-12", success["content"])
         self.assertIn("Exit 7", failure["content"])
+        self.quit_chat()
+
+    def test_verbose_parallel_panels_show_early_results_in_request_order(self):
+        self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
+        self.send(b"/tools enable subagent\r", b"fixture-model", new_prompt=True)
+        self.addCleanup((self.root / "release").touch)
+        # Match both panels in one redraw while the first worker is still gated.
+        running = plain(self.send(b"workers\r", b"Done in "))
+        self.wait_for("waiting")
+        quick = r"· subagent\$ quick job\r\n│ quick finding\r\n└─ Done in "
+        self.assertRegex(running, r"· subagent\$ slow job\r\n└─ Running…[^\r]*\r\n" + quick)
+        self.assertNotIn("slow finding", running)
+        (self.root / "release").touch()
+        final = plain(self.send(b"", b"fixture-model", new_prompt=True))
+        self.assertRegex(final, r"· subagent\$ slow job\r\n│ slow finding\r\n└─ Done in [^\r]*\r\n" + quick)
+        self.assertIn("Joined slow finding then quick finding", final)
         self.quit_chat()
 
     def test_local_bash_panels_work_without_a_provider_or_extra_approval(self):

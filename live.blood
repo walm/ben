@@ -21,7 +21,7 @@ priv struct LivePane {
     held: str = "",
     tool: str = "",
     has_output: bool = false,
-    command: CommandPanel = CommandPanel {},
+    jobs: Vec<CommandPanel> = [],
     command_shown: bool = false,
 }
 
@@ -144,11 +144,13 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     // the rolling command view take turns using the remaining rows.
     let panel = ""
     let rows: u64 = 1
-    if !f.files.open && !p.command.title.is_empty() {
-        let elapsed = command_time(ms.saturating_sub(p.command.started))
-        let lines = command_panel(p.command, width, size.rows.to_u64() - 3, p.state.markdown.color, "Running… $elapsed")
-        for line in lines { panel.push("\r\n$line") }
-        rows += lines.len()
+    if !f.files.open && !p.jobs.is_empty() {
+        let heights = panel_heights(p.jobs, size.rows.to_u64() - 3)
+        for i in 0..p.jobs.len() {
+            let lines = command_panel(p.jobs[i], width, heights[i], p.state.markdown.color, ms)
+            for line in lines { panel.push("\r\n$line") }
+            rows += lines.len()
+        }
     }
     panel.push("\r\n$status\r\n")
     if !p.stopped {
@@ -180,17 +182,31 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
     p.streamed = false
 }
 
-priv fn finish_command(mut p: LivePane, ms: u64, failure: str) needs { std.sys.Stdio, std.sys.Tty } {
-    if p.command.title.is_empty() { return }
-    let elapsed = command_time(ms.saturating_sub(p.command.started))
-    let status = if failure.is_empty() { "Done in $elapsed" }
-        else if failure == "Interrupted" { "Interrupted · $elapsed" }
-        else { "Failed · $failure · $elapsed" }
-    let rows = command_panel(p.command, terminal_width(1), COMMAND_ROWS + 3, p.state.markdown.color, status, !failure.is_empty())
-    render_live(mut p, "${std.text.join(rows, "\n")}\n")
-    remember_output(mut p, "\n└─ $status\n")
-    p.command = CommandPanel {}
-    p.command_shown = true
+// Leave each finished panel in the transcript once, in request order.
+// A fast job stays visible while its neighbors are still working.
+priv fn finish_panels(mut p: LivePane, ms: u64, stopped: bool = false) needs { std.sys.Stdio, std.sys.Tty } {
+    if p.jobs.is_empty() { return }
+    let done: u64 = 0
+    for i in 0..p.jobs.len() {
+        if stopped && p.jobs[i].status.is_empty() { complete_panel(mut p.jobs[i], ms, "Interrupted") }
+        if !p.jobs[i].status.is_empty() { done += 1 }
+    }
+    if done < p.jobs.len() {
+        p.tool = "$done/${p.jobs.len()} done"
+        return
+    }
+    let width = terminal_width(1)
+    let text = ""
+    for job in p.jobs {
+        let lines = command_panel(job, width, COMMAND_ROWS + 3, p.state.markdown.color, ms)
+        text.push("${std.text.join(lines, "\n")}\n")
+        // Keep the full review path accessible even when the worker wrote
+        // more than ten lines or the terminal is narrower than the path.
+        if !job.worktree.is_empty() { text.push("  ${job.worktree}\n") }
+    }
+    render_live(mut p, text)
+    p.command_shown = p.jobs[0].name == "bash"
+    p.jobs.clear()
     p.has_output = false
     p.tool = ""
 }
@@ -206,19 +222,41 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         let output = visible(msg.content.replace("\r\n", "\n").replace("\r", "\n")).replace("\t", "  ")
         remember_output(mut p, output)
         p.has_output = true
-        if !p.command.title.is_empty() { command_output(mut p.command, msg.content) }
+        if !p.jobs.is_empty() { command_output(mut p.jobs[0], msg.content) }
         return
     }
-    if msg.kind == "command-start" {
+    if msg.kind == "command-start" || msg.kind == "job-start" {
+        finish_delta(mut p, o)
+        p.answer_seen = false
+        p.thinking = false
+        let name = if msg.kind == "command-start" { "bash" } else { visible(msg.name) }
         let title = visible(msg.content).replace("\n", " ↵ ").replace("\t", "  ")
-        remember_output(mut p, "\n· bash$ $title\n")
-        p.command = CommandPanel { title, started: ms }
+        remember_output(mut p, "\n· $name$ $title\n")
+        p.jobs.push(CommandPanel { name: name.clone(), title, started: ms })
         p.has_output = true
-        if p.tool.is_empty() { p.tool = "bash" }
+        if p.jobs.len() > 1 { p.tool = "${p.jobs.len()} tasks" }
+        else if p.tool.is_empty() { p.tool = name }
         return
     }
-    if msg.kind == "command-end" {
-        finish_command(mut p, ms, visible(msg.content))
+    if msg.kind == "command-end" && !p.jobs.is_empty() {
+        complete_panel(mut p.jobs[0], ms, visible(msg.content))
+        remember_output(mut p, "\n└─ ${p.jobs[0].status}\n")
+        finish_panels(mut p, ms)
+        return
+    }
+    if msg.kind == "job-done" || msg.kind == "job-failed" {
+        let index = std.num.parse_u64(msg.name) ?? return
+        if index >= p.jobs.len() { return }
+        let failure = if msg.kind == "job-failed" { "Failed" } else { "" }
+        if o.worker_writes && p.jobs[index].name == "subagent" && msg.content.starts_with("Git worktree · ") {
+            let end = msg.content.find("\n") ?? msg.content.len()
+            p.jobs[index].worktree = visible(msg.content[..end])
+            if end < msg.content.len() { command_output(mut p.jobs[index], msg.content[end + 1..]) }
+        } else { command_output(mut p.jobs[index], msg.content) }
+        complete_panel(mut p.jobs[index], ms, failure)
+        let job = p.jobs[index]
+        remember_output(mut p, "\n${job.name} · ${job.title}\n${visible(msg.content)}\n└─ ${job.status}\n")
+        finish_panels(mut p, ms)
         return
     }
     if msg.kind == "delta" {
@@ -305,7 +343,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             }
             if action == "cancel" {
                 child.close_stdin()
-                finish_command(mut p, now, "Interrupted")
+                finish_panels(mut p, now, true)
                 p.stopped = true
                 f.approval = false
                 f.queue.clear()

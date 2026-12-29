@@ -20,6 +20,7 @@ priv fn result_message(call: Call, result: Outcome) -> Message {
 
 priv fn report(o: Options, call: Call, result: Outcome, mut session: Session)
     needs { std.sys.Stdio, std.sys.Env } {
+    record_tool(call, result, mut session)
     let summary = if result.ok { "ok · ${result.content.len()} bytes" }
         else { clipped(result.content, 150) }
     if call.function.name == "subagent" && result.content.starts_with("Git worktree · ") {
@@ -28,6 +29,9 @@ priv fn report(o: Options, call: Call, result: Outcome, mut session: Session)
     }
     if o.verbose && result.ok && !result.content.is_empty() { summary.push("\n${clipped(result.content, 2048)}") }
     event(o, "result", summary, call.function.name)
+}
+
+priv fn record_tool(call: Call, result: Outcome, mut session: Session) {
     if result.usage is .Some(data) { session.add_usage(data) }
     session.messages.push(result_message(call, result))
 }
@@ -43,6 +47,16 @@ priv fn announce(o: Options, f: Invocation) needs { std.sys.Env, std.sys.Stdio }
     event(o, "tool", clipped(f.arguments.replace("\n", " "), 160), f.name)
 }
 
+priv fn job_title(f: Invocation) -> str {
+    if f.name == "subagent" {
+        if (try std.json.decode<Assignment>(f.arguments)) is .Ok(job) { return clipped(job.task, 4096) }
+    } else if (try std.json.decode<FileArgs>(f.arguments)) is .Ok(args) {
+        if f.name == "search" { return clipped("${args.path} · ${args.query}", 4096) }
+        return clipped(args.path, 4096)
+    }
+    clipped(f.arguments, 160)
+}
+
 // A batch contains only adjacent inspections and independent workers.
 // Coordinator writes, scripts and Bash form barriers. par_map returns in
 // request order even when later jobs finish before earlier ones.
@@ -56,20 +70,36 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
         }
         let a = calls[i].function
         if independent(o, a, remaining) {
-            let batch: Vec<Invocation> = []
+            let panels = live_chat(o) && o.verbose
+            let batch: Vec<u64> = []
             let width = std.num.clamp(o.parallelism, 1, 4)
             while i + batch.len() < calls.len() && batch.len() < width {
-                let f = calls[i + batch.len()].function
+                let index = i + batch.len()
+                let f = calls[index].function
                 if !independent(o, f, remaining) { break }
-                announce(o, f)
+                if panels { event(o, "job-start", job_title(f), f.name) }
+                else { announce(o, f) }
                 if f.name == "subagent" { remaining -= 1 }
-                batch.push(f.clone())
+                batch.push(index)
             }
             let root = if writable_worker(o) { home() } else { "" }
             let env: Vec<str> = if writable_worker(o) { child_env() } else { [] }
-            let results = std.tasks.par_map(batch.view_of()) { item => investigate(o, item, root, env) }
+            // Report completions as they arrive. Serialize only the event
+            // writes, since two JSON frames can exceed a pipe's atomic size.
+            let writer = std.sync.Mutex.new(())
+            let results = std.tasks.par_map(batch.view_of()) { index =>
+                let result = investigate(o, calls[index].function, root, env)
+                if panels {
+                    let kind = if result.ok { "job-done" } else { "job-failed" }
+                    let msg = Event { kind, name: "${index - i}", content: result.content.clone() }
+                    writer.with { mut _ => send_event(msg) }
+                }
+                result
+            }
+            let _ = std.sync.Mutex.into_inner(move writer)
             for result in results {
-                report(o, calls[i], result, mut session)
+                if panels { record_tool(calls[i], result, mut session) }
+                else { report(o, calls[i], result, mut session) }
                 i += 1
             }
             continue
