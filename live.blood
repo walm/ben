@@ -3,6 +3,7 @@ namespace ben
 // The parent alone owns the terminal. It accepts events only from the child
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
+    expand: ExpandHint = ExpandHint {},
     state: StreamState = StreamState {},
     mode: ApprovalMode,
     panel_rows: u64 = 0,
@@ -222,7 +223,9 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
     p.command_shown = p.jobs[0].name == "bash"
     let jobs = std.mem.replace(mut p.jobs, [])
     for job in move jobs {
+        let previous = history.latest
         text.push(finish_panel(mut history, move job, width, p.state.markdown.color, ms))
+        if history.latest != previous { p.expand.number = history.latest }
     }
     render_live(mut p, text)
     p.has_output = false
@@ -337,6 +340,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         set_mode(mut o, p.mode)
         clear_panel(mut p)
         leave_page(mut p)
+        f.expand = std.mem.replace(mut p.expand, ExpandHint {})
         f.recent = if p.had_panels { std.mem.replace(mut p.scrollback, "") } else { "" }
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
         f.approval = false

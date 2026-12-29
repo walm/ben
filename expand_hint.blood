@@ -1,0 +1,24 @@
+namespace ben
+
+// The hint belongs to one prompt. Older output stays available via /expand.
+priv struct ExpandHint {
+    number: u64 = 0,
+}
+
+priv fn expand_hint(h: ExpandHint, width: u64, color: bool) -> str {
+    let label = "  Ctrl+O  Expand output #${h.number}"
+    let dismiss = "   ·   Esc dismiss"
+    let text = if std.text.str_width(label) + std.text.str_width(dismiss) <= width { "$label$dismiss" }
+        else { fit_row(label, width) }
+    tint(text, "36", color)
+}
+
+// Print directly above this editor and redraw the same draft. No command
+// is submitted or added to history, even if the draft contains a newline.
+priv fn show_expansion(mut h: ExpandHint, panels: PanelHistory, number: u64, mut rewind: str, color: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let output = expand_panel(panels, "$number", 0, color).replace("\n", "\r\n")
+    std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J$output\r\n\r\n")?
+    rewind = ""
+    h = ExpandHint {}
+}

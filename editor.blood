@@ -10,7 +10,7 @@ priv struct Composer {
 }
 
 /// The prompt occupies two terminal cells, excluding color escapes.
-priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi, move initial: Followups = Followups {}) -> Option<str>
+priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi, move initial: Followups = Followups {}, panels: PanelHistory = PanelHistory {}) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
@@ -19,7 +19,8 @@ priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi, move ini
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files, initial.recent) ?? return .None
+    let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files,
+        initial.recent, panels, move initial.expand) ?? return .None
     if input is .Some(value) {
         remember_input(mut history, value)
     }
@@ -191,7 +192,8 @@ priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> (str, u64) {
 
 // Paint the transient rows below the input, then move back to the caret.
 // Starting at column zero and clearing down also removes a shrinking menu.
-priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64, files: FileMenu = FileMenu {}) -> (str, str) {
+priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64,
+    files: FileMenu = FileMenu {}, expand: ExpandHint = ExpandHint {}) -> (str, str) {
     let (row, cursor) = c.frame(prompt, cols)
     let out = "\r\x1b[J$row"
     // Display a bounded window of logical lines. Keep the top row as the
@@ -244,6 +246,9 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
     let limit = rows.saturating_sub(2 + above + below)
     let lines = if files.open { file_panel(files, width, limit, ui.color) }
         else { menu_panel(ui, c, picker, width, limit) }
+    if limit > 0 && lines.is_empty() && expand.number > 0 {
+        lines.push(expand_hint(expand, width, ui.color))
+    }
     if rows >= 2 && !ui.model.is_empty() { lines.push(status_line(ui, width)) }
     for line in lines { out.push("\r\n$line") }
     if lines.len() + below > 0 { out.push("\x1b[${lines.len() + below}A") }
@@ -274,7 +279,8 @@ priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
     true
 }
 
-priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, mut ui: EditorUi, mut c: Composer, mut files: FileMenu, recent: str) -> Option<str>
+priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, mut ui: EditorUi,
+    mut c: Composer, mut files: FileMenu, recent: str, panels: PanelHistory, move expand: ExpandHint) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     c.index = history.len()
     let keys = KeyInput {}
@@ -292,7 +298,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 if s.rows > 0 { rows = s.rows.to_u64() }
             }
             refresh_files(mut files, c)
-            let (frame, next) = c.paint_input(prompt, ui, picker, cols, rows, files)
+            let (frame, next) = c.paint_input(prompt, ui, picker, cols, rows, files, expand)
             std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame")?
             rewind = move next
         }
@@ -300,6 +306,12 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
+            15 => {
+                if expand.number > 0 {
+                    show_expansion(mut expand, panels, expand.number, mut rewind, ui.color)?
+                }
+                continue
+            }
             7 => {
                 // Discard buffered type-ahead, especially an Enter that
                 // would otherwise submit the new draft on return.
@@ -336,6 +348,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                     continue
                 }
                 if seq == "esc" {
+                    expand = ExpandHint {}
                     picker = Picker { hidden: true }
                     continue
                 }
@@ -373,6 +386,7 @@ test "multiline display keeps logical lines and tracks the caret" {
 // separate from both the draft and the queue, including bracketed pastes.
 priv struct Followups {
     panels: PanelHistory = PanelHistory {},
+    expand: ExpandHint = ExpandHint {},
     // A single prompt can revisit the previous turn's bounded output.
     recent: str = "",
     queue: Vec<str> = [],

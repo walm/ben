@@ -227,7 +227,7 @@ pub fn chat(mut o: Options) -> u8
         } else {
             let panels = std.mem.replace(mut pending.panels, PanelHistory {})
             ui.panels = panel_choices(panels)
-            let input = edit_line(prompt, mut history, mut ui, move pending) ?? break
+            let input = edit_line(prompt, mut history, mut ui, move pending, panels) ?? break
             if rich { set_mode(mut o, ui.mode) }
             pending = Followups { panels }
             input
