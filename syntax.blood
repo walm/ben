@@ -1,0 +1,160 @@
+namespace ben
+
+// A small lexer for display only. Markdown supplies complete, sanitized
+// lines. The only state that crosses a line is an open string or comment.
+@derive(Copy)
+priv enum CodeFamily { Plain, Diff, Json, Config, Shell, Python, CLike, Sql }
+
+priv struct CodeSyntax {
+    family: CodeFamily = .Plain,
+    until: str = "",
+}
+
+priv fn code_syntax(info: str) -> CodeSyntax {
+    let end: u64 = 0
+    while end < info.len() && info.byte(end) > 32 {
+        end += 1
+        if end > 24 { return CodeSyntax {} }
+    }
+    let family: CodeFamily = match std.text.ascii_lower_str(info[..end].clone()) {
+        "diff" | "patch" => .Diff
+        "json" | "jsonc" | "json5" | "jsonl" | "ndjson" => .Json
+        "yaml" | "yml" | "toml" | "ini" => .Config
+        "sh" | "bash" | "zsh" | "shell" | "fish" => .Shell
+        "py" | "python" | "python3" | "ruby" | "rb" => .Python
+        "sql" | "postgresql" | "sqlite" | "mysql" => .Sql
+        "blood" | "rs" | "rust" | "go" | "java" | "c" | "cpp" | "c++" | "csharp" | "cs"
+        | "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "swift" | "kotlin" => .CLike
+        _ => .Plain
+    }
+    CodeSyntax { family }
+}
+
+priv fn code_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn code_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 || code_digit(b)
+}
+
+priv fn code_next(line: str, pos: u64) -> u8 {
+    let i = pos
+    while i < line.len() && line.byte(i) <= 32 { i += 1 }
+    if i < line.len() { line.byte(i) } else { 0 }
+}
+
+priv fn word_style(family: CodeFamily, token: str, next: u8, first: bool) -> str {
+    if family is .Sql && token.len() <= 12 {
+        return match std.text.ascii_lower_str(token) {
+            "select" | "from" | "where" | "as" | "and" | "or" | "not" | "order" | "by" | "limit" | "group"
+            | "join" | "left" | "inner" | "on" | "create" | "table" | "insert" | "into" | "values"
+            | "update" | "set" | "delete" | "distinct" | "in" | "is" => "1;35"
+            "true" | "false" | "null" => "35"
+            _ if next == '(' => "94"
+            _ => ""
+        }
+    }
+    if !(family is .Shell) && (next == ':' || (family is .Config && next == '=')) { return "36" }
+    match token {
+        "true" | "false" | "null" | "nil" | "None" | "True" | "False" | "undefined" => "35"
+        _ if family is .Json || family is .Config => ""
+        "if" | "else" | "for" | "in" | "while" | "do" | "return" | "break" | "continue" | "function" | "export" => "1;35"
+        "then" | "fi" | "done" | "elif" | "case" | "esac" | "local" if family is .Shell => "1;35"
+        _ if family is .Shell => if first { "94" } else { "" }
+        "let" | "mut" | "move" | "var" | "const" | "fn" | "pub" | "priv" | "use" | "match" | "loop"
+        | "struct" | "enum" | "impl" | "trait" | "type" | "class" | "interface" | "new" | "static"
+        | "async" | "await" | "try" | "catch" | "throw" | "def" | "import" | "from" | "as" | "with"
+        | "and" | "or" | "not" | "is" | "elif" | "except" | "raise" | "yield" | "needs" | "fails" => "1;35"
+        _ if next == '(' => "94"
+        _ => ""
+    }
+}
+
+priv fn number_end(line: str, start: u64) -> u64 {
+    let i = start
+    if line.byte(i) == '-' { i += 1 }
+    while i < line.len() {
+        let c = line.byte(i)
+        if code_digit(c) || c == '_' { i += 1; continue }
+        if c == '.' && i + 1 < line.len() && code_digit(line.byte(i + 1)) { i += 1; continue }
+        if c == 'e' || c == 'E' {
+            let j = i + 1
+            if j < line.len() && (line.byte(j) == '+' || line.byte(j) == '-') { j += 1 }
+            if j < line.len() && code_digit(line.byte(j)) { i = j; continue }
+        }
+        break
+    }
+    i
+}
+
+priv fn quote_end(mut syntax: CodeSyntax, line: str, start: u64, move stop: str) -> u64 {
+    let i = start
+    while i < line.len() {
+        if line.byte(i) == stop.byte(0) && line[i..].starts_with(stop) { return i + stop.len() }
+        if line.byte(i) == 92 && stop != "*/" { i += 1 }
+        i += 1
+    }
+    if stop.len() > 1 || stop == "`" { syntax.until = move stop }
+    line.len()
+}
+
+priv fn highlight_code(mut syntax: CodeSyntax, line: str) -> str {
+    let family = syntax.family
+    if family is .Plain { return line.clone() }
+    if family is .Diff {
+        if line.starts_with("+") { return tint(line, "32", true) }
+        if line.starts_with("-") { return tint(line, "31", true) }
+        return line.clone()
+    }
+    let slash = family is .CLike || family is .Json
+    let hash = family is .Shell || family is .Python || family is .Config
+    let out = ""
+    let i: u64 = 0
+    let plain: u64 = 0
+    let first = true
+    while i < line.len() {
+        let start = i
+        let b = line.byte(i)
+        let next = if i + 1 < line.len() { line.byte(i + 1) } else { 0u8 }
+        let style = ""
+        if !syntax.until.is_empty() {
+            let stop = std.mem.replace(mut syntax.until, "")
+            style = if stop == "*/" { "2" } else { "32" }
+            i = quote_end(mut syntax, line, i, move stop)
+        } else if (hash && b == '#') || (slash && b == '/' && next == '/') || (family is .Sql && b == '-' && next == '-') {
+            style = "2"
+            i = line.len()
+        } else if (slash || family is .Sql) && b == '/' && next == '*' {
+            style = "2"
+            i = quote_end(mut syntax, line, i + 2, "*/")
+        } else if b == '"' || b == 39 || b == '`' {
+            let triple = family is .Python && next == b && i + 2 < line.len() && line.byte(i + 2) == b
+            let end = i + if triple { 3 } else { 1 }
+            i = quote_end(mut syntax, line, end, line[i..end].clone())
+            style = if code_next(line, i) == ':' { "36" } else { "32" }
+        } else if code_digit(b) || (b == '-' && code_digit(next)) {
+            style = "33"
+            i = number_end(line, i)
+        } else if family is .Shell && b == '$' && code_word(next) {
+            style = "36"
+            i += 1
+            while i < line.len() && code_word(line.byte(i)) { i += 1 }
+        } else if code_word(b) {
+            while i < line.len() && code_word(line.byte(i)) { i += 1 }
+            style = word_style(family, line[start..i], code_next(line, i), first)
+        } else {
+            if b == ';' || b == '|' || b == '&' { first = true }
+            i += 1
+            continue
+        }
+        first = false
+        if !style.is_empty() {
+            out.push(line[plain..start])
+            out.push("\x1b[${style}m")
+            out.push(line[start..i])
+            out.push("\x1b[0m")
+            plain = i
+        }
+    }
+    out.push(line[plain..])
+    out
+}

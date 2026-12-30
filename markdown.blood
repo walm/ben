@@ -7,7 +7,7 @@ priv struct Markdown {
     color: bool = false,
     line: str = "",
     fence: str = "",
-    diff: bool = false,
+    syntax: CodeSyntax = CodeSyntax {},
     table: Vec<str> = [],
     table_bytes: u64 = 0,
 }
@@ -115,12 +115,11 @@ priv fn md_block(mut m: Markdown, line: str) -> str {
     if !m.fence.is_empty() {
         if text.starts_with(m.fence) && md_run_end(text, 0) == text.len() {
             m.fence = ""
-            m.diff = false
+            m.syntax = CodeSyntax {}
             return tint("╰─", "2;36", m.color)
         }
         let edge = tint("│ ", "2;36", m.color)
-        if m.diff && line.starts_with("+") { return "$edge${tint(line, "32", m.color)}" }
-        if m.diff && line.starts_with("-") { return "$edge${tint(line, "31", m.color)}" }
+        if m.color { return "$edge${highlight_code(mut m.syntax, line)}" }
         return "$edge$line"
     }
     if text.starts_with("```") || text.starts_with("~~~") {
@@ -128,7 +127,7 @@ priv fn md_block(mut m: Markdown, line: str) -> str {
         let info = text[n..].trim()
         if text.byte(0) == 96 && info.contains("`") { return md_prose(m, line) }
         m.fence = text[..n].clone()
-        m.diff = info == "diff" || info == "patch"
+        if m.color { m.syntax = code_syntax(info) }
         let top = if info.is_empty() { "╭─" } else { "╭─ $info" }
         return tint(top, "36", m.color)
     }
