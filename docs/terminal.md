@@ -11,6 +11,8 @@ On an interactive terminal, Ben keeps your draft and status bar at the bottom of
 | **PgUp/PgDn** or **Shift+↑/↓** | Scroll the conversation by page. Use the mouse wheel for smaller steps. |
 | **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
 | **Ctrl+O** | Expand or collapse the latest saved panel in place. |
+| **Drag** | Select visible text in the conversation or task output. Release to copy it. |
+| **[Copy]** or **Ctrl+Y** | Click a code block’s button or use the keyboard to copy the latest block. |
 | **Ctrl+B** | Move a running Bash command to Tasks and keep chatting. |
 | **Ctrl+T** or `/tasks` | Open or close Tasks. You can also click **Tasks** in the header. |
 | **Ctrl+X** in Tasks | Stop the selected background command and its process group. |
@@ -52,6 +54,7 @@ Start `ben --demo` to use a fake model without signing in. Send any ordinary mes
 | `approvals` | Try **A + Enter** to allow both simulated actions. Send `approve` next to see that Ben asks again. |
 | `long` | Scroll a long report while drafting another prompt. |
 | `chat` | Check Markdown headings and inline code. |
+| `code` | Try syntax highlighting and copy a JSON or TypeScript example. |
 
 The demo simulates usage statistics and tool events. It skips model requests, session storage and user settings. Direct shell commands, code mode, account changes and integrations are disabled. The editor and file picker still use your local environment.
 
@@ -185,10 +188,20 @@ Ben stores a snapshot with the message and sends it with subsequent history. Use
 
 ## Markdown in chat
 
-Ben formats model replies and conversation previews automatically in an interactive terminal. Headings, emphasis, links, lists, checkboxes, quotes and pipe tables use a terminal layout. Fenced code keeps its indentation and literal Markdown. A `diff` fence highlights added and removed lines. Link destinations stay visible.
+Ben formats model replies and conversation previews automatically in an interactive terminal. Headings, emphasis, links, lists, checkboxes, quotes and pipe tables use a terminal layout. Link destinations stay visible.
+
+Fenced code keeps its indentation and literal Markdown. A lightweight highlighter uses the language label on the fence. JSON keys, strings, numbers and literals each have a distinct color. Other supported labels include Blood, Bash, JavaScript, TypeScript, Python, Rust, SQL, YAML and TOML. A `diff` fence highlights added and removed lines. Unknown and unlabeled fences stay plain.
 
 The renderer works line by line. Opening words of plain prose can appear immediately. Tables wait for the rows so Ben can size the columns. Set `NO_COLOR=1` to keep the layout without colors or text styles. Use `TERM=dumb` for a plain prompt with the approval mode in the startup banner.
 
 Shell and local script output stay literal. Saved transcripts, redirected output, `-p` and `--json` keep the model's Markdown source.
+
+## Copy text and code
+
+In fullscreen chat, drag across text and release the mouse button to copy the selection. Ben holds the visible lines steady while you select, even if a reply is streaming. To use your terminal’s own selection controls, start Ben with `BEN_NO_MOUSE=1 ben`.
+
+Click **[Copy]** beside a language label to copy that block, including lines outside the viewport. **Ctrl+Y** copies the latest completed code block, even with the mouse disabled. Both preserve indentation and tabs and omit the fences, colors and line wrapping. Your draft stays in place. To try it offline, run `ben --demo` and type `code`.
+
+Ben uses `pbcopy` on macOS and looks for `wl-copy`, `xclip` or `xsel` on Linux. Over SSH or when a local helper is unavailable, Ben sends a clipboard request to the terminal using OSC 52. This requires terminal support and accepts up to 72 KiB per copy. The terminal may ask for permission or ignore the request. Set `BEN_CLIPBOARD=osc52` to always use this method.
 
 [All guides](README.md)

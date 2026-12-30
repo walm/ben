@@ -290,7 +290,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
         std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   $path\n  $provider   ·   $info")
     }
     if o.demo {
-        chat_print(mut screen, "${accent("Offline demo")}   Type anything for a tour, or try a scene\nthink · command · tasks · approvals · fail · long · chat")
+        chat_print(mut screen, "${accent("Offline demo")}   Type anything for a tour, or try a scene\nthink · command · tasks · approvals · fail · long · chat · code")
     } else {
         if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
             chat_print(mut screen, "  Project instructions skipped. Start with --trust to include them.")

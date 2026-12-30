@@ -19,13 +19,14 @@ The package pins Blood 0.0.24 and embeds [BloodJS](https://github.com/bona-sh/bl
 
 The Python standard-library tests use a pseudo-terminal and a simulated provider to check input, command completion, resizing and status updates. They also cover local code mode, external editors, file references and MCP configuration.
 
-The fullscreen and background suites use isolated tmux servers to inspect the terminal grid, check process cleanup and test the floating help pane. Install tmux to run those cases. The agent tests simulate a provider locally and verify completion notifications and log access. The byte-level terminal fixtures use `--inline`. For a manual check, run `./ben --demo` and try the [scripted prompts](terminal.md#try-it-offline). Use a normal fullscreen session for [background Bash](terminal.md#background-commands).
+The fullscreen and background suites use isolated tmux servers to inspect the terminal grid, check process cleanup and test the floating help pane. Install tmux to run those cases. The agent tests simulate a provider locally and verify completion notifications and log access. The copy suite captures OSC 52 in a private terminal and leaves the system clipboard untouched. For a manual check, run `./ben --demo` and try the [scripted prompts](terminal.md#try-it-offline). Use a normal fullscreen session for [background Bash](terminal.md#background-commands).
 
 ```sh
 python3 tests/codemode.py
 python3 tests/changes.py
 python3 tests/terminal.py
 python3 tests/fullscreen.py
+python3 tests/copy_text.py
 python3 tests/background.py
 python3 tests/background_agent.py
 python3 tests/promote.py

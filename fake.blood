@@ -26,7 +26,7 @@ priv fn demo_approved(o: Options, scene: str) -> bool
 priv fn demo_activity(o: Options, scene: str) -> bool
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
     let tour = match scene {
-        "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "long" => false
+        "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "code" | "long" => false
         _ => true
     }
     if tour || scene == "think" {
@@ -69,6 +69,11 @@ priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
         if scene == "chat" {
             chunks.push("## Offline preview\n\n")
             chunks.push("Try `think` or `tasks` for more examples.\n\n")
+        } else if scene == "code" {
+            chunks.push("A test report in JSON and a TypeScript function that reads it.\n\n")
+            chunks.push("~~~json\n{\n  \"project\": \"ben\",\n  \"tests\": 16,\n  \"passed\": true\n}\n~~~\n\n")
+            chunks.push("~~~ts\nfunction report(json: string) {\n  const run = JSON.parse(json);\n")
+            chunks.push("  return run.passed ? run.tests + \" passed\" : \"Check the log\";\n}\n~~~\n\n")
         } else if scene == "long" {
             for i in 1..81 { chunks.push("- Line $i of the simulated report\n") }
             chunks.push("\n")
