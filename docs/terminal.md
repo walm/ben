@@ -145,6 +145,8 @@ EDITOR="code --wait" ben
 
 Save and exit (in Vim, `:wq`) to return to the prompt. Press **Enter** in Ben when ready to send. Exit without saving (`:q!` in Vim) to keep the original draft. Ben passes a private temporary Markdown file to the editor and removes it on return. A failed edit leaves the draft intact. Approval prompts ignore **Ctrl+G**.
 
+After you send a prompt, fullscreen chat renders its Markdown just like a reply. Include a language after the opening fence (for example, `~~~python`) to highlight code. The composer, transcript and full-message copy button retain your original Markdown.
+
 ## While Ben works
 
 Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input.

@@ -121,6 +121,24 @@ class CopyTest(unittest.TestCase):
         x, y = self.button(**target)
         self.assert_copy(mouse(0, x, y) + mouse(0, x, y, release=True), expected)
 
+    def test_user_markdown_highlights_code_and_copies_source_after_resume(self):
+        code = '\t{"count": 1234}'
+        prompt = '## Check **this**\n```json\n' + code + '\n```'
+        self.start(history=True, prompt=b"\x1b[200~" + prompt.encode() + b"\x1b[201~")
+        for resume in (False, True):
+            if resume:
+                self.update_rows(self.send(b"\x15/resume\r"))
+                self.update_rows(self.send(b"\x1b[5~"))  # Reveal the prompt above the reply.
+                self.send(b"draft")
+            self.assertTrue(any("▌ Check this" in row for row in self.rows.values()), self.rows)
+            y = next(y for y, row in self.rows.items() if '"count"' in row)
+            self.assertRegex(self.styled[y], r'\x1b\[[0-9;]+m"count"\x1b\[0m')
+            self.assertRegex(self.styled[y], r'\x1b\[[0-9;]+m1234\x1b\[0m')
+            self.click_copy(code, code=0)
+            self.click_copy(prompt, prompt=True)
+            self.click_copy(FIRST, code=1)
+        self.quit()
+
     def test_multiline_prompt_and_saved_times_survive_resume(self):
         prompt = "  Review this snippet:\n\tprint('猫')  \n\nKeep **formatting**.  "
         self.start(history=True, prompt=b"\x1b[200~" + prompt.encode() + b"\x1b[201~")

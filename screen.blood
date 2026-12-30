@@ -96,13 +96,10 @@ priv fn screen_rule(s: Screen, width: u64, latest: u64) -> str {
     tint("──$hint$line", style, s.color)
 }
 
-priv fn screen_message_row(b: ScreenBlock, index: u64, width: u64, color: bool) -> str {
+priv fn screen_message_row(b: ScreenBlock, index: u64, color: bool) -> str {
     let content = block_line(b, index)
     if b.kind == "approval" { return content }
-    if b.kind == "user" {
-        let body = if index == 0 { content } else { "│ $content" }
-        return tint(screen_fit(" $body", width, true, color), "48;5;236;38;5;195", color)
-    }
+    if b.kind == "user" && index == 0 { return " $content" }
     if b.kind == "tool" { return tint("  $content", "2;35", color) }
     "  $content"
 }
@@ -147,7 +144,7 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
             let at = y - b.start
             let row = if y >= body_end { "" }
                 else if writing && at == 0 && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
-                else { screen_message_row(b, at, s.width, s.color) }
+                else { screen_message_row(b, at, s.color) }
             let offset = if y < body_end { b.lines[at] } else { 0 }
             s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
             if (b.kind == "ben" || b.kind == "user") && y < bottom {
@@ -156,6 +153,16 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
                 if s.mouse && !asking && (footer || code.is_some())
                     && copy_button(mut row, s, y - s.top + 2, k, code) is .Some(button) {
                     s.buttons.push(button)
+                }
+                if b.kind == "user" && !footer {
+                    // Measure copy controls before padding. Restore the prompt
+                    // background after each Markdown or syntax color reset.
+                    let style = "48;5;236;38;5;195"
+                    row = screen_fit(row, s.width, true, false)
+                    if s.color {
+                        row = row.replace("\x1b[0m", "\x1b[0m\x1b[${style}m")
+                        row = tint(row, style, true)
+                    }
                 }
                 if footer {
                     let cells = std.text.str_width(plain_cells(row, 1, s.width))

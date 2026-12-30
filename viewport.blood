@@ -150,7 +150,6 @@ priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
     }
     let body = text.replace("\t", "  ")
     if kind == "ben" { body = "${tint("✦ Ben", "1;36", s.color)}\n$body" }
-    else if kind == "user" { body = "❯ You   $body" }
     else if kind == "error" { body = "${tint("! Error", "1;31", s.color)}  $body" }
     let snapshot = if number == 0 { "" } else { body.clone() }
     s.blocks.push(ScreenBlock { kind: kind.clone(), body, number, snapshot })

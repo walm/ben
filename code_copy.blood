@@ -81,12 +81,26 @@ priv fn save_snippets(mut s: Screen, mut md: Markdown) {
     }
 }
 
-priv fn screen_prompt(mut s: Screen, source: str, seconds: u64) needs { std.sys.Clock } {
+priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80) needs { std.sys.Clock } {
     if source.is_empty() { return }
-    screen_add(mut s, "user", visible(source))
+    let md = Markdown { width, color: s.color, collect: true }
+    // Backticks and other Markdown punctuation are literal in local commands.
+    let input = source.trim_start_view()
+    let text = if input.starts_with("!") || input.starts_with("/code ") || input.starts_with("/bg ") {
+        visible(source)
+    } else {
+        let rendered = md_feed(mut md, source)
+        rendered.push(md_finish(mut md))
+        rendered
+    }
+    // Keep short prompts compact. A separate heading for multiline prompts
+    // aligns fences and tables and gives snippets the same base as replies.
+    let heading = if source.contains("\n") || !md.snippets.is_empty() { "❯ You\n" } else { "❯ You   " }
+    screen_add(mut s, "user", "$heading$text")
     let i = s.blocks.len() - 1
     s.blocks[i].source = source.clone()
     s.blocks[i].time = reply_time(seconds)
+    save_snippets(mut s, mut md)
 }
 
 priv fn screen_answer(mut s: Screen, o: Options, source: str, timing: ReplyTiming) needs { std.sys.Env, std.sys.Clock } {

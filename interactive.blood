@@ -46,7 +46,7 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
             }
             if screen.enabled {
                 let prompt = if msg.original_prompt.is_empty() { msg.content } else { msg.original_prompt }
-                screen_prompt(mut screen, prompt, msg.timestamp ?? 0)
+                screen_prompt(mut screen, prompt, msg.timestamp ?? 0, o.markdown_width)
             }
             else { std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}") }
             if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
@@ -398,7 +398,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
                 let sent = now_seconds()
                 submission.timestamp = .Some(sent)
                 if raw != text { submission.original = raw.clone() }
-                screen_prompt(mut pending.screen, raw, sent)
+                screen_prompt(mut pending.screen, raw, sent, o.markdown_width)
             }
         } else if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
         session.changes = EditBatch { enabled: true }
