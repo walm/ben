@@ -120,6 +120,30 @@ class RestartTest(unittest.TestCase):
         self.assertFalse((self.root / ".ben").exists())
         self.assertEqual((self.root / "requests").read_text().splitlines(), ["call"])
 
+    def test_auto_approval_and_paste_cannot_stop_multiple_jobs(self):
+        self.chat("--yes", read_only=False)
+        for i in (1, 2):
+            self.send(f"/bg echo running-{i}; sleep 20\r")
+            self.wait(f"running-{i}", f"{i} running")
+        self.send("/restart\r")
+        self.wait("Stop 2 background tasks and restart? [y/N]")
+        self.send("\x1b[200~yes\r\x1b[201~\r")
+        self.wait("Restart cancelled", "2 running")
+        self.send("/restart\r")
+        self.wait("Stop 2 background tasks and restart? [y/N]")
+        self.send("\x1b")
+        self.wait("Restart cancelled", "2 running", absent=("and restart? [y/N]",))
+        self.quit()
+
+    def test_missing_replacement_keeps_chat_and_tasks_open(self):
+        self.chat(read_only=False, install=True)
+        self.send("/bg echo watching; sleep 20\r")
+        self.wait("watching", "1 running")
+        self.executable.unlink()
+        self.send("/restart\r")
+        self.wait("Cannot find the Ben executable", "1 running", absent=("and restart? [y/N]",))
+        self.quit()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,69 @@ priv fn restart_session(session: Session) -> str {
     std.path.file_name(dir) ?? ""
 }
 
+priv fn restart_error(exe: str, session: Session, text: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if text != "/restart" { return "Use /restart without arguments." }
+    if session.path.is_empty() { return "Restart requires a saved chat. History is disabled." }
+    if !can_restart(exe) { return "Cannot find the Ben executable. This chat is still open." }
+    if !session.snapshot.is_empty() || !session.messages.is_empty() {
+        if restart_session(session).is_empty() || (disk(session.path) ?? "") != session.snapshot {
+            return "The saved chat changed or is unavailable. Check /transcript before restarting."
+        }
+    }
+    ""
+}
+
+// Keep the current chat and every process alive until explicit confirmation.
+// Pasted text, mouse events and auto-approval never grant permission here.
+priv fn confirm_restart(mut s: Screen, panels: PanelHistory, count: u64) -> bool
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let saved = std.sys.Tty.raw_mode(stdin)?
+    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")?
+    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
+    let tasks = if count == 1 { "1 background task" } else { "$count background tasks" }
+    let keys = KeyInput {}
+    let answer = ""
+    let dirty = true
+    loop {
+        if keys.pos == keys.bytes.len() {
+            let size = std.sys.Tty.winsize(stdin)?
+            let cols = size.cols.to_u64()
+            let rows = size.rows.to_u64()
+            if cols < 31 || rows < 4 { return false }
+            if dirty || s.cols != cols || s.rows != rows {
+                let question = if cols >= 50 { "  Stop $tasks and restart? [y/N]" }
+                    else { "Stop $count & restart? [y/N]" }
+                let hint = tint(if cols >= 61 { "  y + Enter  Stop and restart    Enter or Esc  Keep running" }
+                    else { "  Esc  Keep running" }, "2", s.color)
+                let row = tint(question, "1;33", s.color)
+                paint_screen(mut s, panels, [], cols, rows, "$hint\r\n$row $answer")?
+                dirty = false
+            }
+            if !input_ready(180_000_000)? { continue }
+        }
+        let b = key_byte(mut keys)?
+        match b {
+            3 | 4 => return false
+            10 | 13 => return approval_yes(answer)
+            8 | 127 | 21 => answer = ""
+            27 => {
+                let key = key_escape(mut keys)?
+                if key == "esc" { return false }
+                if key == "200~" { let _ = key_paste(mut keys)?; answer = "" }
+                else { continue }
+            }
+            _ if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) => {
+                if answer.len() < 4 { answer.push(std.text.ascii_lower_str(key_text(mut keys, b)?)) }
+            }
+            _ => return false
+        }
+        dirty = true
+    }
+}
+
 // Reuse the launch options, but never recreate the worktree, reattach an
 // image, reopen a different chat or undo an approval change. Consume values
 // with their options so e.g. --system-prompt resume stays literal.

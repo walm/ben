@@ -47,7 +47,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
     for item in move command_catalog() { catalog.insert(item.value.clone(), move item) }
     let out = ""
     for (title, names) in [
-        ("Chat", "/help /new /sessions /resume /transcript /expand /tasks /clear /stats /context /quit"),
+        ("Chat", "/help /new /sessions /resume /restart /transcript /expand /tasks /clear /stats /context /quit"),
         ("Settings", "/models /model /effort /prompt /tools /sandbox /verbose"),
         ("File changes", "/diff /undo /redo"),
         ("Skills & tools", "/skills /design /plan /build /review /image /code /bg"),
@@ -73,7 +73,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "Ctrl+T", hint: "Show tasks · ↑↓ select · Esc close" },
         Suggestion { value: "Ctrl+X", hint: "In Tasks, stop the selected background command" },
         Suggestion { value: "Drag", hint: "Select text and release to copy" },
-        Suggestion { value: "Copy", hint: "Click below a reply for raw Markdown or below a code block for just the code" },
+        Suggestion { value: "Copy", hint: "Click below a prompt, Markdown reply or code block to copy its source" },
         Suggestion { value: "Ctrl+Y", hint: "Copy the latest code block" },
         Suggestion { value: "A + Enter", hint: "At approval, allow all for this prompt" },
         Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline" },

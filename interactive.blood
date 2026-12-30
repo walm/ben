@@ -256,7 +256,20 @@ priv fn terminal_width(fd: i32) -> u64 needs { std.sys.Tty } {
     if size.cols > 1 { size.cols.to_u64() - 1 } else { 79 }
 }
 
-pub fn chat(mut o: Options) -> u8
+priv enum ChatExit { Done(u8), Restart(str) }
+
+pub fn chat(mut o: Options, exe: str = "") -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
+    fails { std.sys.IoError } {
+    // Let the terminal restore itself and the supervisor reap its process
+    // groups before replacing Ben. A cancelled restart never leaves the loop.
+    match move run_chat(mut o, exe)? {
+        .Done(code) => code
+        .Restart(id) => { restart_ben(exe, id, approval_mode(o))?; 0 }
+    }
+}
+
+priv fn run_chat(mut o: Options, exe: str) -> ChatExit
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let bg = open_background()
@@ -264,23 +277,23 @@ pub fn chat(mut o: Options) -> u8
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
     if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = terminal_width(1) }
     o.fullscreen = o.markdown_width > 0 && !o.inline_ui && !o.json
-    if !o.fullscreen || o.demo || o.read_only { return chat_loop(mut o, rich, bg)? }
+    if !o.fullscreen || o.demo || o.read_only { return chat_loop(mut o, rich, bg, exe)? }
     scope {
         let worker = fork { collect_background(bg) }
         defer {
             std.sync.Channel.close(bg.requests)
             std.tasks.Task.join_ok(move worker)
         }
-        chat_loop(mut o, rich, bg)?
+        chat_loop(mut o, rich, bg, exe)?
     }
 }
 
-priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
+priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatExit
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let session = open_session(o)?
     let error = refresh(mut session)?
-    if !error.is_empty() { event(o, "error", error); return 1 }
+    if !error.is_empty() { event(o, "error", error); return .Done(1) }
     let title = accent("Ben")
     let dir = std.sys.Fs.resolve(".")?
     if std.sys.Env.var_non_empty("HOME") is .Some(root) && dir.starts_with("$root/") {
@@ -356,6 +369,22 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
+        if command_word(text) == "/restart" {
+            let _ = refresh_background(bg, mut pending.screen.sidebar)
+            let count = active_background(pending.screen.sidebar)
+            let error = restart_error(exe, session, text)
+            if !error.is_empty() { chat_error(o, mut pending.screen, error); continue }
+            if count > 0 {
+                if !(confirm_restart(mut pending.screen, pending.panels, count) ?? false) {
+                    chat_print(mut pending.screen, "  Restart cancelled")
+                    continue
+                }
+                // The executable or chat may have changed while we waited.
+                let latest = restart_error(exe, session, text)
+                if !latest.is_empty() { chat_error(o, mut pending.screen, latest); continue }
+            }
+            return .Restart(restart_session(session))
+        }
         if persist && !notifying && (try save_input(raw)).is_err() {
             chat_print(mut pending.screen, "  Could not save input history.")
         }
@@ -386,7 +415,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
         if notifying { o.images = move images }
         remember_changes(o, mut session, mut edits)
     }
-    0
+    .Done(0)
 }
 
 test "interactive tool switches preserve read-only restrictions" {

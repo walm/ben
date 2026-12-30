@@ -26,6 +26,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/prompt", args: "[show|set|file|append|reset]", hint: "View or edit the system prompt" },
         Suggestion { value: "/sessions", args: "[--all]", hint: "List chats here or across projects" },
         Suggestion { value: "/resume", args: "[id]", hint: "Reopen the last chat or use an ID" },
+        Suggestion { value: "/restart", hint: "Reload Ben from disk and resume this chat" },
         Suggestion { value: "/transcript", hint: "Show the editable transcript path" },
         Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
         Suggestion { value: "/logout", args: "[provider]", hint: "Sign out or remove a saved key" },
