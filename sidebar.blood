@@ -1,0 +1,150 @@
+namespace ben
+
+// Keep short commands in the task list too, without retaining their full
+// streams. A selected live task has the same index when its batch finishes.
+priv struct TaskPreview {
+    title: str,
+    status: str,
+    failed: bool,
+    output: str = "",
+}
+
+priv struct Sidebar {
+    open: bool = false,
+    recent: Vec<TaskPreview> = [],
+    count: u64 = 0,
+    selected: u64 = 0,
+    follow: bool = true,
+    first: u64 = 0,
+    shown: u64 = 0,
+    back: u64 = 0,
+    page: u64 = 1,
+    width: u64 = 0,
+    source: str = "",
+    wrapped: Vec<str> = [],
+}
+
+priv fn task_label(text: str) -> str {
+    visible(clipped(text, 512)).replace("\n", " ").replace("\t", " ")
+}
+
+priv fn task_preview(job: CommandPanel, output: bool) -> TaskPreview {
+    let title = task_label(job.name)
+    if !job.title.is_empty() { title.push(" · ${task_label(job.title)}") }
+    let item = TaskPreview { title, status: task_label(job.status), failed: job.failed }
+    if output {
+        let start = job.output.floor_char_boundary(job.output.len().saturating_sub(8192))
+        if start > 0 { item.output.push("… earlier output omitted\n") }
+        let tail = std.text.from_utf8_lossy(job.output.view_of()[start..])
+        item.output.push(visible(tail).replace("\t", "  "))
+    }
+    item
+}
+
+priv fn save_task(mut side: Sidebar, job: CommandPanel) {
+    if job.prose { return }
+    if side.recent.len() >= 8 {
+        let _ = side.recent.try_remove(0)
+        if side.selected == 0 { side.back = 0 }
+        side.selected = side.selected.saturating_sub(1)
+    }
+    side.recent.push(task_preview(job, true))
+}
+
+priv fn sidebar_select(mut side: Sidebar, index: u64) {
+    side.selected = std.num.min(index, side.count.saturating_sub(1))
+    side.follow = side.selected + 1 >= side.count
+    side.back = 0
+}
+
+priv fn sidebar_key(mut side: Sidebar, key: str) -> bool {
+    if !side.open { return false }
+    match key {
+        "A" => sidebar_select(mut side, side.selected.saturating_sub(1))
+        "B" => sidebar_select(mut side, side.selected + 1)
+        "5~" => side.back += side.page
+        "6~" => side.back = side.back.saturating_sub(side.page)
+        "wheel-up" => side.back += 3
+        "wheel-down" => side.back = side.back.saturating_sub(3)
+        _ => return false
+    }
+    side.back = std.num.min(side.back, side.wrapped.len().saturating_sub(side.page))
+    side.follow = side.back == 0 && side.selected + 1 >= side.count
+    true
+}
+
+priv fn sidebar_click(mut side: Sidebar, row: u64) {
+    if row > 0 && row <= side.shown { sidebar_select(mut side, side.first + row - 1) }
+}
+
+priv fn task_line(item: TaskPreview, selected: bool, width: u64, color: bool) -> str {
+    let cursor = if selected { "›" } else { " " }
+    let mark = if item.failed { "✗" } else if item.status.is_empty() { "●" } else { "✓" }
+    let style = if item.failed { "1;31" } else if selected { "1;36" } else if item.status.is_empty() { "35" } else { "2" }
+    tint(fit_row("$cursor $mark ${item.title}", width), style, color)
+}
+
+priv fn sidebar_rows(mut side: Sidebar, jobs: Vec<CommandPanel>, width: u64, height: u64, color: bool) -> Vec<str> {
+    let rows: Vec<str> = []
+    side.shown = 0
+    if width == 0 || height == 0 { return rows }
+    let live: Vec<u64> = []
+    for i in 0..jobs.len() { if !jobs[i].prose { live.push(i) } }
+    let n = side.recent.len() + live.len()
+    side.count = n
+    if side.follow || side.selected >= n { sidebar_select(mut side, n.saturating_sub(1)) }
+    let index = side.selected
+    let pos = if n > 0 { "${index + 1}/$n" } else { "" }
+    rows.push(tint(aligned("Tasks", pos, width), "1;36", color))
+    if height < 2 { return rows }
+    if n == 0 {
+        rows.push(tint(fit_row("No tasks yet", width), "2", color))
+        return rows
+    }
+    let (first, size) = menu_window(n, index, height / 3)
+    side.first = first
+    side.shown = size
+    for i in first..first + size {
+        if i < side.recent.len() {
+            rows.push(task_line(side.recent[i], i == index, width, color))
+        } else {
+            let item = task_preview(jobs[live[i - side.recent.len()]], false)
+            rows.push(task_line(item, i == index, width, color))
+        }
+    }
+    if rows.len() >= height { return rows }
+    let item = if index < side.recent.len() { side.recent[index].clone() }
+        else { task_preview(jobs[live[index - side.recent.len()]], true) }
+    // Reflow only when the text or width changes. While reviewing previous
+    // lines, keep them in view as the live command appends more output.
+    if side.width != width || side.source != item.output {
+        let hold = side.back > 0 && side.width == width && item.output.starts_with(side.source)
+        let before = side.wrapped.len()
+        side.width = width
+        side.source = move item.output
+        side.wrapped.clear()
+        for line in side.source.lines() {
+            for part in move md_wrap(line, width, 0).split("\n") { side.wrapped.push(move part) }
+        }
+        if hold { side.back += side.wrapped.len().saturating_sub(before) }
+    }
+    let footer = height >= 7
+    side.page = height.saturating_sub(rows.len() + if footer { 2 } else { 1 })
+    let count = side.wrapped.len()
+    side.back = std.num.min(side.back, count.saturating_sub(side.page))
+    let end = count - side.back
+    let begin = end.saturating_sub(side.page)
+    let status = if item.status.is_empty() { "Running…" } else { item.status.clone() }
+    let range = if count > side.page && side.page > 0 { "${begin + 1}–$end/$count" } else { "" }
+    rows.push(tint(aligned("─ $status", range, width), if item.failed { "1;31" } else { "35" }, color))
+    for i in begin..end { rows.push(fit_row(side.wrapped[i], width)) }
+    if side.page > 0 && count == 0 {
+        let message = if item.status.is_empty() { "Waiting for output…" } else { "No output" }
+        rows.push(tint(fit_row(message, width), "2", color))
+    }
+    if footer {
+        while rows.len() + 1 < height { rows.push("") }
+        rows.push(tint(fit_row("↑↓ task · PgUp/Dn · Esc close", width), "2", color))
+    }
+    rows
+}

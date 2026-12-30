@@ -1,0 +1,71 @@
+namespace ben
+
+test "sidebar follows new tasks and preserves a selection across completion and eviction" {
+    let side = Sidebar { open: true }
+    let empty = sidebar_rows(mut side, [CommandPanel { prose: true }], 32, 16, false)
+    assert empty[0] == "Tasks" && empty[1] == "No tasks yet"
+    for i in 0..8 {
+        save_task(mut side, CommandPanel { title: "job $i", status: "Done" })
+    }
+    let jobs: Vec<CommandPanel> = [CommandPanel { name: "subagent", title: "first" }, CommandPanel { name: "subagent", title: "second" }]
+    let rows = sidebar_rows(mut side, jobs, 32, 18, false)
+    assert rows[0].ends_with("10/10")
+    assert std.text.join(rows, "\n").contains("› ● subagent · second")
+    assert sidebar_key(mut side, "A") && !sidebar_key(mut side, "esc")
+    command_output(mut jobs[0], "result A\n")
+    command_output(mut jobs[1], "result B\n")
+    for i in 0..2 {
+        complete_panel(mut jobs[i], 100, "")
+        save_task(mut side, jobs[i])
+    }
+    let done = sidebar_rows(mut side, [], 32, 18, false)
+    assert done[0].ends_with("7/8")
+    assert std.text.join(done, "\n").contains("› ✓ subagent · first")
+    assert done.contains("result A") && !done.contains("result B")
+    sidebar_click(mut side, side.shown)
+    assert sidebar_rows(mut side, [], 32, 18, false).contains("result B")
+    sidebar_click(mut side, 0)
+    assert side.selected == 7
+    side.open = false
+    assert !sidebar_key(mut side, "A")
+}
+
+test "sidebar pages through output without changing the selection" {
+    let side = Sidebar { open: true }
+    let jobs: Vec<CommandPanel> = [CommandPanel { title: "run" }]
+    for i in 1..81 { command_output(mut jobs[0], "line $i\n") }
+    let rows = sidebar_rows(mut side, jobs, 32, 14, false)
+    assert rows.contains("line 80") && !rows.contains("line 1")
+    assert sidebar_key(mut side, "5~")
+    let prior = sidebar_rows(mut side, jobs, 32, 14, false)
+    assert !prior.contains("line 80") && prior.contains("line 70")
+    command_output(mut jobs[0], "line 81\n")
+    let updated = sidebar_rows(mut side, jobs, 32, 14, false)
+    assert updated.contains("line 70") && !updated.contains("line 71")
+    assert sidebar_key(mut side, "wheel-up")
+    let earlier = sidebar_rows(mut side, jobs, 32, 14, false)
+    assert earlier.contains("line 67") && !earlier.contains("line 70")
+    assert sidebar_key(mut side, "wheel-down") && sidebar_key(mut side, "6~")
+    assert sidebar_key(mut side, "6~")
+    assert sidebar_rows(mut side, jobs, 32, 14, false).contains("line 81")
+}
+
+test "sidebar bounds and sanitizes task previews on narrow terminals" {
+    let side = Sidebar { open: true }
+    let task = CommandPanel { title: "A\nB\t編輯\x1b[2J", status: "Failed", failed: true }
+    command_output(mut task, "${std.text.repeat("語", 3000)}\n\x1b[2Junsafe")
+    save_task(mut side, task)
+    assert side.recent[0].output.starts_with("… earlier output omitted\n")
+    assert side.recent[0].output.len() < 8300
+    assert !side.recent[0].title.contains("\n")
+    for n in 0..16 {
+        let rows = sidebar_rows(mut side, [], n, n, false)
+        assert rows.len() <= n
+        for line in rows {
+            assert std.text.str_width(line) <= n && !line.contains("\x1b")
+        }
+    }
+    let rows = sidebar_rows(mut side, [], 32, 14, true)
+    assert std.text.join(rows, "\n").contains("\x1b[1;31m")
+    assert rows.contains("�[2Junsafe")
+}
