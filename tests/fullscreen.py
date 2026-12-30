@@ -1,0 +1,225 @@
+"""Exercise the actual terminal grid with python3 tests/fullscreen.py and tmux."""
+
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+import terminal
+
+
+class DemoTest(unittest.TestCase):
+    def test_piped_demo_stays_offline_and_cannot_run_real_commands(self):
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                [terminal.BEN, "--demo"], cwd=home, env=dict(HOME=home, PATH=home),
+                input="!echo executed > invoked\n/model real\nchat\n/q\n",
+                capture_output=True, text=True, timeout=5, check=True,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(output.count("Unavailable in demo mode"), 2, output)
+            self.assertIn("Demo complete.", output)
+            self.assertNotIn("\x1b", output)
+            self.assertEqual(list(Path(home).iterdir()), [])
+
+
+@unittest.skipUnless(shutil.which("tmux"), "requires tmux")
+class FullscreenTest(unittest.TestCase):
+    def tmux(self, *args, check=True):
+        return subprocess.run(
+            ["tmux", "-u", "-L", self.server, "-f", "/dev/null", *args],
+            text=True, capture_output=True, timeout=5, check=check,
+        ).stdout
+
+    def start(self, fixture=None, *, color=True):
+        if fixture is None:
+            # The demo gets no account and no access to the user's commands.
+            temp = tempfile.TemporaryDirectory()
+            self.addCleanup(temp.cleanup)
+            for name in ("curl", "blood"):
+                sentinel = Path(temp.name) / name
+                sentinel.write_text("#!/bin/sh\necho invoked > invoked\nexit 1\n")
+                sentinel.chmod(0o700)
+            fixture = dict(args=[terminal.BEN, "--demo"], cwd=temp.name,
+                           env=dict(HOME=temp.name, PATH=temp.name, TERM="xterm-256color"))
+            if not color:
+                fixture["env"]["NO_COLOR"] = "1"
+        self.root = Path(fixture["cwd"])
+        self.server = "ben-" + self.root.name
+
+        # Keep a shell alive after Ben exits so cleanup is observable.
+        command = shlex.join(["env", "-i", *(f"{k}={v}" for k, v in fixture["env"].items()),
+                              *map(str, fixture["args"])])
+        script = ('echo original-screen; state=$(stty -g); ' + command +
+                  '; echo "exit-code $?"; [ "$state" = "$(stty -g)" ] && echo restored; sleep 15')
+        self.tmux("new-session", "-d", "-x", "110", "-y", "35", "-c", fixture["cwd"],
+                  "/bin/sh", "-c", script)
+        self.addCleanup(self.tmux, "kill-server", check=False)
+        self.wait("Ben", "Ctrl+T Tasks", "fake" if "--demo" in fixture["args"] else "fixture-model")
+        self.assertEqual(self.flags("alternate_on", "bracket_paste_flag"), "11")
+
+    def flags(self, *names):
+        return self.tmux("display-message", "-p", "".join("#{" + n + "}" for n in names)).strip()
+
+    def send(self, keys):
+        self.tmux("send-keys", "-l", keys)
+
+    def wait(self, *present, absent=()):
+        deadline = time.monotonic() + 6
+        while True:
+            view = self.tmux("capture-pane", "-p")
+            if all(word in view for word in present) and not any(word in view for word in absent):
+                return view
+            if time.monotonic() >= deadline:
+                self.fail(f"Expected {present!r} without {absent!r} in\n{view}")
+            time.sleep(.025)
+
+    def quit(self):
+        self.send("/q\r")
+        self.wait("original-screen", "exit-code 0", "restored")
+        self.assertEqual(self.flags("alternate_on", "bracket_paste_flag", "mouse_standard_flag",
+                                    "mouse_sgr_flag", "cursor_flag"), "00001")
+        self.assertFalse((self.root / "invoked").exists())
+        self.assertFalse((self.root / ".ben").exists())
+
+    def test_default_chat_streams_markdown_and_restores_terminal(self):
+        self.start(terminal.TerminalTest.fixture(self, "--no-session", color=True))
+        self.send("hello\r")
+        view = self.wait("Last line", "tok/s")
+        self.assertEqual(view.count("Some important text"), 1)
+        self.assertIn("**literal**", view)
+        self.assertNotIn("## Release", view)
+        self.send("/clear\r")
+        self.wait("fixture-model", absent=("Last line",))
+        self.quit()
+
+    def test_external_editor_and_model_picker_restore_the_chat(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session", parts=("prior answer",))
+        # Simulate a terminal editor that takes over the alternate screen.
+        editor = Path(fixture["cwd"]) / "editor"
+        editor.write_text("#!/bin/sh\nprintf '\\033[?1049heditor active\\033[?1049l'\n"
+                          'echo "edited draft" > "$1"\n')
+        editor.chmod(0o700)
+        fixture["env"]["EDITOR"] = str(editor)
+        self.start(fixture)
+        self.send("question\r")
+        self.wait("prior answer", "tok/s")
+        self.send("original draft\x07")
+        self.wait("prior answer", "edited draft", absent=("editor active", "original draft"))
+        self.assertEqual(self.flags("alternate_on", "bracket_paste_flag"), "11")
+        self.send("\x15/models\r")
+        self.wait("Select model", "Esc cancel")
+        self.send("\x1b")
+        self.wait("prior answer", "fixture-model", absent=("Select model",))
+        self.quit()
+
+    def test_toggle_in_place_by_keyboard_and_mouse_without_losing_draft(self):
+        self.start()
+        self.send("command\r")
+        self.wait("Demo complete.", "tok/s", "test 16 passed", "[13 lines collapsed]")
+        self.send("preserved draft")
+        view = self.wait("preserved draft", absent=("test 1 passed",))
+        header = next(i for i, line in enumerate(view.splitlines()) if "[13 lines collapsed]" in line) - 1
+        self.assertIn("blood test", view.splitlines()[header])
+        self.send("\x0f")
+        opened = self.wait("[16 lines expanded]", "test 1 passed", "Demo complete.", "preserved draft")
+        self.assertIn("blood test", opened.splitlines()[header])
+        self.assertEqual(opened.count("test 16 passed"), 1)
+        self.assertLess(opened.index("test 16 passed"), opened.index("Demo complete."))
+
+        # Press and release on the panel's toggle row. Only the press counts.
+        self.assertEqual(self.flags("mouse_sgr_flag"), "1")
+        y = header + 2
+        self.send(f"\x1b[<0;5;{y}M\x1b[<0;5;{y}m")
+        closed = self.wait("lines collapsed", "preserved draft", absent=("test 1 passed",))
+        self.assertIn("blood test", closed.splitlines()[header])
+        self.assertEqual(closed.count("Demo complete."), 1)
+        self.send("\x15")
+        self.quit()
+
+    def test_scroll_and_resize_while_editing(self):
+        self.start(color=False)
+        self.send("long\r")
+        self.wait("Line 80", "Demo complete.", "tok/s")
+        self.send("keep this")
+        self.wait("keep this", "Line 80")
+        cursor = self.flags("cursor_y")
+        self.send("\x1b[<64;5;10M")
+        self.wait("keep this", absent=("Demo complete.",))
+        self.send("\x1b[5~" * 4)
+        self.wait("keep this", "Line 1 of", absent=("Line 80",))
+        self.assertEqual(self.flags("cursor_y"), cursor)
+        self.send("\x1b[6~" * 4)
+        self.wait("keep this", "Line 80")
+        self.tmux("resize-window", "-x", "42", "-y", "10")
+        small = self.wait("keep this", "fake", "Demo complete.")
+        self.assertEqual(len(small.splitlines()), 10)
+        self.tmux("resize-window", "-x", "110", "-y", "35")
+        self.wait("keep this", "Line 80", "fake")
+        self.send("\x15")
+        self.quit()
+
+    def test_thinking_summary_is_still_addressable_after_another_turn(self):
+        self.start()
+        self.send("think\r")
+        self.wait("Summarize the results.", "Demo complete.", "tok/s", absent=("Review the test plan.",))
+        self.send("command\r")
+        # Slash commands can only run once the editor has the keyboard back.
+        self.wait("test 16 passed", "13 lines collapsed", "tok/s")
+        self.send("/expand 1\r")
+        opened = self.wait("Review the test plan.", "test 16 passed", absent=("test 1 passed",))
+        self.assertLess(opened.index("Review the test plan."), opened.index("test 16 passed"))
+        self.quit()
+
+    def test_sidebar_switches_between_subagent_outputs(self):
+        self.start()
+        self.send("tasks\r")
+        self.wait("Demo complete.", "tok/s", "Inspect parser", "Review tests",
+                  absent=("16 cases checked", "Checked token boundaries"))
+        self.send("draft\x14")
+        self.wait("draft", "subagent · Inspect parser", "16 cases checked")
+        self.send("\x1b[A")
+        self.wait("draft", "Checked token boundaries", absent=("16 cases checked",))
+        self.send("\x1b")
+        self.wait("draft", absent=("subagent · Inspect parser", "Checked token boundaries"))
+        self.send("\x15")
+        self.quit()
+
+    def test_sidebar_keeps_scroll_position_and_draft_as_live_command_finishes(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session", read_only=False)
+        fixture["env"]["PATH"] += ":/bin:/usr/bin"
+        self.start(fixture)
+        # Keep the command alive until we have scrolled its preview.
+        self.send("!printf 'step-%02d\\n' {1..32}; "
+                  "for i in {1..250}; do [ -f release ] && break; /bin/sleep .02; done\r")
+        self.wait("Running…", "step-32")
+        self.send("meeting notes\x14")
+        self.wait("meeting notes", "bash · printf", absent=("step-01",))
+        self.send("\x1b[5~")
+        self.wait("step-01", "Running…")
+        (self.root / "release").touch()
+        self.wait("step-01", "Done in", "meeting notes", "fixture-model")
+        self.send("\x1b")
+        self.wait("meeting notes", "step-32", absent=("bash · printf", "step-01"))
+        self.send("\x15")
+        self.quit()
+
+    def test_approval_is_mocked_and_scoped_to_one_prompt(self):
+        self.start()
+        self.send("approvals\r")
+        self.wait("Allow once? [y/N]", "blood check")
+        self.send("A\r")
+        self.wait("Demo complete.", "tok/s", "test 16 passed", absent=("Allow once?",))
+        self.send("approve\r")
+        self.wait("Allow once? [y/N]", "blood test")
+        # A pasted letter must not approve this turn.
+        self.send("\x1b[200~A\x1b[201~\r")
+        self.wait("Approval declined.", "tok/s", absent=("Allow once?",))
+        self.quit()
+
+
+if __name__ == "__main__":
+    unittest.main()
