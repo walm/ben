@@ -48,7 +48,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
     let out = ""
     for (title, names) in [
         ("Chat", "/help /new /sessions /resume /restart /transcript /expand /tasks /clear /stats /context /compact /quit"),
-        ("Settings", "/models /model /effort /prompt /tools /sandbox /verbose"),
+        ("Settings", "/settings /models /model /effort /prompt /tools /sandbox /verbose"),
         ("File changes", "/diff /undo /redo"),
         ("Skills & tools", "/skills /design /plan /build /review /image /code /bg"),
         ("Connections", "/login /logout /plugins /mcp"),

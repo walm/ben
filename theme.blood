@@ -1,0 +1,14 @@
+namespace ben
+
+// Recolor the composed frame, not the cached transcript or copied text.
+// Keep warning, approval and diff colors distinct from the rose accents.
+priv fn blood_palette(frame: str) -> str {
+    let out = frame.clone()
+    for (classic, blood) in [
+        ("1;30;46", "1;97;48;5;125"), ("1;36", "1;38;5;211"), ("36", "38;5;204"),
+        ("48;5;236;38;5;195", "48;5;52;38;5;224"), ("48;5;235;38;5;253", "48;5;53;38;5;225"),
+        ("48;5;235", "48;5;53"), ("1;38;5;159", "1;38;5;224"), ("38;5;117", "38;5;217"),
+        ("38;5;75", "38;5;210"), ("38;5;104", "38;5;168"),
+    ] { out = out.replace("\x1b[${classic}m", "\x1b[${blood}m") }
+    out
+}

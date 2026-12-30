@@ -156,11 +156,11 @@ class LiveTest(unittest.TestCase):
     def test_shift_tab_switches_back_to_ask_before_a_live_write(self):
         self.send(b"pro\x1b[Z", b"auto edits")
         active = self.send(b"pose\r", b"Esc stop")
-        self.assertRegex(active.decode(), r"\r\n  auto edits +· +Working")
+        self.assertRegex(active.decode(), r"\r\n  auto edits +· +fixture-model · default · Working")
         self.wait_for("waiting")
         self.send(b"\x1b[Z", b"full")
         switched = self.send(b"\x1b[Z", b"ask before changes")
-        self.assertRegex(switched.decode(), r"\r\n  ask before changes +· +Working")
+        self.assertRegex(switched.decode(), r"\r\n  ask before changes +· +fixture-model · default · Working")
         (self.root / "release").touch()
         self.send(b"", b"Allow once?")
         self.send(b"\r", b"ask before changes", new_prompt=True)
@@ -594,7 +594,7 @@ class LiveTest(unittest.TestCase):
         self.assertIn(b"Allowed once", self.send(b"\r", b"fixture-model", new_prompt=True))
         self.assertEqual((self.root / "result.txt").read_text(), "changed")
         self.send(b"allow\r", b"Allow once?")
-        self.send(b"n\r", b"fixture-model")
+        self.send(b"n\r", b"tok/s")
         self.assertIn("Permission denied", self.requests()[-1]["content"])
         self.quit_chat()
 

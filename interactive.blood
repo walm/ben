@@ -89,7 +89,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     let (command, rest) = split_command(text)
     if o.demo && (text.starts_with("!") || text.starts_with("/")) {
         match command {
-            "/" | "/help" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" => ()
+            "/" | "/help" | "/settings" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" => ()
             _ => return chat_error(o, mut pending.screen, "Unavailable in demo mode. Try command, approvals or tasks.")
         }
     }
@@ -105,6 +105,11 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         "/help" | "/" => {
             if o.fullscreen { return toggle_help(mut pending.screen) }
             return chat_print(mut pending.screen, command_help(terminal_width(2), terminal_color()))
+        }
+        "/settings" => {
+            if !o.fullscreen { return std.sys.Stdio.eprintln("Settings require fullscreen chat.") }
+            pending.screen.settings = settings_pane(o)
+            return
         }
         "/bg" => {
             let result = start_background(bg, mut pending.screen.sidebar, o, rest, false)
@@ -342,7 +347,9 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         if fullscreen {
             let _ = refresh_background(bg, mut pending.screen.sidebar)
             let label = if o.demo { "Offline demo" } else if o.provider == "chatgpt" { "ChatGPT" } else { visible(o.provider) }
+            pending.screen.blood_theme = o.blood_theme
             pending.screen.title = "$label   ·   $path"
+            if !o.demo { pending.screen.git = git_summary() }
         }
         if !fullscreen && std.sys.Stdio.is_tty(2) {
             std.sys.Stdio.eprintln("")
@@ -350,7 +357,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         }
         apply_window(mut session.metrics, o)
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
-        let notifying = has_notification(pending.screen.sidebar)
+        let notifying = !pending.screen.settings.open && has_notification(pending.screen.sidebar)
         let raw = if notifying {
             let notes = take_notifications(mut pending.screen.sidebar)
             screen_add(mut pending.screen, "tool", notes)
@@ -366,8 +373,21 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             let panels = std.mem.replace(mut pending.panels, PanelHistory {})
             ui.panels = panel_choices(panels, pending.screen)
             ui.screen = std.mem.replace(mut pending.screen, Screen {})
+            ui.screen.editing = true
+            if !ui.screen.settings.open {
+                ui.screen.settings = settings_pane(o)
+                ui.screen.settings.open = false
+            }
             let input = edit_prompt(prompt, mut history, mut ui, mut pending, panels, bg) ?? break
+            ui.screen.editing = false
             if rich { set_mode(mut o, ui.mode) }
+            if ui.screen.settings.accepted {
+                apply_panel(mut o, panel_changes(ui.screen.settings))
+                pending.panels = move panels
+                pending.screen = move ui.screen
+                pending.screen.settings = SettingsPane {}
+                continue
+            }
             if has_notification(ui.screen.sidebar) && input.is_empty() {
                 pending.panels = move panels
                 pending.screen = move ui.screen
@@ -402,7 +422,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         if fullscreen {
             o.markdown_width = std.num.max(8, terminal_width(1).saturating_sub(3))
             let word = command_word(text)
-            if !notifying && word != "/expand" && word != "/tasks" && word != "/clear" && word != "/help" && word != "/" {
+            if !notifying && word != "/expand" && word != "/tasks" && word != "/clear" && word != "/settings" && word != "/help" && word != "/" {
                 pending.screen.following = true
                 let sent = now_seconds()
                 submission.timestamp = .Some(sent)

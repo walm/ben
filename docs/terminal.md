@@ -6,9 +6,11 @@ Run `ben` in the project you want to work on. Type a request, then press **Enter
 
 On an interactive terminal, Ben keeps your draft and status bar at the bottom of the window. Your messages have a shaded background. Ben’s replies, thinking summaries, Bash commands and subagent tasks each have a distinct label. Quitting with `/q` restores your original terminal screen.
 
+In Git projects, the header shows the current branch beside the path, for example `(feature/ui-settings =1!18?2)`. `=` counts staged files, `!` unstaged changes or conflicts, and `?` untracked files. A partially staged file counts in both columns. Zero counts are hidden. The header refreshes when Ben returns to the prompt.
+
 | Control | Action |
 | --- | --- |
-| **F1** or **(?)** | Toggle help without losing your draft, even while Ben works. |
+| **F1** or **Help** | Toggle help without losing your draft, even while Ben works. |
 | **PgUp/PgDn** or **Shift+↑/↓** | Scroll the conversation by page. Use the mouse wheel for smaller steps. |
 | **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
 | **Ctrl+O** | Expand or collapse the latest saved panel in place. |
@@ -70,7 +72,7 @@ The demo simulates usage statistics and tool events. It skips model requests, se
 
 ## Find a command
 
-Press **F1** or click **(?)** in the header to open help. Ben keeps working behind it. If Ben needs approval, help closes so you can review the request. At the prompt, `/help` and `/h` also open help. Scroll with the wheel, arrows or **PgUp/PgDn**. **Home/End** jump to the ends. Press **Esc**, **q** or **Enter** to close it, or click outside. The reference leaves the transcript unchanged. From the shell, `ben --help` groups commands and flags by topic. Redirected help and `NO_COLOR=1` use plain text.
+Press **F1** or click **Help** in the header to open help. Ben keeps working behind it. If Ben needs approval, help closes so you can review the request. At the prompt, `/help` and `/h` also open help. Scroll with the wheel, arrows or **PgUp/PgDn**. **Home/End** jump to the ends. Press **Esc**, **q** or **Enter** to close it, or click outside. The reference leaves the transcript unchanged. From the shell, `ben --help` groups commands and flags by topic. Redirected help and `NO_COLOR=1` use plain text.
 
 Type `/` at the start of a prompt and keep typing to filter commands and available skills. Use **↑** and **↓** to select a match. **Tab** fills in the draft. Try typing `/t enable c` and pressing **Tab** to complete `/t enable codemode`.
 
@@ -87,6 +89,18 @@ After you move the selection, **Enter** fills the draft so you can review it. Pr
 | `/q` | `/quit` | Exit Ben. |
 
 Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`.
+
+## Settings and themes
+
+Click **Settings** beside Help at the prompt or open `/settings` in fullscreen chat to edit the theme, reasoning effort, verbose tool output, automatic compaction and animation. **Classic** keeps the original colors. **Blood** previews rose accents and dark red message backgrounds. `NO_COLOR` disables styling in either theme. Set `BEN_NO_ICONS=1` to display **Copy** instead of the copy icon.
+
+Use **↑/↓** to select a row and **←/→** or **Space** to change it, or click a row. **Tab** cycles the save destination. **Enter** applies the changes; **Esc** or a click outside cancels the preview.
+
+- **Session** applies changes until you quit or restart. This is the only choice with `--no-config` or `--demo`.
+- **Project** saves just the changed fields for the current working directory in `$BEN_HOME/projects/` (normally `~/.ben/projects/`), not in your checkout.
+- **Global** updates the changed defaults in `$BEN_HOME/settings.json`.
+
+Project overrides take precedence over global defaults. Explicit command-line options take precedence over both. Use `/models` to switch models.
 
 ## Pick a model
 
@@ -200,7 +214,7 @@ Type `/expand ` with a space to choose a panel from the completion menu. Ben kee
 
 ## Read the status bar
 
-The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.
+The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model and reasoning effort follow, even while Ben works. `default` means the provider chooses the effort. In fullscreen chat, activity can move to a second line to keep the controls visible. On narrow terminals the approval mode takes priority over optional metrics.
 
 **ctx** shows the last completed request's input and output tokens combined. Use `/context` to check the window or `/compact` to [summarize earlier messages](reliability.md#compact-a-long-chat). **tok/s** measures output tokens per second, including time to first token and excluding local tool execution. A dash means no measurement is available. See [Context, usage and recovery](reliability.md) for context limits, warnings and spending controls.
 

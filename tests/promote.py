@@ -60,7 +60,7 @@ class PromoteTest(unittest.TestCase):
         self.assertTrue(any(f"started pid {pid}" in row[edge:] for row in view.splitlines()))
         os.kill(pid, 0)
         self.send("\r")
-        self.wait("You   my followup", "Chat replied.", "Ctrl+X", "tok/s")
+        self.wait("❯ You", "my followup", "Chat replied.", "Ctrl+X", "tok/s")
         (self.root / "release").touch()
         self.wait("Exit 7", f"finished pid {pid}", "fixture-model")
         self.assert_reaped([pid])
@@ -72,7 +72,7 @@ class PromoteTest(unittest.TestCase):
     def test_queued_prompt_runs_while_promoted_child_is_alive_and_quit_reaps_it(self):
         pids = self.watch("queued")
         self.send("handle this\rnext draft\x02")
-        self.wait("You   handle this", "Chat replied.", "fixture-model", "next draft",
+        self.wait("❯ You", "handle this", "Chat replied.", "fixture-model", "next draft",
                   "Ctrl+X", "queued online")
         for pid in pids:
             os.kill(pid, 0)
@@ -175,7 +175,7 @@ class PromoteTest(unittest.TestCase):
         self.send("!bash report\r")
         self.wait("started pid", "Running…")
         self.send("\x02")
-        self.wait("Eight tasks are running.", "started pid", absent=("fixture-model",))
+        self.wait("Eight tasks are running.", "started pid", "fixture-model · default", absent=("tok/s",))
         (self.root / "release").touch()
         self.wait("Exit 7", "finished pid", "fixture-model")
         self.quit()

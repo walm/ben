@@ -1,0 +1,83 @@
+namespace ben
+
+priv struct GitSummary {
+    branch: str = "",
+    staged: u64 = 0,
+    unstaged: u64 = 0,
+    untracked: u64 = 0,
+}
+
+// Porcelain v2 quotes embedded newlines. A rename is one record, and a
+// partially staged file contributes to both sides of the index.
+priv fn parse_git_summary(text: str) -> GitSummary {
+    let status = GitSummary {}
+    for line in text.lines() {
+        if line.starts_with("# branch.head ") {
+            let branch = line[14..].clone()
+            if branch == "(detached)" { return GitSummary {} }
+            status.branch = visible(branch).replace("\t", " ")
+        } else if line.starts_with("? ") { status.untracked += 1 }
+        else if line.starts_with("u ") { status.unstaged += 1 }
+        else if line.len() >= 4 && (line.starts_with("1 ") || line.starts_with("2 ")) {
+            if line.byte(2) != 46 { status.staged += 1 }
+            if line.byte(3) != 46 { status.unstaged += 1 }
+        }
+    }
+    status
+}
+
+// Only sample at the prompt, never on a keystroke or animation tick. Avoid
+// running configured clean filters while checking worktree contents.
+priv fn git_summary() -> GitSummary needs { std.sys.Process, std.sys.Env } {
+    let config = project_git()
+    config.timeout_ns = 150_000_000
+    for arg in ["config", "--name-only", "--list"] { config.args.push(arg.clone()) }
+    let keys = git_output(config) ?? return GitSummary {}
+    let cmd = project_git()
+    cmd.timeout_ns = 250_000_000
+    for key in (keys.to_str() ?? return GitSummary {}).lines() {
+        if key.starts_with("filter.") && (key.ends_with(".clean") || key.ends_with(".process") || key.ends_with(".required")) {
+            if key.contains("=") { return GitSummary {} }
+            cmd.args.push("-c")
+            cmd.args.push(if key.ends_with(".required") { "$key=false" } else { "$key=" })
+        }
+    }
+    for arg in ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--ignore-submodules=all", "-uall"] {
+        cmd.args.push(arg.clone())
+    }
+    let data = git_output(cmd) ?? return GitSummary {}
+    parse_git_summary(std.text.from_utf8_lossy(data.view_of()))
+}
+
+priv fn git_label(g: GitSummary, width: u64, color: bool) -> (str, u64) {
+    if width < 7 || g.branch.is_empty() { return ("", 0) }
+    let counts = ""
+    let cells: u64 = 0
+    for (n, mark, style) in [(g.staged, "=", "32"), (g.unstaged, "!", "33"), (g.untracked, "?", "34")] {
+        if n == 0 { continue }
+        if cells == 0 { counts.push(" "); cells += 1 }
+        let label = "$mark$n"
+        counts.push(tint(label, style, color))
+        cells += label.len()
+    }
+    if cells + 7 > width { counts = ""; cells = 0 }
+    let name = fit_row(g.branch, width - cells - 3)
+    let styled = tint(name, "1;36", color)
+    (" ($styled$counts)", std.text.str_width(name) + cells + 3)
+}
+
+test "git summary counts both sides, conflicts and untracked paths" {
+    let g = parse_git_summary("# branch.head feature/test\n1 MM file\n2 R. rename\nu UU conflict\n? new\n")
+    let (plain, cells) = git_label(g, 50, false)
+    assert plain == " (feature/test =2!2?1)" && cells == plain.len()
+    let (styled, used) = git_label(g, 50, true)
+    assert used == cells && styled.contains("\x1b[32m=2") && styled.contains("\x1b[33m!2") && styled.contains("\x1b[34m?1")
+    assert parse_git_summary("# branch.head (detached)\n").branch.is_empty()
+    let (clean, _) = git_label(GitSummary { branch: "main" }, 20, false)
+    assert clean == " (main)"
+    let s = Screen { git: GitSummary { branch: "long/語-branch", unstaged: 3 }, editing: true, title: "~/src/project" }
+    for w in 30..100 {
+        let header = screen_header(s, w)
+        assert std.text.str_width(header) == w && header.ends_with(" Tasks - Settings - Help ")
+    }
+}

@@ -10,8 +10,9 @@ test "floating help fits the terminal and respects plain color settings" {
             if p.page > 0 { assert std.text.str_width(line) == p.width }
         }
         if p.page > 0 {
-            assert view[0].contains("Ben help") && view[p.page + 1].contains("Esc close")
-            assert view.len() == p.page + 2
+            assert view[0].contains("Ben help") && view[view.len() - 1].contains("Esc close")
+            assert view.len() == p.page + if p.padding { 4 } else { 2 }
+            if p.padding { assert view[1] == view[view.len() - 2] && view[1].contains("      ") }
         }
     }
     let pane = help_layout(110, 35, true)
@@ -37,18 +38,25 @@ test "floating help scrolls independently and consumes mouse actions" {
 }
 
 test "fullscreen help has its own header target and leaves no shortcut strip" {
-    let s = Screen { enabled: true, mouse: true, cols: 80, rows: 24, page: 20, total: 20 }
+    let s = Screen { enabled: true, editing: true, mouse: true, cols: 80, rows: 24, page: 20, total: 20 }
     assert screen_rule(s, 79) == std.text.repeat("─", 79)
     s.total = 30
     assert screen_rule(s, 79).contains("↓ 10 below")
     s.feedback = "Copied"
     assert screen_rule(s, 79).contains("Copied")
-    assert screen_header(s, 79).ends_with(" Tasks  (?) ")
+    assert screen_header(s, 79).ends_with(" Tasks - Settings - Help ")
     screen_mouse(mut s, "<0;77;1M", true)
     assert !s.help_open
     screen_mouse(mut s, "<0;77;1M", false)
     assert s.help_open && !s.sidebar.open
     help_input(mut s, "esc")
-    screen_mouse(mut s, "<0;70;1M", false)
+    screen_mouse(mut s, "<0;68;1M", false)
+    assert s.settings.open && !s.sidebar.open
+    s.settings.open = false
+    screen_mouse(mut s, "<0;57;1M", false)
     assert s.sidebar.open && !s.help_open
+    s.icons = false
+    assert screen_header(s, 79).ends_with(" Tasks - Settings - Help ")
+    screen_mouse(mut s, "<0;70;1M", false)
+    assert s.settings.open && s.sidebar.open
 }

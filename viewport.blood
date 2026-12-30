@@ -28,7 +28,11 @@ priv struct Screen {
     mouse: bool = false,
     icons: bool = true,
     title: str = "",
+    git: GitSummary = GitSummary {},
     sidebar: Sidebar = Sidebar {},
+    blood_theme: bool = false,
+    editing: bool = false,
+    settings: SettingsPane = SettingsPane {},
     help_open: bool = false,
     help: HelpPane = HelpPane { width: 0, page: 0, x: 1, y: 1 },
     blocks: Vec<ScreenBlock> = [],
@@ -339,8 +343,12 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
         else { scroll_screen(mut s, up, 3) }
     } else if coords[0] == "0" && !asking {
         if y == 1 {
-            if x >= s.cols.saturating_sub(5) { toggle_help(mut s) }
-            else if x >= s.cols.saturating_sub(12) && s.cols >= 18 { s.sidebar.open = !s.sidebar.open }
+            let (tasks, settings, help) = header_controls(s, s.cols - 1)
+            let help_x = s.cols.saturating_sub(help.len())
+            let settings_x = help_x.saturating_sub(settings.len())
+            if x >= help_x { toggle_help(mut s) }
+            else if x >= settings_x { s.settings.open = true }
+            else if x >= settings_x.saturating_sub(tasks.len()) { s.sidebar.open = !s.sidebar.open }
         } else if side {
             if y > 2 && y - 2 <= s.sidebar.shown { sidebar_click(mut s.sidebar, y - 2) }
             else { begin_drag(mut s, x, y) }

@@ -18,6 +18,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/stats", alias: "/s", hint: "Show token usage and speed" },
         Suggestion { value: "/new", hint: "Start fresh and keep saved chats" },
         Suggestion { value: "/quit", alias: "/q", alternate: "/exit", hint: "Leave Ben" },
+        Suggestion { value: "/settings", hint: "Edit chat and display preferences" },
         Suggestion { value: "/models", args: "[--save]", hint: "Search and select a model" },
         Suggestion { value: "/code", args: "<JavaScript>", hint: "Run a script in code mode" },
         Suggestion { value: "/diff", args: "[--redo]", hint: "Review the last file changes or preview redo" },

@@ -10,6 +10,9 @@ priv struct Settings {
     subagent: bool = false,
     sandbox: bool = false,
     verbose: bool = false,
+    blood_theme: bool = false,
+    reduce_motion: bool = false,
+    no_auto_compact: bool = false,
     effort: str = "",
     system: str = "",
     prompt_file: str = "",
@@ -58,6 +61,10 @@ pub fn configure(mut o: Options, args: Vec<str>) -> str
     o.sandbox = saved.sandbox
     o.verbose = saved.verbose
     o.effort = saved.effort.clone()
+    o.blood_theme = saved.blood_theme
+    o.reduce_motion = saved.reduce_motion
+    o.no_auto_compact = saved.no_auto_compact
+    if !home().is_empty() { apply_panel(mut o, project_preferences()?) }
     if !args.contains("--system-prompt") && !args.contains("--system-prompt-file") {
         o.system = saved.system.clone()
         o.prompt_file = saved.prompt_file.clone()

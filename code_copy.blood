@@ -93,10 +93,7 @@ priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80)
         rendered.push(md_finish(mut md))
         rendered
     }
-    // Keep short prompts compact. A separate heading for multiline prompts
-    // aligns fences and tables and gives snippets the same base as replies.
-    let heading = if source.contains("\n") || !md.snippets.is_empty() { "❯ You\n" } else { "❯ You   " }
-    screen_add(mut s, "user", "$heading$text")
+    screen_add(mut s, "user", "❯ You\n$text")
     let i = s.blocks.len() - 1
     s.blocks[i].source = source.clone()
     s.blocks[i].time = reply_time(seconds)

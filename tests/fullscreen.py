@@ -58,7 +58,7 @@ class FullscreenTest(unittest.TestCase):
         self.tmux("new-session", "-d", "-x", "110", "-y", "35", "-c", fixture["cwd"],
                   "/bin/sh", "-c", script)
         self.addCleanup(self.tmux, "kill-server", check=False)
-        self.wait("Ben", "Tasks", "(?)", "fake" if "--demo" in fixture["args"] else "fixture-model")
+        self.wait("Ben", "Tasks - Settings - Help", "fake" if "--demo" in fixture["args"] else "fixture-model")
         self.assertEqual(self.flags("alternate_on", "bracket_paste_flag"), "11")
 
     def flags(self, *names):
@@ -84,6 +84,78 @@ class FullscreenTest(unittest.TestCase):
                                     "mouse_sgr_flag", "cursor_flag"), "00001")
         self.assertFalse((self.root / "invoked").exists())
         self.assertFalse((self.root / ".ben").exists())
+
+    @unittest.skipUnless(Path("/usr/bin/git").exists(), "requires system Git")
+    def test_git_header_refreshes_at_prompt(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session", color=True)
+        root = Path(fixture["cwd"])
+        def git(*args):
+            subprocess.run(["/usr/bin/git", *args], cwd=root, check=True, capture_output=True,
+                           env=dict(HOME=str(root), PATH="/usr/bin:/bin"))
+        git("init", "-q")
+        git("symbolic-ref", "HEAD", "refs/heads/feature/ui-settings")
+        git("add", "curl")
+        (root / "curl").write_text("changed")
+        (root / "new").write_text("new")
+        self.start(fixture)
+        self.wait("(feature/ui-settings =1!1?1)", "Tasks - Settings - Help")
+        git("add", "curl", "new")
+        self.send("/context\r")
+        self.wait("(feature/ui-settings =2)", absent=("!1?1",))
+        self.quit()
+
+    def test_header_text_controls_without_icons(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session")
+        fixture["env"]["BEN_NO_ICONS"] = "1"
+        self.start(fixture)
+        header = self.wait("Tasks - Settings - Help", absent=("❔", "⚙")).splitlines()[0]
+        for label, pane in [("Settings", "Save to"), ("Help", "Ben help")]:
+            col = header.index(label) + 1
+            self.send(f"\x1b[<0;{col};1M\x1b[<0;{col};1m")
+            self.wait(pane)
+            self.send("\x1b")
+            self.wait("Tasks - Settings - Help", absent=(pane,))
+        self.quit()
+
+    def test_settings_preview_cancel_and_apply(self):
+        self.start()
+        self.send("/settings\r")
+        self.wait("Settings", "Classic", "Effort", "Session")
+        self.send("\x1b[C")
+        self.wait("Blood")
+        self.assertIn("48;5;125", self.tmux("capture-pane", "-ep"))
+        self.send("\x1b")
+        self.wait("fake · default", absent=("Save to",))
+        self.assertNotIn("48;5;125", self.tmux("capture-pane", "-ep"))
+        self.send("/settings\r")
+        self.wait("Classic")
+        self.send(" j \t")
+        self.wait("Blood", "low", "Session")
+        self.send("\r")
+        self.wait("fake · low", absent=("Save to",))
+        self.assertIn("48;5;125", self.tmux("capture-pane", "-ep"))
+        self.quit()
+
+    def test_settings_save_project_and_global(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session")
+        fixture["args"].remove("--no-config")
+        self.start(fixture)
+        self.send("/settings\r")
+        self.wait("Classic")
+        self.send("j \t")
+        self.wait("Project", "low")
+        self.send("\r")
+        self.wait("fixture-model · low", "Project settings saved")
+        self.send("/settings\r")
+        self.wait("Classic")
+        self.send(" \t\t")
+        self.wait("Blood", "Global")
+        self.send("\r")
+        self.wait("Global settings saved")
+        self.assertEqual(len(list((self.root / ".ben/projects").glob("*.json"))), 1)
+        self.assertTrue((self.root / ".ben/settings.json").exists())
+        self.send("/q\r")
+        self.wait("exit-code 0", "restored")
 
     def test_default_chat_streams_markdown_and_restores_terminal(self):
         self.start(terminal.TerminalTest.fixture(self, "--no-session", color=True))
@@ -162,10 +234,10 @@ class FullscreenTest(unittest.TestCase):
         for width in (110, 50):
             self.tmux("resize-window", "-x", str(width), "-y", "35")
             view = self.wait("✦ Ben", "╭─ json", "╭─ ts", "╰─  ⧉", "Demo complete.",
-                             "Done in", "Tasks", "(?)", absent=("Ctrl+Y copy code",))
+                             "Done in", "Tasks", "Help", absent=("Ctrl+Y copy code",))
             self.assertEqual(view.count("⧉"), 4)
             self.assertEqual(view.count("╰─  ⧉"), 2)
-            self.assertRegex(view, r"❯ You   code *\n  ⧉  \d\d:\d\d\n")
+            self.assertRegex(view, r"❯ You *\n  code *\n  ⧉  \d\d:\d\d\n")
             self.assertRegex(view, r"Demo complete\.\n  ⧉  \d\d:\d\d +· +Done in \d+(?:\.\d)?s")
         self.assertEqual(self.flags("mouse_all_flag", "mouse_sgr_flag"), "11")
         self.quit()
@@ -178,10 +250,17 @@ class FullscreenTest(unittest.TestCase):
         self.send("my draft")
         view = self.wait("my draft")
         header = view.splitlines()[0]
-        self.assertIn("(?)", header)
+        self.assertIn("Tasks - Settings - Help", header)
+        settings_x = header.index("Settings") + 1
+        self.send(f"\x1b[<0;{settings_x};1M\x1b[<0;{settings_x};1m")
+        self.wait("Save to", "Classic")
+        self.send("j \r")
+        self.wait("my draft", "fake · low", absent=("Save to",))
+        self.send("!")
+        view = self.wait("my draft!", absent=("Settings applied",))
         for hint in ("Ctrl+O toggle", "PgUp/Dn scroll", "/h help", "Ctrl+T Tasks"):
             self.assertNotIn(hint, view)
-        x = header.index("?") + 1
+        x = header.index("Help") + 1
         self.send(f"\x1b[<0;{x};1M\x1b[<0;{x};1m")
         self.wait("Ben help", "Esc close")
         self.send("\x1b[200~ignored\x1b[201~\x1bOP")

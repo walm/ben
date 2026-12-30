@@ -67,18 +67,29 @@ priv fn shimmer(text: str, ms: u64, enabled: bool) -> str {
     out
 }
 
-priv fn screen_header(s: Screen, width: u64) -> str {
+// Include the separators in the layout so mouse targets follow the labels.
+priv fn header_controls(s: Screen, width: u64) -> (str, str, str) {
+    let help = " Help "
+    let settings = if s.editing && width >= 17 { " Settings -" } else { "" }
+    let free = width.saturating_sub(help.len() + settings.len())
     let running = active_background(s.sidebar)
-    let tasks = if width >= 40 && running > 0 { " $running running   Tasks " }
-        else if width >= 17 { " Tasks " } else { "" }
-    let help = tint(" (?) ", if s.help_open { "1;30;46" } else { "36" }, s.color)
-    if width < 10 { return help }
-    let name = tint(" Ben ", "1;30;46", s.color)
-    let room = width.saturating_sub(10 + tasks.len())
-    let title = fit_row("  ${s.title}", room)
+    let tasks = if free >= 35 && running > 0 { " $running running   Tasks -" }
+        else if free >= 8 { " Tasks -" } else { "" }
+    (tasks, settings, help)
+}
+
+priv fn screen_header(s: Screen, width: u64) -> str {
+    let (tasks, settings, help) = header_controls(s, width)
+    let room = width.saturating_sub(tasks.len() + settings.len() + help.len())
+    let name = if room >= 5 { tint(" Ben ", "1;30;46", s.color) } else { "" }
+    let space = if room >= 5 { room - 5 } else { room }
+    let (branch, used) = git_label(s.git, space.saturating_sub(14), s.color)
+    let title = if used == 0 { fit_row("  ${s.title}", space) } else { fit_path("  ${s.title}", space - used) }
     let left = tint(title, "2", s.color)
     let right = tint(tasks, if s.sidebar.open { "1;30;46" } else { "1;36" }, s.color)
-    "$name$left${std.text.repeat(" ", room - std.text.str_width(title))}$right$help"
+    let preferences = tint(settings, if s.settings.open { "1;30;46" } else { "36" }, s.color)
+    let reference = tint(help, if s.help_open { "1;30;46" } else { "36" }, s.color)
+    "$name$left$branch${std.text.repeat(" ", space - used - std.text.str_width(title))}$right$preferences$reference"
 }
 
 priv fn screen_rule(s: Screen, width: u64) -> str {
@@ -238,8 +249,11 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
         out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")
     }
     out.push("\x1b[${frame.len() + 1};1H\x1b[J$footer")
-    if s.help_open && !asking { overlay_help(mut s, mut out, resized) }
+    if s.settings.open && !asking { overlay_settings(s, mut out) }
+    else if s.help_open && !asking { overlay_help(mut s, mut out, resized) }
     else { out.push("\x1b[?25h") }
     s.previous = move frame
+    let blood = if s.settings.open { s.settings.draft.blood_theme } else { s.blood_theme }
+    if blood && s.color { out = blood_palette(out) }
     std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
 }

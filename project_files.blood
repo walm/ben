@@ -55,17 +55,20 @@ priv fn parse_listing(raw: [u8]) -> Vec<str> needs { std.sys.Fs } {
 
 // Run only the system Git. Explicit arguments and a narrow environment keep
 // the workspace out of command resolution and disable user-supplied monitors.
-priv fn git_listing() -> Option<Vec<str>> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn project_git() -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command("/usr/bin/git")
     let env: Vec<str> = ["PATH=/usr/bin:/bin", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"]
     for key in ["HOME", "XDG_CONFIG_HOME"] {
         if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
     }
     cmd.env = .Some(env)
-    cmd.args = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-        "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."]
+    cmd.args = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
     cmd.timeout_ns = 750_000_000
     cmd.stderr = .Null
+    cmd
+}
+
+priv fn git_output(cmd: std.sys.Command, partial: bool = false) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
     let child = std.sys.spawn_stdin(cmd) ?? return .None
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
@@ -76,12 +79,19 @@ priv fn git_listing() -> Option<Vec<str>> needs { std.sys.Process, std.sys.Env, 
         if n == 0 { break }
         if bytes.len() >= PICKER_BYTES {
             std.sys.PipeChild.abort(move child)
-            return .Some(parse_listing(bytes.view_of()[..PICKER_BYTES]))
+            return if partial { .Some(bytes) } else { .None }
         }
     }
     let exit = std.sys.PipeChild.close_exit(move child) ?? return .None
     if exit != std.sys.Exit.Code(0) { return .None }
-    .Some(parse_listing(bytes.view_of()))
+    .Some(bytes)
+}
+
+priv fn git_listing() -> Option<Vec<str>> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let cmd = project_git()
+    for arg in ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."] { cmd.args.push(arg.clone()) }
+    let bytes = git_output(cmd, true) ?? return .None
+    .Some(parse_listing(bytes.view_of()[..std.num.min(bytes.len(), PICKER_BYTES)]))
 }
 
 // Outside a repository, honor common per-directory ignore rules without

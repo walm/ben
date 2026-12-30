@@ -88,7 +88,7 @@ class CopyTest(unittest.TestCase):
         frame = b""
         deadline = time.monotonic() + 6
         marker = b"\x1b[?1049l" if quitting else b"\x1b[?25h"
-        while marker not in (frame if quitting else frame.partition(b"fixture-model")[2]):
+        while marker not in (frame if quitting else frame.partition(b"ctx ")[2]):
             wait = deadline - time.monotonic()
             if wait <= 0 or not select.select([self.master], [], [], wait)[0]:
                 self.fail(f"Missing {marker!r} after {keys!r} in {frame!r}")

@@ -17,6 +17,8 @@ pub struct Options {
     demo: bool = false,
     worker_job: bool = false,
     verbose: bool = false,
+    blood_theme: bool = false,
+    reduce_motion: bool = false,
     effort: str = "",
     sandbox: bool = false,
     worktree: bool = false,

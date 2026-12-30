@@ -5,6 +5,7 @@ namespace ben
 priv struct EditorUi {
     screen: Screen = Screen {},
     model: str = "",
+    effort: str = "default",
     metrics: Metrics = Metrics {},
     tags: str = "",
     mode: ApprovalMode = .Ask,
@@ -35,7 +36,6 @@ priv fn switch_approval(mode: ApprovalMode) -> ApprovalMode {
 
 priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, std.sys.Fs } {
     let labels: Vec<str> = []
-    if !o.effort.is_empty() { labels.push(o.effort.clone()) }
     if o.sandbox { labels.push("sandbox") }
     if !o.images.is_empty() { labels.push("${o.images.len()} images") }
     if o.code { labels.push("code mode") }
@@ -43,7 +43,7 @@ priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, st
     let servers: Vec<str> = []
     if !o.clean && (try mcp_servers(o.trust)) is .Ok(config) { servers = mcp_names(config) }
     EditorUi {
-        model: visible(o.model).replace("\n", " ").replace("\t", " "),
+        model: display_model(o), effort: display_effort(o),
         tags: std.text.join(labels, " · "),
         mode: approval_mode(o),
         skills: skills(o.trust, o.clean),
@@ -109,6 +109,21 @@ priv fn status_prefix(mode: ApprovalMode, width: u64, color: bool) -> (str, u64)
     ("  $label${tint(" · ", "2", color)}", free - 5)
 }
 
+priv fn display_model(o: Options) -> str {
+    visible(o.model).replace("\n", " ").replace("\t", " ")
+}
+
+priv fn display_effort(o: Options) -> str {
+    if o.effort.is_empty() { "default" } else { o.effort.clone() }
+}
+
+priv fn model_label(model: str, effort: str, width: u64) -> str {
+    let suffix = if std.text.str_width(model) + 3 + effort.len() > width { " $effort" } else { " · $effort" }
+    let room = width.saturating_sub(std.text.str_width(suffix))
+    if room < 5 { return fit_row(model, width) }
+    "${fit_row(model, room)}$suffix"
+}
+
 priv fn status_line(ui: EditorUi, cols: u64) -> str {
     let (mode, width) = status_prefix(ui.mode, cols, ui.color)
     if width == 0 { return mode }
@@ -117,20 +132,21 @@ priv fn status_line(ui: EditorUi, cols: u64) -> str {
         if ui.metrics.maximum { count.push(" / ${count_label(ui.metrics.window)} max") }
         count.push(" (${context_percent(ui.metrics)}%)")
     }
+    let identity = model_label(ui.model, ui.effort, width)
     let rate = if ui.metrics.speed.is_empty() { "—" } else { ui.metrics.speed.clone() }
     let details = "  ·  ctx $count  ·  $rate tok/s"
     if ui.metrics.elapsed_ms > 0 {
         let extra = "  ·  ${ui.metrics.elapsed_ms} ms"
         if !ui.metrics.cost.is_empty() { extra.push("  ·  ${ui.metrics.cost}") }
-        if std.text.str_width(details) + std.text.str_width(extra) + std.text.str_width(ui.model) <= width {
+        if std.text.str_width(details) + std.text.str_width(extra) + std.text.str_width(identity) <= width {
             details.push(extra)
         }
     }
-    let preferred = std.num.min(18, std.text.str_width(ui.model))
+    let preferred = std.text.str_width(identity)
     if width < std.text.str_width(details) + preferred { details = " · ctx $count · $rate tok/s" }
     if width < std.text.str_width(details) + preferred { details = " · ctx $count" }
     if width < std.text.str_width(details) + preferred { details = "" }
-    let model = fit_row(ui.model, width - std.text.str_width(details))
+    let model = identity
     let room = width - std.text.str_width(model)
     let tags = if ui.tags.is_empty() { "" } else { "${ui.tags} " }
     let rest = aligned(details, tags, room)

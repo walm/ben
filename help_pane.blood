@@ -8,6 +8,7 @@ priv struct HelpPane {
     x: u64,
     y: u64,
     top: u64 = 0,
+    padding: bool = false,
     lines: Vec<str> = [],
 }
 
@@ -18,14 +19,15 @@ priv fn help_layout(cols: u64, rows: u64, color: bool) -> HelpPane {
     let lines = body.lines()
     if !lines.is_empty() && lines[0].is_empty() { let _ = lines.try_remove(0) }
     let page = std.num.min(lines.len(), std.num.min(36, rows - if rows >= 12 { 6 } else { 4 }))
-    HelpPane { width, page, lines, x: (cols - width) / 2 + 1, y: (rows - page - 2) / 2 + 1 }
+    let padding = rows >= 8
+    let height = page + if padding { 4 } else { 2 }
+    HelpPane { width, page, lines, padding, x: (cols - width) / 2 + 1, y: (rows - height) / 2 + 1 }
 }
 
-priv fn help_rows(p: HelpPane, color: bool) -> Vec<str> {
+priv fn help_rows(p: HelpPane, color: bool, title: str = " Ben help ", controls: str = "") -> Vec<str> {
     if p.page == 0 { return [fit_row("Ben help · Resize or Esc", p.width)] }
     let total = p.lines.len()
-    let range = if p.width >= 28 { " ${p.top + 1}–${p.top + p.page}/$total " } else { "" }
-    let title = " Ben help "
+    let range = if total > p.page && p.width >= 28 { " ${p.top + 1}–${p.top + p.page}/$total " } else { "" }
     let rule = std.text.repeat("─", p.width.saturating_sub(4 + title.len() + std.text.str_width(range)))
     let rows: Vec<str> = [tint("╭─$title$rule$range─╮", "1;36", color)]
     let thumb = std.num.max(1, p.page * p.page / total)
@@ -33,15 +35,18 @@ priv fn help_rows(p: HelpPane, color: bool) -> Vec<str> {
     let edge = tint("│", "36", color)
     let marker = tint("┃", "1;36", color)
     let fill = "\x1b[48;5;235;38;5;253m"
+    let blank = tint(std.text.repeat(" ", p.width - 2), "48;5;235", color)
+    if p.padding { rows.push("$edge$blank$edge") }
     for i in 0..p.page {
         let row = screen_fit(p.lines[p.top + i], p.width - 4, true, color)
         // Inline styles reset after each command or alias. Reapply the
         // pane's background after those resets, then clear it at the edge.
         let body = if color { "$fill ${row.replace("\x1b[0m", "\x1b[0m$fill")} \x1b[0m" } else { " $row " }
-        if i >= start && i < start + thumb { rows.push("$edge$body$marker") }
+        if total > p.page && i >= start && i < start + thumb { rows.push("$edge$body$marker") }
         else { rows.push("$edge$body$edge") }
     }
-    let hint = if p.width >= 56 { " ↑↓ scroll   PgUp/PgDn   Home/End   Esc close " }
+    if p.padding { rows.push("$edge$blank$edge") }
+    let hint = if !controls.is_empty() { controls.clone() } else if p.width >= 56 { " ↑↓ scroll   PgUp/PgDn   Home/End   Esc close " }
         else if p.width >= 32 { " ↑↓ scroll   Esc close " }
         else { " Esc close " }
     let tail = std.text.repeat("─", p.width.saturating_sub(4 + std.text.str_width(hint)))
@@ -69,7 +74,7 @@ priv fn help_key(mut p: HelpPane, key: str, mouse: bool) -> bool {
             if coords[0] == "64" { p.top = p.top.saturating_sub(3) }
             else if coords[0] == "65" { p.top = std.num.min(last, p.top + 3) }
             else if coords[0] == "0" {
-                return x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.page + 2
+                return x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.page + if p.padding { 4 } else { 2 }
             }
         }
         _ => ()
@@ -110,10 +115,12 @@ priv fn overlay_help(mut s: Screen, mut out: str, resized: bool) {
         next.top = s.help.top * new_end / std.num.max(1, old_end)
         s.help = move next
     }
-    let content = help_rows(s.help, s.color)
-    let x = s.help.x
+    overlay_rows(mut out, s.help.x, s.help.y, help_rows(s.help, s.color))
+}
+
+priv fn overlay_rows(mut out: str, x: u64, y: u64, content: Vec<str>) {
     for i in 0..content.len() {
-        let row = s.help.y + i
+        let row = y + i
         if x <= 5 { out.push("\x1b[$row;${x}H\x1b[2K${content[i]}") }
         else { out.push("\x1b[$row;${x - 1}H ${content[i]} ") }
     }

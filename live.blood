@@ -3,6 +3,8 @@ namespace ben
 // The parent alone owns the terminal. It accepts events only from the child
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
+    model: str = "",
+    effort: str = "default",
     background: Option<str> = .None,
     approved_bash: Option<str> = .None,
     screen: Screen = Screen {},
@@ -191,21 +193,33 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
         else if p.screen.enabled { "$activity · ${ms / 1000}s · Esc stop" }
         else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
-    let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
+    let stacked = false
+    let status = if p.stopped { fit_row(info, width) }
         else {
             let (mode, room) = if f.allow_turn && width >= 32 {
                 (tint("  allow all this prompt · ", "1;33", p.state.markdown.color), width - 26)
             } else { status_prefix(p.mode, width, p.state.markdown.color) }
-            let line = fit_row(info, room)
+            let identity = model_label(p.model, p.effort, room)
+            let used = std.text.str_width(identity) + 3
+            stacked = p.screen.enabled && size.rows >= 9 && used + std.text.str_width(info) > room
+            let prefix = mode.clone()
+            let available = room
+            if stacked || used + 12 <= room {
+                prefix.push(tint(identity, "1;36", p.state.markdown.color))
+                prefix.push(if stacked { "\r\n  " } else { " · " })
+                available = if stacked { width - 2 } else { room - used }
+            }
+            let line = fit_row(info, available)
             if p.screen.enabled && p.animate && p.screen.color && line.starts_with(activity) {
-                "$mode${shimmer(activity, ms, true)}${line[activity.len()..]}"
-            } else { "$mode$line" }
+                "$prefix${shimmer(activity, ms, true)}${line[activity.len()..]}"
+            } else { "$prefix$line" }
         }
     let height = size.rows.to_u64()
     f.draft_cols = width + 1
+    let extra_status = if stacked { 1u64 } else { 0u64 }
     let reserve = if p.screen.enabled { 4u64 } else { 2u64 }
-    let draft = draft_window(f.draft, "› ", width + 1, height.saturating_sub(reserve))
-    let extra = draft.above + draft.below
+    let draft = draft_window(f.draft, "› ", width + 1, height.saturating_sub(reserve + extra_status))
+    let extra = draft.above + draft.below + extra_status
     if p.screen.enabled {
         layout_note(mut p, std.num.max(8, width.saturating_sub(3)))
         let footer = ""
@@ -221,7 +235,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
         }
         let menu = file_panel(f.files, width, height.saturating_sub(6 + extra), p.screen.color)
         for line in menu { footer.push("\r\n$line") }
-        footer.push("\r\n$status\x1b[${menu.len() + 1 + draft.below}A\r\x1b[${draft.cursor}C")
+        footer.push("\r\n$status\x1b[${menu.len() + 1 + draft.below + extra_status}A\r\x1b[${draft.cursor}C")
         return paint_screen(mut p.screen, f.panels, p.jobs, width + 1, height, footer, ms, p.animate)?
     }
     // Reserve the anchor, status and editable draft before allocating job rows.
@@ -499,9 +513,9 @@ priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std
 priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind, bg: Background)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
     fails { std.sys.IoError } {
-    let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode,
+    let p = LivePane { model: display_model(o), effort: display_effort(o), state: StreamState { markdown: markdown_for(o) }, mode,
         screen: std.mem.replace(mut f.screen, Screen {}),
-        animate: std.sys.Env.var_non_empty("BEN_NO_ANIMATION").is_none() }
+        animate: !o.reduce_motion && std.sys.Env.var_non_empty("BEN_NO_ANIMATION").is_none() }
     defer {
         set_mode(mut o, p.mode)
         clear_panel(mut p)
