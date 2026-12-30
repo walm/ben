@@ -145,8 +145,6 @@ EDITOR="code --wait" ben
 
 Save and exit (in Vim, `:wq`) to return to the prompt. Press **Enter** in Ben when ready to send. Exit without saving (`:q!` in Vim) to keep the original draft. Ben passes a private temporary Markdown file to the editor and removes it on return. A failed edit leaves the draft intact. Approval prompts ignore **Ctrl+G**.
 
-After you send a prompt, fullscreen chat renders its Markdown just like a reply. Include a language after the opening fence (for example, `~~~python`) to highlight code. The composer, transcript and full-message copy button retain your original Markdown.
-
 ## While Ben works
 
 Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input.
@@ -204,13 +202,9 @@ Ben stores a snapshot with the message and sends it with subsequent history. Use
 
 ## Markdown in chat
 
-Ben formats model replies and conversation previews automatically in an interactive terminal. Headings, emphasis, links, lists, checkboxes, quotes and pipe tables use a terminal layout. Link destinations stay visible.
+Fullscreen chat formats your prompts and Ben’s replies. Use a language label on fenced code blocks for syntax highlighting. Use `diff` to highlight added and removed lines.
 
-Fenced code keeps its indentation and literal Markdown. A lightweight highlighter uses the language label on the fence. JSON keys, strings, numbers and literals each have a distinct color. Other supported labels include Blood, Bash, JavaScript, TypeScript, Python, Rust, SQL, YAML and TOML. A `diff` fence highlights added and removed lines. Unknown and unlabeled fences stay plain.
-
-The renderer works line by line. Opening words of plain prose can appear immediately. Tables wait for the rows so Ben can size the columns. Set `NO_COLOR=1` to keep the layout without colors or text styles. Use `TERM=dumb` for a plain prompt with the approval mode in the startup banner.
-
-Shell and local script output stay literal. Saved transcripts, redirected output, `-p` and `--json` keep the model's Markdown source.
+Set `NO_COLOR=1` to keep the layout without colors. Shell and local script output stay literal. Saved transcripts, redirected output, `-p` and `--json` preserve the original Markdown.
 
 ## Copy text and code
 

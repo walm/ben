@@ -18,7 +18,7 @@
       <aside>
         <a class="section-title" href="guides.html">Guides</a>
         <nav aria-label="Documentation">
-        {% assign slugs = "getting-started terminal tools code-mode automation integrations isolation reliability development" | split: " " %}
+        {% assign slugs = "getting-started terminal tools code-mode automation integrations isolation reliability" | split: " " %}
         {% for slug in slugs %}
         {% assign source = slug | append: ".md" %}
         {% assign guide = site.pages | where: "path", source | first %}

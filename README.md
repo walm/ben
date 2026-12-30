@@ -14,6 +14,6 @@ Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) 
 
 Try asking **How does Ben decide which actions need approval?** Type `/help` for commands or `/q` to exit. Restart with `./ben` to allow changes.
 
-[Installation and API keys](docs/getting-started.md) · [All guides](docs/README.md)
+[Installation and API keys](docs/getting-started.md) · [All guides](docs/README.md) · [Development](https://github.com/walm/ben/blob/main/DEVELOPMENT.md)
 
 Inspired by [Neo](https://neoharness.dev/) and [Pi](https://github.com/earendil-works/pi/tree/main/packages/codemode).

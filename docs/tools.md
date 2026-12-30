@@ -51,19 +51,13 @@ File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search 
 
 ## Background tools
 
-In fullscreen chat, the agent can request `bash` with `background` set to `true`. The usual Bash permissions, pre-execution hook, environment and sandbox apply. Ben starts an independent process group with no time limit. You can [follow and stop it in Tasks](terminal.md#background-commands).
+In fullscreen chat, ask Ben to run a command in the background, or press **Ctrl+B** while it runs. The usual Bash permissions apply. Background tasks have no time limit. Press **Ctrl+T** to [view or stop tasks](terminal.md#background-commands).
 
-You can also press **Ctrl+B** while Bash runs in the foreground. The command keeps its original start time and output, and the foreground time and output limits end. The hook runs only once. The waiting caller receives a task ID in place of the final Bash result, so a code mode script may continue before its command finishes.
-
-Ben automatically notifies the agent of the exit status of its tasks. Several completions can share one notification. The notification does not include the command output, your draft or queued images. It starts a fresh turn, so a previous **A + Enter** grant has expired. To avoid a loop, the agent cannot request new background tasks during a notification turn. You can still move a running command with **Ctrl+B** yourself.
-
-The agent can call `task_output` with an integer `id` to read the latest 8 KiB of a running job or the last 1 MiB captured from a finished job. Each read returns up to 32,000 bytes. Use `offset` and `limit` to page through the text. A partial response includes the next byte offset. The tool only serves agent-started jobs retained in the current chat’s Tasks list. Retrieved text becomes part of the provider conversation and can be saved in the transcript.
-
-By default the coordinator can make 20 model calls per task. Set `--max-turns N` to change this. See [Trust and execution](isolation.md) for project trust, worktree review, worker depth and parallelism.
+Ben gets a completion notice for tasks it starts and can request their logs. Retrieved output goes to your provider and may be saved in the transcript. Commands you start with `/bg` stay local.
 
 ## Save tool preferences
 
-Run `ben tools` to check active tools. Disabling `files` also disables `codemode`. Enabling `codemode` enables `files`. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
+Run `ben tools` to check active tools. If you see only Bash, run `ben tools enable codemode` to restore file tools and code mode. Disabling `files` also disables `codemode`. Enabling `codemode` enables `files`. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
 
 ```sh
 ben tools enable codemode

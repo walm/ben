@@ -15,7 +15,7 @@
 <span class="muted">╰─</span> `
 
   const sessions = {
-    edit: edit + `<span class="question">Allow once? [y/N] <span class="input"></span></span>
+    edit: edit + `<span class="question">Allow? [y/a/N] <span class="input"></span></span>
 <div class="choices"><button type="button" data-action="allow">Allow</button><button type="button" data-action="deny">Deny</button></div>`,
     review: `<span class="prompt">❯</span> <span class="accent">/review</span> Check the greeting tests in <span class="accent">@test_hello.py</span>
 
@@ -41,9 +41,9 @@ Add a test for the empty string to catch a missing fallback.
     policy.textContent = example === 'review' ? 'read only' : 'ask before changes'
   }
 
-  function answer(allow) {
+  function answer(allow, all = false) {
     const result = allow
-      ? '<span class="plus">Allowed once</span> · Updated hello.py'
+      ? `<span class="plus">${all ? 'Allowed for this prompt' : 'Allowed once'}</span> · Updated hello.py`
       : '<span class="muted">Denied · No files changed</span>'
     transcript.innerHTML = edit + result +
       '\n<div class="choices"><button type="button" data-action="replay">Replay</button></div>'
@@ -64,9 +64,9 @@ Add a test for the empty string to catch a missing fallback.
     if (event.target !== terminal || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
     const key = event.key.toLowerCase()
     const input = transcript.querySelector('.input')
-    if (!input || !['y', 'n', 'enter', 'backspace'].includes(key)) return
+    if (!input || !['y', 'a', 'n', 'enter', 'backspace'].includes(key)) return
     event.preventDefault()
-    if (key === 'enter') answer(input.textContent === 'y')
+    if (key === 'enter') answer(['y', 'a'].includes(input.textContent), input.textContent === 'a')
     else input.textContent = key === 'backspace' ? '' : key
   })
   show('edit')

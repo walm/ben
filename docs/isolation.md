@@ -22,7 +22,7 @@ The hook is a trusted executable specified by an absolute path. Keep it outside 
 ## Try changes in a worktree
 
 ```sh
-ben --worktree --sandbox --files -p "Add tests for the parser"
+ben --worktree --sandbox -p "Add tests for the parser"
 git worktree list
 git -C /path/reported/by/ben status --short
 ```
@@ -33,7 +33,7 @@ Run from a Git repository with a commit. Ben creates a detached worktree at the 
 
 ```sh
 ben --subagents --parallelism 3 --worker-depth 2
-ben --worker-writes --sandbox --files
+ben --worker-writes --sandbox
 ```
 
 - `--subagents` enables read-only workers. Each receives only the assigned task, its own instructions, model/provider settings and its own conversation. Each can make up to five model calls, subject to a lower `--max-turns` value.

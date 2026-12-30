@@ -1,30 +1,20 @@
 # Code mode
 
-Code mode lets a JavaScript function call several tools and filter their output before it reaches the model. For example, a script can scan every file in a directory and return only the three largest filenames and line counts.
-
-Ben embeds [BloodJS](https://github.com/bona-sh/bloodjs/tree/v0.5.1) in the native executable. You can build and run it without Node.js or npm. Write plain JavaScript with `await` and `Promise.all`. Leave out TypeScript annotations and module imports.
+Ben can combine tool calls in JavaScript and send just the results back to the model. Code mode is on by default and needs no Node.js installation.
 
 ## Run a script
 
-Use `ben code` to run a JavaScript function body locally. You can try these examples in the Ben checkout without a provider key. The first finds the pinned compiler version.
+List the directories in your project without contacting a model:
 
 ```sh
-./ben --read-only code 'const file = await tools.read({path: "package.blood"}); return file.split("\n").filter(line => line.includes("toolchain"))'
+ben --read-only code 'return (await tools.list({})).split("\n").filter(name => name.endsWith("/"))'
 ```
 
-For longer scripts use stdin. This one counts the Blood files in the current directory and reads the first two.
-
-```sh
-./ben --read-only code - <<'JS'
-const files = (await tools.list({})).split("\n").filter(f => f.endsWith(".blood"));
-const [a, b] = await Promise.all(files.slice(0, 2).map(path => tools.read({path})));
-text({ files: files.length, firstTwoLengths: [a.length, b.length] });
-JS
-```
+For longer scripts, pipe JavaScript into `ben code -`. Use plain JavaScript with `await`, without imports or TypeScript annotations.
 
 ## Use code mode in chat
 
-Code mode is on by default. Start `ben --no-code-mode` or type `/tools disable codemode` to turn it off. To run one yourself, enter `/code` followed by the JavaScript. Try `/code return ALL_TOOLS` to see the available names and descriptions.
+Type `/code` followed by JavaScript. Try `/code return ALL_TOOLS` to see available tools. To turn code mode off, use `/tools disable codemode` or start `ben --no-code-mode`.
 
 - `await tools.read({path})` and the other listed tools resolve to text or throw on error. Nested calls go through Ben's [normal permission checks](tools.md#review-an-action). Ben handles calls one at a time, including those submitted with `Promise.all`.
 - Only script output and errors return to the model. Use `text(value)`, `console.log` or `return` to select output.

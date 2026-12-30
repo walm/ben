@@ -1,4 +1,4 @@
-# Connecting Ben to external tools and editors
+# Integrations
 
 ## Plugins
 

@@ -7,7 +7,7 @@
 - `ben sessions --all` lists conversations across projects. Resume a session from its project directory.
 - `ben stats` totals recorded usage across saved sessions. Older sessions without usage records are counted separately.
 
-The status line uses the latest completed coordinator request. Context is its input plus output tokens. Speed includes the wait for the first token and any retry delays. It excludes local tool execution. Wider terminals also show elapsed milliseconds and the request's estimated cost when prices are available.
+The token count beside **Done in** covers the whole turn. The status bar shows the latest model request. Context is its input plus output tokens. Speed includes the wait for the first token and any retry delays. It excludes local tool execution. Wider terminals also show elapsed milliseconds and the request's estimated cost when prices are available.
 
 Ben learns the context window from the ChatGPT model catalog when it includes a numeric `context_window`. Run `ben model --list` once to refresh an existing sign-in, then start a chat. Set `--context-window N` to specify or override the window in tokens. Ben warns at 80% and 95%. A dash means the provider hasn't reported a measurement.
 
