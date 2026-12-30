@@ -76,7 +76,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "Copy", hint: "Click below a prompt, Markdown reply or code block to copy its source" },
         Suggestion { value: "Ctrl+Y", hint: "Copy the latest code block" },
         Suggestion { value: "A + Enter", hint: "At approval, allow all for this prompt" },
-        Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline" },
+        Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline (also Ctrl+J)" },
         Suggestion { value: "Shift+Tab", hint: "Cycle ask → auto edits → full" },
         Suggestion { value: "Ctrl+C", hint: "Clear the draft or stop a running turn" },
         Suggestion { value: "Enter", hint: "Queue a follow-up while Ben works" },

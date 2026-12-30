@@ -155,6 +155,22 @@ class FullscreenTest(unittest.TestCase):
         self.quit()
         self.assertEqual(self.flags("mouse_button_flag", "mouse_all_flag"), "00")
 
+    def test_composer_wraps_scrolls_and_edits_visual_rows(self):
+        self.start(color=False)
+        self.tmux("resize-window", "-x", "40", "-y", "20")
+        self.send("a" * 37 + "tail")
+        self.wait("a" * 37, "│ tail")
+        self.send("\x1b\rthree\x1b[13;2ufour\x1b\rfive\x1b\rsix")
+        self.wait("│ tail", "│ three", "│ four", "│ five", "│ six", absent=("a" * 37,))
+        self.send("\x1b[A!")
+        self.wait("│ fiv!e", "│ six")
+        self.send("\x01")
+        self.wait("a" * 37, "│ tail", "│ fiv!e", absent=("│ six",))
+        self.tmux("resize-window", "-x", "60", "-y", "20")
+        self.wait("a" * 37 + "tail", "│ three", "│ six")
+        self.send("\x05\x15")
+        self.quit()
+
     def test_scroll_and_resize_while_editing(self):
         self.start(color=False)
         self.send("long\r")
@@ -201,6 +217,22 @@ class FullscreenTest(unittest.TestCase):
         self.send("\x1b")
         self.wait("draft", absent=("subagent · Inspect parser", "Checked token boundaries"))
         self.send("\x15")
+        self.quit()
+
+    def test_live_followup_keeps_its_five_row_window_when_command_finishes(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session", read_only=False)
+        fixture["env"]["PATH"] += ":/bin:/usr/bin"
+        self.start(fixture)
+        self.send("!for i in {1..300}; do [ -f release ] && break; /bin/sleep .02; done\r")
+        self.wait("Running…")
+        self.send("\x1b[200~hidden-oldest\nsecond\nthird\nfourth\n" + "w" * 107 + "last\x1b[201~")
+        self.wait("Running…", "│ second", "│ third", "│ fourth", "w" * 107, "│ last",
+                  absent=("hidden-oldest",))
+        self.send("\x1b[A!")
+        self.wait("│ wwww!", "│ wlast")
+        (self.root / "release").touch()
+        self.wait("Done in", "fixture-model", "│ wwww!", "│ wlast")
+        self.send("\x05\x15")
         self.quit()
 
     def test_sidebar_keeps_scroll_position_and_draft_as_live_command_finishes(self):

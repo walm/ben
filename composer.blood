@@ -1,0 +1,99 @@
+namespace ben
+
+priv const DRAFT_ROWS: u64 = 5
+
+// Offsets always refer to the unmodified prompt. A soft wrap belongs to
+// the next row; a physical newline belongs to the end of the prior row.
+@derive(Copy)
+priv struct DraftLine {
+    start: u64,
+    end: u64,
+    soft: bool,
+}
+
+priv struct DraftLayout {
+    lines: Vec<DraftLine> = [],
+    active: u64 = 0,
+    column: u64 = 0,
+}
+
+priv fn draft_cells(text: view str) -> u64 {
+    std.num.max(1, std.text.grapheme_width(text))
+}
+
+priv fn draft_layout(c: Composer, cols: u64) -> DraftLayout {
+    let width = std.num.max(1, cols.saturating_sub(3))
+    let layout = DraftLayout {}
+    // Skip earlier logical lines in large pastes. Only retain enough rows
+    // on either side of the cursor to paint a full window or move vertically.
+    let start = c.at
+    for i in 0..DRAFT_ROWS {
+        let prior = c.text[..start].rfind("\n") ?? { start = 0; break }
+        start = prior
+        if i + 1 == DRAFT_ROWS { start += 1 }
+    }
+    let found = false
+    loop {
+        let end = start
+        let used: u64 = 0
+        while end < c.text.len() && c.text.byte(end) != 10 {
+            let next = c.text.next_grapheme(end)
+            let cells = draft_cells(c.text[end..next])
+            if used > 0 && used + cells > width { break }
+            if end < c.at { layout.column = used + cells }
+            used += cells
+            end = next
+        }
+        let soft = end < c.text.len() && c.text.byte(end) != 10
+        if !found && layout.lines.len() == DRAFT_ROWS { let _ = layout.lines.try_remove(0) }
+        if !found && (c.at < end || (c.at == end && !soft)) {
+            found = true
+            layout.active = layout.lines.len()
+            if c.at == start { layout.column = 0 }
+        }
+        layout.lines.push(DraftLine { start, end, soft })
+        if end == c.text.len() || (found && layout.lines.len() >= layout.active + DRAFT_ROWS) { break }
+        start = if soft { end } else { end + 1 }
+    }
+    layout
+}
+
+priv fn draft_vertical(mut c: Composer, up: bool, cols: u64) -> bool {
+    let layout = draft_layout(c, cols)
+    if up && layout.active == 0 { return false }
+    if !up && layout.active + 1 == layout.lines.len() { return false }
+    let line = layout.lines[if up { layout.active - 1 } else { layout.active + 1 }]
+    let at = line.start
+    let used: u64 = 0
+    while at < line.end {
+        let next = c.text.next_grapheme(at)
+        used += draft_cells(c.text[at..next])
+        if used > layout.column || (line.soft && next == line.end) { break }
+        at = next
+    }
+    c.at = at
+    true
+}
+
+priv struct DraftView {
+    body: str = "",
+    cursor: u64 = 0,
+    above: u64 = 0,
+    below: u64 = 0,
+}
+
+priv fn draft_window(c: Composer, prompt: str, cols: u64, room: u64) -> DraftView {
+    if cols <= 3 { return DraftView {} }
+    let layout = draft_layout(c, cols)
+    let height = std.num.min(layout.lines.len(), std.num.max(1, std.num.min(room, DRAFT_ROWS)))
+    let first = std.num.min(layout.active.saturating_sub(height / 2), layout.lines.len() - height)
+    let body = ""
+    for i in first..first + height {
+        let row = layout.lines[i]
+        if i != first { body.push("\r\n") }
+        if row.start == 0 { body.push(prompt) } else { body.push("│ ") }
+        body.push(visible(c.text[row.start..row.end]).replace("\t", "→"))
+    }
+    DraftView { body, cursor: layout.column + 2, above: layout.active - first,
+        below: first + height - layout.active - 1 }
+}

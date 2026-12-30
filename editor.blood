@@ -195,44 +195,11 @@ priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> (str, u64) {
 // Starting at column zero and clearing down also removes a shrinking menu.
 priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64,
     files: FileMenu = FileMenu {}, expand: ExpandHint = ExpandHint {}) -> (str, str) {
-    let (row, cursor) = c.frame(prompt, cols)
-    let out = "\r\x1b[J$row"
-    // Display a bounded window of logical lines. Keep the top row as the
-    // drawing anchor, even when the caret moves across a line boundary.
-    let above: u64 = 0
-    let below: u64 = 0
-    if rows >= 4 && c.text.contains("\n") {
-        let start = (c.text[..c.at].rfind("\n") ?? 0)
-        if c.text[..c.at].contains("\n") { start += 1 }
-        let end = c.at + (c.text[c.at..].find("\n") ?? c.text.len() - c.at)
-        let active = Composer { index: 0, text: c.text[start..end].clone(), at: c.at - start }
-        let (body, position) = active.frame(if start == 0 { prompt.clone() } else { "│ " }, cols)
-        cursor = position
-        out = "\r\x1b[J"
-        let anchor = start
-        while anchor > 0 && above < std.num.min(3, rows - 3) {
-            let prior = try c.text[..anchor - 1].rfind("\n")
-            anchor = if prior is .Ok(i) { i + 1 } else { 0 }
-            above += 1
-        }
-        while anchor < start {
-            let next = anchor + (c.text[anchor..start].find("\n") ?? 0)
-            if anchor == 0 { out.push(prompt) } else { out.push("│ ") }
-            let part = fit_row(visible(c.text[anchor..next]).replace("\t", "→"), cols.saturating_sub(3))
-            out.push("$part\r\n")
-            anchor = next + 1
-        }
-        out.push(body)
-        let tail = end
-        while tail < c.text.len() && above + below < std.num.min(4, rows - 3) {
-            tail += 1
-            let next = tail + (c.text[tail..].find("\n") ?? c.text.len() - tail)
-            let part = fit_row(visible(c.text[tail..next]).replace("\t", "→"), cols.saturating_sub(3))
-            out.push("\r\n│ $part")
-            tail = next
-            below += 1
-        }
-    }
+    let draft = draft_window(c, prompt, cols, rows.saturating_sub(1))
+    let above = draft.above
+    let below = draft.below
+    let cursor = draft.cursor
+    let out = "\r\x1b[J${draft.body}"
     let width = cols.saturating_sub(1)
     if c.text.is_empty() && cols >= 16 {
         let ghost = if cols >= 80 && !(ui.mode is .ReadOnly) {
@@ -372,7 +339,8 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 let _ = fill_match(mut picker, mut c, ui)
                 continue
             }
-            10 | 13 => {
+            10 => { files.open = false; c.insert("\n") }
+            13 => {
                 if file_key(mut files, mut c, "return") { picker = Picker {}; continue }
                 if picker.moved && fill_match(mut picker, mut c, ui) { continue }
                 let (row, _) = c.frame(prompt, cols)
@@ -415,7 +383,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                     if rows > 2 && has_choices(matches, c.text) {
                         move_selection(mut picker, matches.len(), seq == "A")
                     } else {
-                        c.navigate(seq, history)
+                        if !draft_vertical(mut c, seq == "A", cols) { c.navigate(seq, history) }
                         picker = Picker { hidden: true }
                     }
                     continue
@@ -458,6 +426,7 @@ priv struct Followups {
     notice: str = "",
     scroll: u64 = 0,
     page_size: u64 = 1,
+    draft_cols: u64 = 80,
     pending: std.bytes.Bytes = std.bytes.Bytes.new(),
     pasting: bool = false,
 }
@@ -511,6 +480,8 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
         }
     } else if key.starts_with("text:") {
         if f.draft.text.len() + key.len() <= INPUT_BYTES + 5 { f.draft.insert(visible(key[5..])) }
+    } else if key == "A" || key == "B" {
+        let _ = draft_vertical(mut f.draft, key == "A", f.draft_cols)
     } else { f.draft.navigate(key, []) }
     ""
 }
@@ -554,7 +525,8 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             24 => { if !f.approval { stop_selected(bg, screen.sidebar) }; continue }
             25 => { if !f.approval { key = "copy" } else { continue } }
             9 => key = "tab"
-            10 | 13 => key = "return"
+            10 => key = if f.approval { "return" } else { "newline" }
+            13 => key = "return"
             1 => key = "H"
             5 => key = "F"
             8 | 127 => key = "backspace"
@@ -611,8 +583,4 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
     if dirty && !f.approval { refresh_files(mut f.files, f.draft) }
     if promote && response.is_empty() { return ("background", true) }
     (move response, dirty)
-}
-
-priv fn draft_row(f: Followups, width: u64) -> (str, u64) {
-    f.draft.frame("› ", width)
 }

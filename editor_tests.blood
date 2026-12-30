@@ -78,7 +78,7 @@ test "history navigation preserves drafts and avoids adjacent duplicates" {
         std.sys.Stdio.Capture.set_tty(true)
         let history: Vec<str> = ["one", "two"]
         let ui = EditorUi {}
-        std.sys.Stdio.Capture.feed_text("draft\x1b[A\x1b[A\x1b[B\x1b[B\n")
+        std.sys.Stdio.Capture.feed_text("draft\x1b[A\x1b[A\x1b[B\x1b[B\r")
         assert edit_line("» ", mut history, mut ui) == .Some("draft")
         std.sys.Stdio.Capture.feed_text("\x1b[A\r")
         assert edit_line("» ", mut history, mut ui) == .Some("draft")
@@ -220,5 +220,28 @@ test "queued commands cannot dispatch shell or builtins" {
         let _ = busy_key(mut f, "text:$s")
         let _ = busy_key(mut f, "return")
         assert f.queue.is_empty() && f.draft.text == s && !f.notice.is_empty()
+    }
+}
+
+test "draft wrapping keeps wide graphemes, tabs, blank lines and the final caret intact" {
+    let text = "abc猫\té\n\n"
+    let c = Composer { index: 0, at: text.len(), text }
+    let view = draft_window(c, "❯ ", 7, 5)
+    assert view.body == "❯ abc\r\n│ 猫→é\r\n│ \r\n│ "
+    assert view.above == 3 && view.below == 0 && view.cursor == 2
+    c.at = 3
+    let middle = draft_window(c, "❯ ", 7, 2)
+    assert middle.above == 1 && middle.below == 0 && middle.cursor == 2
+    assert c.text == "abc猫\té\n\n"
+}
+
+test "Ctrl J adds a hard break and wrapping adds none to the submitted prompt" {
+    provide { EditorTest } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let history: Vec<str> = []
+        let ui = EditorUi {}
+        let long = std.text.repeat("x", 140)
+        std.sys.Stdio.Capture.feed_text("$long\nnext\r")
+        assert edit_line("❯ ", mut history, mut ui) == .Some("$long\nnext")
     }
 }

@@ -189,23 +189,26 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
                 "$mode${shimmer(activity, ms, true)}${line[activity.len()..]}"
             } else { "$mode$line" }
         }
+    let height = size.rows.to_u64()
+    f.draft_cols = width + 1
+    let reserve = if p.screen.enabled { 4u64 } else { 2u64 }
+    let draft = draft_window(f.draft, "› ", width + 1, height.saturating_sub(reserve))
+    let extra = draft.above + draft.below
     if p.screen.enabled {
-        let rows = size.rows.to_u64()
         layout_note(mut p, std.num.max(8, width.saturating_sub(3)))
-        let (draft, cursor) = draft_row(f, width + 1)
-        let footer = draft
-        let menu = file_panel(f.files, width, rows.saturating_sub(6), p.screen.color)
+        let footer = draft.body.clone()
+        let menu = file_panel(f.files, width, height.saturating_sub(6 + extra), p.screen.color)
         for line in menu { footer.push("\r\n$line") }
-        footer.push("\r\n$status\x1b[${menu.len() + 1}A\r\x1b[${cursor}C")
-        return paint_screen(mut p.screen, f.panels, p.jobs, width + 1, rows, footer, ms, p.animate)?
+        footer.push("\r\n$status\x1b[${menu.len() + 1 + draft.below}A\r\x1b[${draft.cursor}C")
+        return paint_screen(mut p.screen, f.panels, p.jobs, width + 1, height, footer, ms, p.animate)?
     }
-    // Reserve the anchor, status and editable draft. The file picker and
-    // the rolling command view take turns using the remaining rows.
+    // Reserve the anchor, status and editable draft before allocating job rows.
+    let room = height.saturating_sub(3 + extra)
     let panel = ""
     let rows: u64 = 1
     if !f.files.open && !p.jobs.is_empty() {
         layout_note(mut p, width)
-        let heights = panel_heights(p.jobs, size.rows.to_u64() - 3)
+        let heights = panel_heights(p.jobs, room)
         for i in 0..p.jobs.len() {
             let lines = command_panel(p.jobs[i], width, heights[i], p.state.markdown.color, ms)
             for line in lines { panel.push("\r\n$line") }
@@ -214,13 +217,16 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
     }
     panel.push("\r\n$status\r\n")
     if !p.stopped {
-        let (draft, cursor) = draft_row(f, width + 1)
-        panel.push(draft)
-        let lines = file_panel(f.files, width, size.rows.to_u64() - 3, p.state.markdown.color)
+        panel.push(draft.body)
+        let lines = file_panel(f.files, width, room, p.state.markdown.color)
         for line in lines { panel.push("\r\n$line") }
-        // Keep the cursor on the draft so clear_panel can find the anchor.
-        if !lines.is_empty() { panel.push("\x1b[${lines.len()}A") }
-        if !lines.is_empty() || cursor != std.text.str_width(draft) { panel.push("\r\x1b[${cursor}C") }
+        // clear_panel counts up from the caret, not the last painted line.
+        rows += draft.above
+        let back = lines.len() + draft.below
+        if back > 0 { panel.push("\x1b[${back}A") }
+        if back > 0 || extra > 0 || draft.cursor != std.text.str_width(draft.body) {
+            panel.push("\r\x1b[${draft.cursor}C")
+        }
     }
     std.sys.Stdio.write_err_bytes_no_sigpipe(panel)?
     p.panel_rows = rows

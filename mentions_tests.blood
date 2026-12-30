@@ -69,7 +69,7 @@ test "file keys in a single read fill the draft before sending" {
             ("@smp\x1b[D\r", "@smp"),
             ("@doesnotexist\r", "@doesnotexist"),
             ("@smp text\r", "@smp text"),
-            ("@smp\n\n", "@lib/sample.py "),
+            ("@smp\r\r", "@lib/sample.py "),
         ] {
             std.sys.Stdio.Capture.feed_text(keys)
             assert edit_line("❯ ", mut history, mut ui) == .Some(expected.clone())

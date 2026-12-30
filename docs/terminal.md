@@ -124,10 +124,13 @@ Only the selected paths go into your prompt. Ben can inspect the files through i
 
 ## Edit a draft
 
+The composer wraps long lines and grows to five rows, then scrolls to keep the cursor visible. This also works for follow-ups while Ben is busy. Wrapping does not add line breaks to your prompt.
+
 | Key | Action |
 | --- | --- |
 | **Ctrl+G** | Open the draft in your editor. Also works on follow-ups while Ben is busy. |
-| **Alt+Enter** | Insert a newline. **Shift+Enter** also works when your terminal sends a distinct sequence. |
+| **Ctrl+J** or **Alt+Enter** | Insert a newline. **Shift+Enter** also works when your terminal sends a distinct sequence. |
+| **↑** / **↓** | Move through wrapped rows. At the edges, browse prompt history. |
 | **Ctrl+W** | Delete a word. |
 | **Ctrl+U** | Clear text to the left of the cursor. |
 | **Ctrl+C** | Clear an idle draft, or stop the running turn. |
