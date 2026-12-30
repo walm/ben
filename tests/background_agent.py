@@ -35,6 +35,7 @@ def mock_curl():
         message = call("bash", command="bash job.sh", background=True)
     elif last["content"] == "run in foreground":
         message = call("bash", command="bash job.sh")
+        message["content"] = "Running the check."
     elif last["content"] == "chat while running":
         message = dict(role="assistant", content="Still available.")
     elif "Background task #1" in last["content"] or last["content"] == "read local job":
@@ -177,9 +178,14 @@ class BackgroundAgentTest(unittest.TestCase):
         self.send("y\r")
         self.wait("fixture-stdout")
         (self.root / "release").touch()
-        self.wait("Foreground complete.", "tok/s", absent=("Ctrl+B", "Background task #1"))
+        view = self.wait("Foreground complete.", "tok/s", absent=("Ctrl+B", "Background task #1"))
+        for reply in ("Running the check.", "Foreground complete."):
+            self.assertEqual(view.count(reply), 1)
+            self.assertRegex(view.split(reply)[1], r"^\n  ⧉  \d\d:\d\d  ·  Done in ")
         self.quit()
         _, finished = self.requests()
+        for item in finished["messages"]:
+            self.assertTrue({"timestamp", "elapsed_ms", "original_prompt"}.isdisjoint(item))
         result = finished["messages"][-1]
         self.assertEqual(result["tool_call_id"], "bash")
         self.assertIn("fixture-stdout", result["content"])

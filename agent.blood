@@ -153,13 +153,21 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         let prior = context_percent(session.metrics)
         session.record(reply, timer.elapsed_ms(), o)
         let warning = context_warning(prior, session.metrics)
-        if !warning.is_empty() { event(o, "progress", warning) }
         let limit = budget_stop(o, session.totals)
-        if !limit.is_empty() { event(o, "progress", limit) }
         if o.fullscreen && !reply.message.content.is_empty() {
-            reply.message.timestamp = .Some(now_seconds())
-            reply.message.elapsed_ms = .Some(started.elapsed_ms())
+            let timing = ReplyTiming { seconds: now_seconds(), elapsed_ms: .Some(started.elapsed_ms()) }
+            reply.message.timestamp = .Some(timing.seconds)
+            reply.message.elapsed_ms = timing.elapsed_ms
+            // End the text before any tool, approval or warning. The final
+            // answer normally gets its timing from the returned session.
+            if live_chat(o) && (!reply.message.tool_calls.is_empty() ||
+                (reply.streamed && (!warning.is_empty() || !limit.is_empty()))) {
+                let content = if reply.streamed { "" } else { reply.message.content.clone() }
+                send_event(Event { kind: "reply-end", content, timing: .Some(timing) })
+            }
         }
+        if !warning.is_empty() { event(o, "progress", warning) }
+        if !limit.is_empty() { event(o, "progress", limit) }
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {
             checkpoint(mut session)?
@@ -174,7 +182,9 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
             checkpoint(mut session)?
             return problem(limit)
         }
-        if !reply.streamed && !reply.message.content.is_empty() { event(o, "progress", reply.message.content) }
+        if !reply.streamed && !reply.message.content.is_empty() && !(o.fullscreen && live_chat(o)) {
+            event(o, "progress", reply.message.content)
+        }
         execute(o, reply.message.tool_calls, mut session, mut remaining)
         checkpoint(mut session)?
         if interrupted(o) { return problem("Interrupted.") }

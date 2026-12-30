@@ -43,6 +43,8 @@ priv struct Event {
     content: str,
     @std.Json(omit_empty) name: str = "",
     @std.Json(omit_empty) usage: Option<Usage> = .None,
+    // Private fullscreen events only. Public JSON output stays unchanged.
+    @std.Json(omit_empty) timing: Option<ReplyTiming> = .None,
 }
 
 priv fn send_event(record: Event) needs { std.sys.Stdio } {

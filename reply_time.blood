@@ -1,6 +1,6 @@
 namespace ben
 
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct ReplyTiming {
     seconds: u64,
     elapsed_ms: Option<u64> = .None,
