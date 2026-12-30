@@ -59,7 +59,7 @@ In chat, use `/sessions` to list saved conversations and `/resume` to reopen the
 
 Use `/transcript` to find the current chat's JSON file. Edit the array between tasks, keeping tool calls and their results paired in order. Ben checks edits before the next task and never replays saved calls. See [Recovery and local data](reliability.md#reliability-and-local-data) for checkpoint and rollback behavior.
 
-Fullscreen chat records an optional `timestamp` on assistant replies in Unix seconds. Ben uses it to display local time on resume and leaves it out of model requests.
+Fullscreen chat records an optional `timestamp` in Unix seconds on prompts and replies. The reply’s `elapsed_ms` measures time since the turn started. If trimming whitespace or expanding a skill changes a prompt, `original_prompt` preserves what you typed for display and copying. Ben excludes these three fields from model requests.
 
 Ben stores completed rounds in plaintext under `~/.ben/sessions/`. These files contain prompts, replies and tool results. For ChatGPT they can also include encrypted reasoning items for replay. Rich chat saves up to 100 recent inputs per project in `history.json` for arrow-key recall.
 

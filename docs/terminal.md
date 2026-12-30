@@ -12,7 +12,7 @@ On an interactive terminal, Ben keeps your draft and status bar at the bottom of
 | **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
 | **Ctrl+O** | Expand or collapse the latest saved panel in place. |
 | **Drag** | Select visible text in the conversation or task output. Release to copy it. |
-| **⧉** or **Copy** | Click below a reply for the full Markdown or below a code block for just the code. |
+| **⧉** or **Copy** | Copy the original prompt, a full Markdown reply or just one code block. |
 | **Ctrl+Y** | Copy the latest completed code block. |
 | **Ctrl+B** | Move a running Bash command to Tasks and keep chatting. |
 | **Ctrl+T** or `/tasks` | Open or close Tasks. You can also click **Tasks** in the header. |
@@ -22,6 +22,14 @@ On an interactive terminal, Ben keeps your draft and status bar at the bottom of
 Tasks shows live commands and subagents, plus the eight most recent completed jobs. Select a row with **↑/↓** or a click. Use **PgUp/PgDn** or the wheel over the sidebar to scroll the selected preview. It holds up to the last 8 KiB per task. The sidebar fills the transcript area on narrow terminals. Your draft stays available.
 
 Use `ben --inline` for the original scrolling interface. It keeps output in terminal history and offers a temporary **Ctrl+O** hint after a collapsed panel. **PgUp** opens the recent output viewer there. Piped input, redirected output and `TERM=dumb` keep their plain behavior.
+
+## Restart after an update
+
+After installing a new version, type `/restart` at the chat prompt. Ben loads the executable from disk in the same terminal and reopens this conversation, even if another chat was saved more recently. It keeps the current approval mode and reuses the launch options. It skips one-time actions such as attaching an image or creating a worktree.
+
+If background tasks are running, Ben asks before stopping them. Press **Enter** or **Esc** to cancel and keep them running. Type **y** and press **Enter** to stop all of them and restart. This question also appears in Full mode.
+
+Only saved conversation history carries over. Copy any task output you need first. With `--demo` or `--no-session`, Ben keeps the current chat open because there is no saved transcript to resume.
 
 ## Background commands
 
@@ -201,11 +209,13 @@ Shell and local script output stay literal. Saved transcripts, redirected output
 
 In fullscreen chat, drag across text and release the mouse button to copy the selection. Ben holds the visible lines steady while you select, even if a reply is streaming. To use your terminal’s own selection controls, start Ben with `BEN_NO_MOUSE=1 ben`.
 
-Click **⧉** below a completed reply to copy the raw Markdown, including headings, links, code fences and the original spacing. A dimmed clock beside it shows when Ben finished the reply, in local time. Reopening a conversation with `/resume` keeps the original time. Older replies without a saved time still have a copy button.
+Click **⧉** below your message to copy the original prompt, including tabs, line breaks and any skill command you typed. Below Ben’s reply, the same button copies the raw Markdown with its headings, links and code fences.
+
+The dimmed time beside each button shows when you sent the prompt or Ben finished the reply, in local time. **Done in 2s** shows elapsed time from the start of the turn, including tool calls. Saved times survive `/resume` and `/restart`. Older messages without timing information still have a copy button.
 
 Click **⧉** on a code block’s bottom border to copy just that block, including lines outside the viewport. **Ctrl+Y** copies the latest completed code block, even with the mouse disabled. Both preserve indentation and tabs and omit the fences, colors and line wrapping. Your draft stays in place. To try both actions offline, run `ben --demo` and type `code`.
 
-Copy buttons turn from gray to cyan on hover in color terminals that report pointer movement. Ben shows **Copy** in place of **⧉** on the Linux console and in non-UTF-8 locales. If the icon appears as an empty box, run `BEN_NO_ICONS=1 ben` to use text labels.
+Copy buttons match the dimmed completion text and turn cyan on hover in color terminals that report pointer movement. Ben shows **Copy** in place of **⧉** on the Linux console and in non-UTF-8 locales. If the icon appears as an empty box, run `BEN_NO_ICONS=1 ben` to use text labels.
 
 Ben uses `pbcopy` on macOS and looks for `wl-copy`, `xclip` or `xsel` on Linux. Over SSH or when a local helper is unavailable, Ben sends a clipboard request to the terminal using OSC 52. This requires terminal support and accepts up to 72 KiB per copy. The terminal may ask for permission or ignore the request. Set `BEN_CLIPBOARD=osc52` to always use this method.
 
