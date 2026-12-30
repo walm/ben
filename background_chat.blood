@@ -43,10 +43,11 @@ priv fn start_background(bg: Background, mut side: Sidebar, o: Options, command:
     let cmd = bash_command(command, o) ?? return problem("Unable to prepare Bash. Check your sandbox settings.")
     side.serial += 1
     let id = side.serial
-    if bg.requests.send(BackgroundRequest { id, command: .Some(move cmd) }).is_err() {
+    if bg.requests.send(BackgroundRequest { id, command: .Some(move cmd), keep_log: agent }).is_err() {
         return problem("Background worker is unavailable.")
     }
-    let title = "#$id · ${task_label(command)}"
+    let label = if agent { "Agent" } else { "Bash" }
+    let title = "#$id $label · ${task_label(command)}"
     side.recent.push(TaskPreview { title, id, agent, status: "", failed: false })
     side.selected = side.recent.len() - 1
     side.open = true

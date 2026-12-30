@@ -1,0 +1,71 @@
+namespace ben
+
+test "agent logs are paged by byte offset without splitting UTF-8 output" {
+    let side = Sidebar {}
+    side.recent.push(TaskPreview {
+        title: "build", id: 2, agent: true, failed: false,
+        status: "Done in 0.3s", output: "tail", log: "abc猫tail",
+    })
+    let head = read_task_output(side, r#"{"id":2,"limit":5}"#)
+    assert head.ok && head.content.contains("next offset 3") && head.content.ends_with("\nabc")
+    let tail = read_task_output(side, r#"{"id":2,"offset":3}"#)
+    assert tail.ok && tail.content.ends_with("\n猫tail") && !tail.content.contains("next offset")
+    assert !read_task_output(side, r#"{"id":2,"offset":11}"#).ok
+    assert !read_task_output(side, r#"{"id":0}"#).ok
+    assert !read_task_output(side, r#"{"id":"2"}"#).ok
+    side.recent[0].log = std.text.repeat("x", 40000)
+    let page = read_task_output(side, r#"{"id":2,"limit":9999999}"#)
+    assert page.content.contains("next offset 32000") && page.content.len() < 33000
+}
+
+test "background updates coalesce, notify once and never expose local task output" {
+    let bg = open_background()
+    defer close_background(move bg)
+    let side = Sidebar { serial: 2 }
+    side.recent.push(TaskPreview { title: "private", id: 1, status: "", failed: false })
+    side.recent.push(TaskPreview { title: "tests", id: 2, agent: true, status: "", failed: false })
+    publish(bg, BackgroundUpdate { id: 1, output: "private", status: "Stopped" })
+    publish(bg, BackgroundUpdate { id: 2, output: "first" })
+    publish(bg, BackgroundUpdate { id: 2, output: "next" })
+    assert refresh_background(bg, mut side)
+    assert active_background(side) == 1 && !has_notification(side)
+    assert !read_task_output(side, r#"{"id":1}"#).ok
+    assert read_task_output(side, r#"{"id":2}"#).content.ends_with("\nnext")
+    publish(bg, BackgroundUpdate { id: 2, output: "partial", log: "complete", status: "Exit 7", failed: true })
+    assert refresh_background(bg, mut side) && has_notification(side)
+    let note = take_notifications(mut side)
+    assert note == "Background task #2 finished · Exit 7"
+    assert !has_notification(side) && take_notifications(mut side).is_empty()
+    assert read_task_output(side, r#"{"id":2}"#).content.ends_with("\ncomplete")
+    forget_agent_jobs(bg, mut side)
+    assert !read_task_output(side, r#"{"id":2}"#).ok && side.serial == 2
+}
+
+test "running tasks survive completed task eviction and clearing the transcript" {
+    let screen = Screen {}
+    screen.sidebar.recent.push(TaskPreview { id: 1, title: "watch", status: "", failed: false })
+    screen.sidebar.serial = 1
+    for i in 0..15 {
+        save_task(mut screen.sidebar, CommandPanel { title: "test $i", status: "Done" })
+    }
+    assert screen.sidebar.recent.len() == 9 && screen.sidebar.recent[0].id == 1
+    clear_screen_history(mut screen)
+    assert screen.sidebar.serial == 1 && active_background(screen.sidebar) == 1
+    assert screen.sidebar.recent.len() == 1
+}
+
+test "background Bash uses Bash permissions and only fullscreen agent turns can start jobs" {
+    assert !auto_allows(.Ask, "background") && !auto_allows(.Auto, "background")
+    assert !auto_allows(.ReadOnly, "background") && auto_allows(.Full, "background")
+    let preview = approval_preview("background", "echo 1\necho 2", 75, false)
+    assert preview.contains("Background Bash") && preview.contains("echo 2")
+    let o = Options { fullscreen: true }
+    assert local_tools(o)[0].parameters.contains("background")
+    assert offered(local_tools(o), "task_output")
+    o.notification = true
+    assert !local_tools(o)[0].parameters.contains("background")
+    assert offered(local_tools(o), "task_output")
+    o.read_only = true
+    assert !offered(local_tools(o), "task_output") && !offered(local_tools(o), "bash")
+    assert !offered(local_tools(Options {}), "task_output")
+}

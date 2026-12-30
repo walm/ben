@@ -39,6 +39,10 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
     chat_print(mut screen, "  Resumed $n messages")
     for msg in session.messages {
         if msg.role == "user" {
+            if msg.content.starts_with("[Ben task notification]\n") {
+                chat_print(mut screen, visible(msg.content), "tool")
+                continue
+            }
             if screen.enabled { screen_add(mut screen, "user", visible(msg.content)) }
             else { std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}") }
             if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
@@ -321,7 +325,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
         let raw = if notifying {
             let notes = take_notifications(mut pending.screen.sidebar)
             screen_add(mut pending.screen, "tool", notes)
-            "[Ben task notification]\n$notes\nUse task_output to review results if needed. This is an automatic update to the original request."
+            "[Ben task notification]\n$notes\nReview results with task_output as needed. Report on the original request. If the user stopped a task, leave it stopped."
         } else if !pending.queue.is_empty() {
             let item = pending.queue.try_remove(0) ?? break
             if !fullscreen { std.sys.Stdio.eprintln("$prompt${visible(item)}") }

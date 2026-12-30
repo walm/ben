@@ -438,6 +438,7 @@ priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std
     if pending is .Some(command) {
         let result = if o.notification { problem("A notification cannot launch another background task.") }
             else { start_background(bg, mut p.screen.sidebar, o, command, true) }
+        p.command_shown = true
         let label = if result.ok { "Background task #${p.screen.sidebar.serial} queued · Ctrl+T Tasks" }
             else { visible(result.content) }
         screen_add(mut p.screen, if result.ok { "tool" } else { "error" }, label)
