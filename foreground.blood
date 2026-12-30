@@ -33,20 +33,61 @@ priv fn poll_foreground(mut job: BackgroundJob, mut panel: CommandPanel, o: Opti
     }
 }
 
-priv fn advance_foreground(mut current: Option<BackgroundJob>, mut p: LivePane, mut f: Followups,
-    o: Options, mut child: std.sys.PipeChild, ms: u64) -> bool
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Tty } fails { std.sys.IoError } {
-    let .Some(job) = std.mem.replace(mut current, .None) else { return false }
-    let (done, busy) = poll_foreground(mut job, mut p.jobs[0], o)
-    if move done is .Some(result) {
-        abort_job(move job)
-        if f.notice == TASKS_FULL { f.notice = "" }
-        live_event(mut p, mut f, Event { kind: "command-end", content: bash_detail(result) }, o, ms)
-        child.write_all("${std.json.encode(result)}\n")?
-        return false
+priv fn advance_foreground(mut current: Option<BackgroundJob>, mut panel: CommandPanel, o: Options) -> (Option<Outcome>, bool)
+    needs { std.sys.Process, std.sys.Clock } {
+    let .Some(job) = std.mem.replace(mut current, .None) else { return (.None, false) }
+    let (done, busy) = poll_foreground(mut job, mut panel, o)
+    if done.is_some() { abort_job(move job) }
+    else { abort_foreground(std.mem.replace(mut current, .Some(move job))) }
+    (move done, busy)
+}
+
+priv struct EditingJob {
+    current: Option<BackgroundJob>,
+    panel: CommandPanel,
+    result: Option<Outcome> = .None,
+    finished: u64 = 0,
+}
+
+// An external editor temporarily owns the terminal. Keep draining Bash
+// and enforcing its limits, but hold the tool reply until chat resumes.
+priv fn edit_during_bash(mut current: Option<BackgroundJob>, mut p: LivePane, mut f: Followups,
+    stdin: std.os.Fd, saved: std.sys.TtyMode, o: Options, timer: std.time.Timer) -> (Option<Outcome>, u64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let closed = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move closed)
+    let state = std.sync.Mutex.new(EditingJob {
+        current: std.mem.replace(mut current, .None),
+        panel: std.mem.replace(mut p.jobs[0], CommandPanel {}),
+    })
+    let edit = scope {
+        let worker = fork {
+            state.with { mut s =>
+                loop {
+                    let (result, busy) = advance_foreground(mut s.current, mut s.panel, o)
+                    if result.is_some() {
+                        s.result = move result
+                        s.finished = timer.elapsed_ms()
+                        break
+                    }
+                    if closed.wait_timeout(if busy { 0 } else { 25_000_000 }) { break }
+                }
+            }
+        }
+        let result = try open_editor(stdin, saved, mut f.draft, mut p.screen)
+        closed.notify_all()
+        std.tasks.Task.join_ok(move worker)
+        move result
     }
-    abort_foreground(std.mem.replace(mut current, .Some(move job)))
-    busy
+    let next = std.sync.Mutex.into_inner(move state)
+    abort_foreground(std.mem.replace(mut current, move next.current))
+    p.jobs[0] = move next.panel
+    match move edit {
+        .Ok(notice) => f.notice = move notice
+        .Err(e) => fail e
+    }
+    (move next.result, next.finished)
 }
 
 priv fn promote_foreground(mut current: Option<BackgroundJob>, mut p: LivePane, mut f: Followups,

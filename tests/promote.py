@@ -24,6 +24,7 @@ class PromoteTest(unittest.TestCase):
             self, "--no-session", "--code-mode", read_only=False, parts=("Chat replied.",))
         fixture["env"]["PATH"] += ":/bin:/usr/bin"
         root = Path(fixture["cwd"])
+        fixture["env"]["EDITOR"] = str(root / "editor")
         hook = root / "before"
         hook.write_text('#!/bin/sh\ncat >> hooks\necho >> hooks\n')
         hook.chmod(0o700)
@@ -88,6 +89,47 @@ class PromoteTest(unittest.TestCase):
         self.assert_reaped(pids)
         self.quit()
         self.assertFalse((self.root / "provider").exists())
+
+    def test_external_editor_keeps_draining_and_can_return_to_a_live_command(self):
+        editor = self.root / "editor"
+        editor.write_text(
+            '#!/bin/sh\n: > release\n'
+            'for i in $(seq 1 200); do\n'
+            '  if [ -f produced ]; then echo "edited draft" > "$1"; exit 0; fi\n'
+            '  sleep .01\ndone\nexit 1\n')
+        editor.chmod(0o700)
+        (self.root / "writer").write_text(
+            'echo waiting\nwhile [ ! -f release ]; do sleep .02; done\n'
+            'printf "%0256d\\n" {1..1000}\necho drained\n: > produced\n'
+            'while [ ! -f finish ]; do sleep .02; done\necho finished\n')
+        self.addCleanup((self.root / "finish").touch)
+        self.send("!bash writer\r")
+        self.wait("Ctrl+B", "waiting")
+        self.send("\x07")
+        self.wait("edited draft", "Ctrl+B", "drained")
+        self.send("\x02")
+        self.wait("edited draft", "Ctrl+X", "drained")
+        (self.root / "finish").touch()
+        self.wait("edited draft", "Done in", "finished")
+        self.send("\x15")
+        self.quit()
+
+    def test_foreground_output_limit_is_lifted_only_after_handoff(self):
+        (self.root / "noisy").write_text(
+            'echo ready\nwhile [ ! -f release ]; do sleep .02; done\n'
+            'printf "%0256d\\n" {1..5000}\necho all-done\n')
+        self.send("!bash noisy\r")
+        self.wait("ready", "Ctrl+B")
+        (self.root / "release").touch()
+        self.wait("Bash stopped after 1 MiB.", "fixture-model")
+        (self.root / "release").unlink()
+        self.send("!bash noisy\r")
+        self.wait("ready", "Ctrl+B")
+        self.send("\x02")
+        self.wait("Ctrl+X", "fixture-model")
+        (self.root / "release").touch()
+        self.wait("Done in", "all-done")
+        self.quit()
 
     def test_pasted_ctrl_b_does_not_detach_and_ctrl_c_still_interrupts(self):
         self.send("\x02")  # Idle input must not affect the next foreground job.

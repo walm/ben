@@ -453,7 +453,7 @@ priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std
 }
 
 priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind, bg: Background)
-    -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
+    -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode,
         screen: std.mem.replace(mut f.screen, Screen {}),
@@ -487,6 +487,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     let start: u64 = 0
     loop {
         let now = timer.elapsed_ms()
+        let completed: Option<Outcome> = .None
+        let finished = now
         if p.stopped && now >= deadline { fail std.sys.io(.TimedOut, "Interrupted turn") }
         if !p.stopped && (f.pending.len() > 0 || input_ready(0)?) {
             if f.approval && p.screen.enabled {
@@ -519,7 +521,11 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 promote_foreground(mut current, mut p, mut f, bg, kind is .Prompt, mut child)?
             } else if action == "editor" {
                 clear_panel(mut p)
-                f.notice = open_editor(stdin, saved, mut f.draft, mut p.screen)?
+                if current.is_some() {
+                    let (result, ms) = edit_during_bash(mut current, mut p, mut f, stdin, saved, o, timer)?
+                    completed = move result
+                    finished = ms
+                } else { f.notice = open_editor(stdin, saved, mut f.draft, mut p.screen)? }
                 p.paste = true
             } else if action == "allow-turn" {
                 // Keep this grant local to this one child. Never persist it in
@@ -531,7 +537,19 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             }
             paint = 0
         }
-        let busy = advance_foreground(mut current, mut p, mut f, o, mut child, now)?
+        let busy = false
+        if current.is_some() {
+            let (done, more) = advance_foreground(mut current, mut p.jobs[0], o)
+            completed = move done
+            finished = timer.elapsed_ms()
+            busy = more
+        }
+        if move completed is .Some(result) {
+            if f.notice == TASKS_FULL { f.notice = "" }
+            live_event(mut p, mut f, Event { kind: "command-end", content: bash_detail(result) }, o, finished)
+            child.write_all("${std.json.encode(result)}\n")?
+            paint = 0
+        }
         if now >= paint {
             let _ = refresh_background(bg, mut p.screen.sidebar)
             draw_panel(mut p, mut f, stdin, now, current.is_some())?
@@ -636,7 +654,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
 }
 
 priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, bg: Background, kind: TurnKind = .Prompt) -> Outcome
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs }
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
