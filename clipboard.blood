@@ -1,0 +1,75 @@
+namespace ben
+
+// Only the terminal handles explicit copy actions. Pass the selected text
+// verbatim through stdin, never through argv, a shell, or a temporary file.
+priv fn clipboard_pipe(program: str, move args: Vec<str>, text: str)
+    -> bool needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    let env: Vec<str> = if program == "/usr/bin/pbcopy" { ["LC_ALL=en_US.UTF-8"] } else { ["LC_ALL=C.UTF-8"] }
+    for key in ["HOME", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(move env)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 1_000_000_000
+    let child = std.sys.spawn_stdin(cmd) ?? return false
+    if (try child.write_all(text)).is_err() {
+        std.sys.PipeChild.abort(move child)
+        return false
+    }
+    let out = std.sys.PipeChild.close(move child) ?? return false
+    out.status == std.sys.Exit.Code(0)
+}
+
+priv fn local_clipboard(text: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    if std.os.target() is .MacOs { return clipboard_pipe("/usr/bin/pbcopy", [], text) }
+    if !(std.os.target() is .Linux) { return false }
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some()
+        && clipboard_pipe("/usr/bin/wl-copy", ["--type", "text/plain;charset=utf-8"], text) {
+        return true
+    }
+    if std.sys.Env.var_non_empty("DISPLAY").is_none() { return false }
+    clipboard_pipe("/usr/bin/xclip", ["-selection", "clipboard", "-in"], text)
+        || clipboard_pipe("/usr/bin/xsel", ["--clipboard", "--input"], text)
+}
+
+priv fn write_clipboard(text: str) -> str needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if text.is_empty() { return "Nothing to copy" }
+    if !std.sys.Stdio.is_tty(2) { return "Clipboard unavailable" }
+    let remote = std.sys.Env.var_non_empty("SSH_CONNECTION").is_some()
+        || std.sys.Env.var_non_empty("SSH_CLIENT").is_some() || std.sys.Env.var_non_empty("SSH_TTY").is_some()
+    if !remote && std.sys.Env.var("BEN_CLIPBOARD") != .Some("osc52") && local_clipboard(text) {
+        return "Copied"
+    }
+    // OSC 52 has no acknowledgement. Keep the entire sequence below 100 kB
+    // after encoding, and never replace the clipboard with a partial copy.
+    if text.len() > 72 * 1024 { return "Too large for terminal clipboard (72 KiB max)" }
+    let data = std.enc.base64_str(text, .Standard)
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b]52;c;$data\x07") ?? return "Clipboard unavailable"
+    "Sent to terminal clipboard"
+}
+
+test "clipboard sends unwrapped UTF-8 bytes in one terminal request" {
+    let env = std.sys.EnvMap.from([("BEN_CLIPBOARD", "osc52")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.set_tty(true)
+        assert write_clipboard("  \"猫\"\n\t✓") == "Sent to terminal clipboard"
+        assert std.sys.Stdio.Capture.stderr_text()? == "\x1b]52;c;ICAi54yrIgoJ4pyT\x07"
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "clipboard rejects empty and oversized terminal writes without clearing prior content" {
+    let env = std.sys.EnvMap.from([("SSH_CONNECTION", "remote")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, std.sys.Process.Test } {
+        assert write_clipboard("redirected") == "Clipboard unavailable"
+        std.sys.Stdio.Capture.set_tty(true)
+        assert write_clipboard("") == "Nothing to copy"
+        assert write_clipboard(std.text.repeat("x", 72 * 1024 + 1)).starts_with("Too large")
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert write_clipboard("ok\x1b]52;c;AA==\x07") == "Sent to terminal clipboard"
+        assert std.sys.Stdio.Capture.stderr_text()? == "\x1b]52;c;b2sbXTUyO2M7QUE9PQc=\x07"
+    }
+}
