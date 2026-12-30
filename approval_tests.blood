@@ -34,6 +34,8 @@ test "file approval decodes exact replacement blocks and sanitizes their control
 
 test "approval shortcuts describe what Enter will do and return to the answer" {
     let initial = approval_input(79, "", false)
+    assert initial.contains("a + Enter") && initial.contains("Allow all for prompt")
+    assert approval_input(79, "a", false).contains("Allow all for this prompt")
     assert initial.contains("Allow once? [y/N]") && initial.contains("Enter  Deny")
     let typed = approval_input(79, "y", false)
     assert typed.contains("Enter  Allow") && !typed.contains("Enter  Deny")
@@ -43,6 +45,17 @@ test "approval shortcuts describe what Enter will do and return to the answer" {
     assert approval_input(30, "yes", false).contains("Enter to allow")
     assert !approval_input(12, "", false).contains("\n")
     assert approval_decision("deny", false).contains("Denied")
+}
+
+test "a grant for one prompt requires an explicit approval submission" {
+    let f = Followups {}
+    for answer in ["a", "all", "almost", "aa", ""] {
+        f.approval = true
+        assert busy_key(mut f, "text:$answer") == ""
+        let expected = if answer == "a" || answer == "all" { "allow-turn" } else { "deny" }
+        assert busy_key(mut f, "return") == expected
+        assert !f.approval && f.consent.is_empty()
+    }
 }
 
 test "Auto approves native mutations but still prompts for Bash inside and outside code mode" {

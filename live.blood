@@ -159,6 +159,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
+        else if f.allow_turn { "$activity · ${ms / 1000}s · Allow all for this prompt · Esc stop" }
         else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
@@ -394,6 +395,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         f.recent = if p.had_panels { std.mem.replace(mut p.scrollback, "") } else { "" }
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
         f.approval = false
+        f.allow_turn = false
         f.consent = ""
         f.scroll = 0
     }
@@ -427,6 +429,11 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 clear_panel(mut p)
                 f.notice = external_editor(stdin, saved, mut f.draft)?
                 p.paste = true
+            } else if action == "allow-turn" {
+                // Keep this grant local to this one child. Never persist it in
+                // Options, forward it to workers, or carry it into the queue.
+                f.allow_turn = !(p.mode is .ReadOnly)
+                child.write_all(if f.allow_turn { "allow\n" } else { "deny\n" })?
             } else if !action.is_empty() {
                 child.write_all("$action\n")?
             }
@@ -466,7 +473,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 // child. Consume type-ahead as a draft before *showing* the
                 // confirmation. Only subsequent keystrokes can approve it.
                 if msg.kind == "approval" {
-                    let automatic = auto_allows(p.mode, msg.name)
+                    let automatic = auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))
                     while input_ready(0)? {
                         if poll_keys(mut f, mut p.mode)? == "cancel" {
                             child.close_stdin()
@@ -479,7 +486,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     if p.stopped { continue }
                     // A request that needed approval still gets its own
                     // decision, even if Shift+Tab arrived with type-ahead.
-                    if automatic && auto_allows(p.mode, msg.name) {
+                    if automatic && (auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))) {
                         child.write_all("allow\n")?
                         paint = 0
                         continue

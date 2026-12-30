@@ -402,6 +402,7 @@ priv struct Followups {
     draft: Composer = Composer { index: 0 },
     files: FileMenu = FileMenu {},
     approval: bool = false,
+    allow_turn: bool = false,
     consent: str = "",
     notice: str = "",
     scroll: u64 = 0,
@@ -416,8 +417,10 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
     if f.approval {
         if key == "return" {
             let yes = approval_yes(f.consent)
+            let all = approval_all(f.consent)
             f.consent = ""
             f.approval = false
+            if all { return "allow-turn" }
             return if yes { "allow" } else { "deny" }
         }
         if key == "backspace" { f.consent = "" }
@@ -520,6 +523,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode) -> str needs { std.s
         }
         if key == "shift-tab" {
             if f.scroll == 0 {
+                f.allow_turn = false
                 mode = switch_approval(mode)
                 f.notice = ""
             }
