@@ -45,7 +45,15 @@ The same rules apply to [code mode](code-mode.md). Read-only sessions stay locke
 
 Read operations run without confirmation and can send workspace text to the provider. File tools reject absolute paths, parent traversal, symbolic links, special files and selected sensitive paths such as `.git`, `.ben`, `auth.json` and `.env`. These checks do not provide OS isolation.
 
-File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search skips common dependency and build directories. Bash stops after 60 seconds or 1 MiB of output. Results sent to the model are limited to about 32 KiB per tool.
+File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search skips common dependency and build directories. Foreground Bash stops after 60 seconds or 1 MiB of output. Results sent to the model are limited to about 32 KiB per tool.
+
+## Background tools
+
+In fullscreen chat, the agent can request `bash` with `background` set to `true`. The usual Bash permissions, pre-execution hook, environment and sandbox apply. Ben starts an independent process group with no time limit. You can [follow and stop it in Tasks](terminal.md#background-commands).
+
+Ben returns a task ID and automatically notifies the agent of the exit status. Several completions can share one notification. The notification does not include the command output, your draft or queued images. It starts a fresh turn, so a previous **A + Enter** grant has expired. To avoid a loop, notification turns cannot launch more background tasks.
+
+The agent can call `task_output` with an integer `id` to read the latest 8 KiB of a running job or the last 1 MiB captured from a finished job. Each read returns up to 32,000 bytes. Use `offset` and `limit` to page through the text. A partial response includes the next byte offset. The tool only serves agent-started jobs retained in the current chat’s Tasks list. Retrieved text becomes part of the provider conversation and can be saved in the transcript.
 
 By default the coordinator can make 20 model calls per task. Set `--max-turns N` to change this. See [Trust and execution](isolation.md) for project trust, worktree review, worker depth and parallelism.
 
