@@ -69,6 +69,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "@", hint: "Files · ↑↓ select · Tab/Enter insert · Esc close" },
         Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
         Suggestion { value: "Ctrl+O", hint: "Toggle the latest saved panel" },
+        Suggestion { value: "Ctrl+B", hint: "Move running Bash to Tasks and keep chatting" },
         Suggestion { value: "Ctrl+T", hint: "Show tasks · ↑↓ select · Esc close" },
         Suggestion { value: "Ctrl+X", hint: "In Tasks, stop the selected background command" },
         Suggestion { value: "A + Enter", hint: "At approval, allow all for this prompt" },

@@ -4,6 +4,7 @@ namespace ben
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
     background: Option<str> = .None,
+    approved_bash: Option<str> = .None,
     screen: Screen = Screen {},
     expand: ExpandHint = ExpandHint {},
     state: StreamState = StreamState {},
@@ -141,7 +142,7 @@ priv fn activity_text(p: LivePane, ms: u64) -> str {
     "$name ${frames[offset..offset + 3]}"
 }
 
-priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
+priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64, foreground: bool = false)
     needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
     let size = std.sys.Tty.winsize(stdin) ?? return
     let width = size.cols.to_u64().saturating_sub(1)
@@ -175,6 +176,7 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
+        else if foreground { "$activity · ${ms / 1000}s · Ctrl+B background · Esc stop" }
         else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
@@ -434,12 +436,15 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
 priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std.sys.PipeChild, allow: bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let pending = std.mem.replace(mut p.background, .None)
-    if !allow || p.mode is .ReadOnly { return child.write_all("deny\n")? }
+    if !allow || p.mode is .ReadOnly {
+        p.approved_bash = .None
+        return child.write_all("deny\n")?
+    }
     if pending is .Some(command) {
         let result = if o.notification { problem("A notification cannot launch another background task.") }
             else { start_background(bg, mut p.screen.sidebar, o, command, true) }
         p.command_shown = true
-        let label = if result.ok { "Background task #${p.screen.sidebar.serial} queued · Ctrl+T Tasks" }
+        let label = if result.ok { "Background task #${p.screen.sidebar.serial} started · Ctrl+T Tasks" }
             else { visible(result.content) }
         screen_add(mut p.screen, if result.ok { "tool" } else { "error" }, label)
         return child.write_all("${std.json.encode(result)}\n")?
@@ -476,6 +481,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     let timer = std.time.Timer.start()
     let paint: u64 = if p.screen.enabled { 0 } else { 160 }
     let deadline: u64 = 0
+    let current: Option<BackgroundJob> = .None
+    defer abort_foreground(move current)
     let bytes = std.bytes.Bytes.new()
     let start: u64 = 0
     loop {
@@ -500,6 +507,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 } else { render_live(mut p, decision) }
             }
             if action == "cancel" {
+                abort_foreground(std.mem.replace(mut current, .None))
                 child.close_stdin()
                 finish_panels(mut p, mut f.panels, now, true)
                 p.stopped = true
@@ -507,6 +515,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 f.queue.clear()
                 f.scroll = 0
                 deadline = now + 2500
+            } else if action == "background" {
+                promote_foreground(mut current, mut p, mut f, bg, kind is .Prompt, mut child)?
             } else if action == "editor" {
                 clear_panel(mut p)
                 f.notice = open_editor(stdin, saved, mut f.draft, mut p.screen)?
@@ -521,13 +531,14 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             }
             paint = 0
         }
+        let busy = advance_foreground(mut current, mut p, mut f, o, mut child, now)?
         if now >= paint {
             let _ = refresh_background(bg, mut p.screen.sidebar)
-            draw_panel(mut p, mut f, stdin, now)?
+            draw_panel(mut p, mut f, stdin, now, current.is_some())?
             paint = now + if p.animate && !f.approval && !p.paging { 100 } else { 250 }
         }
         let before = bytes.len()
-        let n = child.read_within(mut bytes, 25_000_000) catch {
+        let n = child.read_within(mut bytes, if busy { 0 } else { 25_000_000 }) catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue
             e => fail e
         }
@@ -552,6 +563,28 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 return result.outcome
             }
             if !p.stopped {
+                if msg.kind == "foreground" {
+                    // A manual ! command is already user-directed. For tools,
+                    // bind the start to the exact approved Bash source, once.
+                    let grant = std.mem.replace(mut p.approved_bash, .None)
+                    if !o.fullscreen || o.demo || o.worker_job || p.mode is .ReadOnly || f.approval || current.is_some()
+                        || (!(kind is .Bash) && !(grant is .Some(source) && source == msg.content)) {
+                        child.write_all("deny\n")?
+                        continue
+                    }
+                    let job = start_foreground(o, msg.content) catch {
+                        std.sys.IoError { kind: reason, .. } => {
+                            let result = bash_failure(o, reason)
+                            child.write_all("${std.json.encode(result)}\n")?
+                            continue
+                        }
+                    }
+                    abort_foreground(std.mem.replace(mut current, .Some(move job)))
+                    let panel = Event { kind: "command-start", content: clipped(msg.content, 4096) }
+                    live_event(mut p, mut f, panel, o, timer.elapsed_ms())
+                    paint = 0
+                    continue
+                }
                 if msg.kind == "task-output" {
                     let _ = refresh_background(bg, mut p.screen.sidebar)
                     let result = if o.fullscreen && kind is .Prompt && !(p.mode is .ReadOnly) {
@@ -564,6 +597,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 // child. Consume type-ahead as a draft before *showing* the
                 // confirmation. Only subsequent keystrokes can approve it.
                 if msg.kind == "approval" {
+                    if msg.name == "bash" && o.fullscreen { p.approved_bash = .Some(msg.content.clone()) }
                     if msg.name == "background" {
                         if !o.fullscreen || !(kind is .Prompt) || o.demo || o.notification || p.mode is .ReadOnly {
                             child.write_all("deny\n")?
@@ -609,6 +643,7 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     let saved = std.sys.Tty.raw_mode(stdin)?
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     let active = o.clone()
+    active.supervise_bash = o.fullscreen && !o.demo && !o.read_only
     // User-invoked scripts are local and must never wake a provider.
     if !(kind is .Prompt) { active.fullscreen = false }
     active.interactive = true

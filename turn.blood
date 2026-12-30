@@ -1,7 +1,7 @@
 namespace ben
 
 // Each interactive turn has one private, duplex connection to its supervisor.
-// First send a bounded length-prefixed job, then only explicit approval replies.
+// First send a bounded length-prefixed job, then approval and tool replies.
 // Closing the writer signals cancellation, even when no response is streaming.
 // Only the interactive command dispatcher may select a local job. Prompts
 // from other clients remain prompts even when their text starts with '!'.
@@ -81,7 +81,10 @@ priv fn ask_background(o: Options, kind: str, content: str) -> Outcome needs { s
     if !live_chat(o) || !o.fullscreen || o.worker_job || o.read_only || o.demo {
         return problem("Background tools require fullscreen chat.")
     }
-    let msg = Event { kind: kind.clone(), name: "background", content: content.clone() }
+    ask_supervisor(Event { kind: kind.clone(), name: "background", content: content.clone() })
+}
+
+priv fn ask_supervisor(msg: Event) -> Outcome needs { std.sys.Stdio } {
     std.sys.Stdio.write_out("${std.json.encode(msg)}\n") ?? return problem("Task request disconnected.")
     let reply = line("") ?? return problem("Interrupted.")
     if reply.trim() == "deny" { return problem("Permission denied. Ask the user before retrying.") }

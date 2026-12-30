@@ -101,14 +101,9 @@ priv fn read_background(mut job: BackgroundJob) -> bool fails { std.sys.IoError 
 
 priv fn background_tail(job: BackgroundJob, limit: u64 = 8192) -> str {
     let bytes = job.tail.view_of()
-    let end = bytes.len
-    let start = end.saturating_sub(limit)
+    let end = preview_end(bytes, job.eof)
+    let start = bytes.len.saturating_sub(limit)
     while start < end && (bytes[start] & 192) == 128 { start += 1 }
-    if !job.eof && end > 0 {
-        let i = end - 1
-        while i > 0 && end - i < 4 && (bytes[i] & 192) == 128 { i -= 1 }
-        if std.text.scalar_len(bytes[i]) > end - i { end = i }
-    }
     let text = std.text.from_utf8_lossy(bytes[start..end]).replace("\r\n", "\n").replace("\r", "\n")
     let prefix = if job.truncated || start > 0 { "… earlier output omitted\n" } else { "" }
     "$prefix${visible(text).replace("\t", "  ")}"

@@ -9,6 +9,7 @@ pub struct Options {
     control: bool = false,
     interactive: bool = false,
     fullscreen: bool = false,
+    supervise_bash: bool = false,
     notification: bool = false,
     inline_ui: bool = false,
     demo: bool = false,

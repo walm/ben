@@ -504,6 +504,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
     if f.pending.len() > INPUT_BYTES + 16 { return "cancel" }
     let i: u64 = 0
     let response = ""
+    let promote = false
     while i < f.pending.len() {
         let buf = f.pending.view_of()
         if f.pasting {
@@ -524,6 +525,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
         i += 1
         let key = ""
         match b {
+            2 => { if screen.enabled && !f.approval { promote = true }; continue }
             3 | 4 => key = "cancel"
             7 => key = "editor"
             15 => key = "expand"
@@ -581,6 +583,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
         f.pending = move suffix
     }
     if !f.approval { refresh_files(mut f.files, f.draft) }
+    if promote && response.is_empty() { return "background" }
     response
 }
 

@@ -66,7 +66,7 @@ priv fn attach_background(bg: Background, mut side: Sidebar, command: str, agent
     side.back = 0
     let hint = if agent { "Ben will notify you when it finishes. Read its log with task_output({id: $id})." }
         else { "Ctrl+X stops it in Tasks." }
-    Outcome { ok: true, content: "Background task #$id queued. $hint" }
+    Outcome { ok: true, content: "Background task #$id is running. $hint" }
 }
 
 priv fn stop_selected(bg: Background, side: Sidebar) needs { std.sys.Process } {

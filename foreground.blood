@@ -1,0 +1,72 @@
+namespace ben
+
+// The turn waits for one tool reply. While it waits, the terminal owns the
+// live Bash process and can either finish it here or move it into Tasks.
+priv fn abort_foreground(move current: Option<BackgroundJob>) needs { std.sys.Process } {
+    if move current is .Some(job) { abort_job(move job) }
+}
+
+priv fn start_foreground(o: Options, command: str) -> BackgroundJob
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = bash_command(command, o)?
+    // Keep the timeout in the foreground loop. The process must be able to
+    // outlive the 60 second budget once the user moves it to the background.
+    spawn_job(cmd)?
+}
+
+priv fn poll_foreground(mut job: BackgroundJob, mut panel: CommandPanel, o: Options) -> (Option<Outcome>, bool)
+    needs { std.sys.Clock } {
+    if job.started.elapsed_ms() >= BASH_TIMEOUT { return (.Some(bash_failure(o, .TimedOut)), false) }
+    try {
+        let start = preview_end(job.tail.view_of(), job.eof)
+        let busy = read_background(mut job)?
+        let bytes = job.tail.view_of()
+        let end = std.num.min(preview_end(bytes, job.eof), BASH_LIMIT)
+        if end > start { command_output(mut panel, std.text.from_utf8_lossy(bytes[start..end])) }
+        if bytes.len > BASH_LIMIT { return (.Some(problem(BASH_OVERFLOW)), false) }
+        if job.eof && job.child.try_wait()? is .Some(exit) {
+            return (.Some(bash_result(exit, bytes)), false)
+        }
+        (.None, busy)
+    } catch {
+        std.sys.IoError { kind, .. } => (.Some(bash_failure(o, kind)), false)
+    }
+}
+
+priv fn advance_foreground(mut current: Option<BackgroundJob>, mut p: LivePane, mut f: Followups,
+    o: Options, mut child: std.sys.PipeChild, ms: u64) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Tty } fails { std.sys.IoError } {
+    let .Some(job) = std.mem.replace(mut current, .None) else { return false }
+    let (done, busy) = poll_foreground(mut job, mut p.jobs[0], o)
+    if move done is .Some(result) {
+        abort_job(move job)
+        if f.notice == TASKS_FULL { f.notice = "" }
+        live_event(mut p, mut f, Event { kind: "command-end", content: bash_detail(result) }, o, ms)
+        child.write_all("${std.json.encode(result)}\n")?
+        return false
+    }
+    abort_foreground(std.mem.replace(mut current, .Some(move job)))
+    busy
+}
+
+priv fn promote_foreground(mut current: Option<BackgroundJob>, mut p: LivePane, mut f: Followups,
+    bg: Background, agent: bool, mut child: std.sys.PipeChild)
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    if current.is_none() { return }
+    let _ = refresh_background(bg, mut p.screen.sidebar)
+    if active_background(p.screen.sidebar) >= 8 { f.notice = TASKS_FULL; return }
+    let .Some(job) = std.mem.replace(mut current, .None) else { return }
+    let title = clipped(p.jobs[0].title, 120)
+    let result = attach_background(bg, mut p.screen.sidebar, p.jobs[0].title, agent, move job)
+    // The same task now has a live sidebar entry. Don't save a second,
+    // completed foreground panel or report success for unfinished work.
+    p.jobs.clear()
+    p.command_shown = true
+    p.has_output = false
+    p.tool = ""
+    f.notice = ""
+    if result.ok {
+        screen_add(mut p.screen, "tool", "Moved to background · Task #${p.screen.sidebar.serial} · $title")
+    } else { screen_add(mut p.screen, "error", result.content) }
+    child.write_all("${std.json.encode(result)}\n")?
+}

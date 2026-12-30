@@ -139,25 +139,43 @@ pub fn shell(command: str, o: Options) -> Outcome
     let denial = shell_denial(command, o)
     if !denial.is_empty() { return problem(denial) }
     if interrupted(o) { return problem("Interrupted.") }
+    // The supervisor can hand this exact process to Tasks mid-command.
+    // Only the fullscreen turn pipe speaks this protocol.
+    if live_chat(o) && o.supervise_bash {
+        return ask_supervisor(Event { kind: "foreground", content: command.clone() })
+    }
     // Open a panel only after permission, validation and hooks have passed.
     // Code mode can run several commands inside a single tool call.
     let panel = live_chat(o)
     if panel { event(o, "command-start", clipped(command, 4096)) }
     let result = run_bash(command, o) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => problem("Bash exceeded 60 seconds."),
-        std.sys.IoError { kind, .. } => {
-            if o.sandbox { problem("Sandboxed Bash failed (${kind.message()}). Check sandbox-exec or bubblewrap.") }
-            else { problem("Bash failed (${kind.message()}).") }
-        }
+        std.sys.IoError { kind, .. } => bash_failure(o, kind)
     }
-    if panel {
-        let detail = if result.ok { "" } else { result.content[..(result.content.find("\n") ?? result.content.len())].clone() }
-        event(o, "command-end", detail)
-    }
+    if panel { event(o, "command-end", bash_detail(result)) }
     result
 }
 
+priv fn bash_failure(o: Options, kind: std.sys.IoKind) -> Outcome {
+    if kind is .TimedOut { return problem("Bash exceeded 60 seconds.") }
+    if o.sandbox { return problem("Sandboxed Bash failed (${kind.message()}). Check sandbox-exec or bubblewrap.") }
+    problem("Bash failed (${kind.message()}).")
+}
+
+priv fn bash_detail(result: Outcome) -> str {
+    if result.ok { "" } else { result.content[..(result.content.find("\n") ?? result.content.len())].clone() }
+}
+
 priv const BASH_LIMIT: u64 = 1_048_576
+priv const BASH_TIMEOUT: u64 = 60_000
+priv const BASH_OVERFLOW: str = "Bash stopped after 1 MiB. Narrow the output."
+
+// Hold a partial UTF-8 scalar until the next pipe read.
+priv fn preview_end(bytes: [u8], eof: bool) -> u64 {
+    if eof || bytes.len == 0 { return bytes.len }
+    let i = bytes.len - 1
+    while i > 0 && bytes.len - i < 4 && (bytes[i] & 192) == 128 { i -= 1 }
+    if std.text.scalar_len(bytes[i]) > bytes.len - i { i } else { bytes.len }
+}
 
 priv fn bash_command(command: str, o: Options) -> std.sys.Command
     needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -172,25 +190,20 @@ priv fn bash_command(command: str, o: Options) -> std.sys.Command
 priv fn run_bash(command: str, o: Options) -> Outcome
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = bash_command(command, o)?
-    cmd.timeout_ns = 60_000_000_000
+    cmd.timeout_ns = BASH_TIMEOUT * 1_000_000
     let child = std.sys.spawn_stdin(cmd)?
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
     let shown: u64 = 0
     let preview = if live_chat(o) { BASH_LIMIT } else { 0 }
     while true {
-        let n = controlled_read(o, mut child, mut bytes, 60000) catch {
+        let n = controlled_read(o, mut child, mut bytes, BASH_TIMEOUT) catch {
             e => { std.sys.PipeChild.abort(move child); fail e }
         }
         if shown < preview && shown < bytes.len() {
             let buf = bytes.view_of()
             let end = std.num.min(bytes.len(), preview)
-            // Hold a partial UTF-8 scalar until the next pipe read.
-            if n > 0 && end < preview {
-                let i = end - 1
-                while i > shown && end - i < 4 && (buf[i] & 192) == 128 { i -= 1 }
-                if std.text.scalar_len(buf[i]) > end - i { end = i }
-            }
+            if n > 0 && end < preview { end = preview_end(buf, false) }
             if end > shown {
                 event(o, "command", std.text.from_utf8_lossy(buf[shown..end]))
                 shown = end
@@ -199,12 +212,16 @@ priv fn run_bash(command: str, o: Options) -> Outcome
         if n == 0 { break }
         if bytes.len() > BASH_LIMIT {
             std.sys.PipeChild.abort(move child)
-            return problem("Bash stopped after 1 MiB. Narrow the output.")
+            return problem(BASH_OVERFLOW)
         }
     }
     let result = std.sys.PipeChild.close(move child)?
-    let text = clipped(std.bytes.Bytes.into_str_lossy(move bytes), 32768)
-    match result.status {
+    bash_result(result.status, bytes.view_of())
+}
+
+priv fn bash_result(status: std.sys.Exit, bytes: [u8]) -> Outcome {
+    let text = clipped(std.text.from_utf8_lossy(bytes), 32768)
+    match status {
         .Code(0) => Outcome { ok: true, content: text },
         .Code(n) => problem("Exit $n\n$text"),
         _ => problem("Bash terminated\n$text"),
