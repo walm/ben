@@ -34,7 +34,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         resolve_model(mut o)?
     }
     match o.action {
-        "help" => std.sys.Stdio.write_out("$HELP\n")?
+        "help" => print_help()?
         "version" => std.sys.Stdio.write_out("Ben $VERSION\n")?
         "doctor" => return doctor(o)?
         "acp" => return acp(o)?

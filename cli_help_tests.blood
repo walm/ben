@@ -1,0 +1,28 @@
+namespace ben
+
+test "command line help groups copyable syntax and highlights arguments separately" {
+    let plain = cli_help(120, false)
+    let styled = cli_help(120, true)
+    assert !plain.contains("\x1b")
+    assert plain.contains("ben [command] [options]")
+    assert plain.contains("ben each [-j N] [-0] \"task {}\"")
+    assert plain.contains("ben mcp add --transport stdio NAME -- COMMAND [ARG...]")
+    assert plain.contains("--mode ask|auto|full")
+    assert styled.contains("\x1b[1;36m--mode\x1b[0m \x1b[2mask|auto|full\x1b[0m")
+    for (heading, entries) in cli_sections() {
+        assert plain.contains(heading)
+        assert styled.contains("\x1b[1m$heading\x1b[0m")
+        for (command, args, detail) in entries {
+            let syntax = if args.is_empty() { command.clone() } else { "$command $args" }
+            assert plain.contains(syntax) && plain.contains(detail)
+        }
+    }
+}
+
+test "command line help keeps long syntax and descriptions inside narrow windows" {
+    for width in [8u64, 15u64, 28u64, 44u64, 49u64, 50u64, 64u64, 79u64, 100u64] {
+        let out = cli_help(width, false)
+        for line in out.split("\n") { assert std.text.str_width(line) <= width }
+        if width >= 28 { assert out.contains("--append-system-prompt") }
+    }
+}
