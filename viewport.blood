@@ -1,10 +1,11 @@
 namespace ben
 
-// Rendered transcript only. Original messages and tool results stay in
-// Session. Keep byte offsets rather than allocating a string per display row.
+// The viewport keeps rendered rows and the Markdown source of each Ben
+// reply. Reflow and preview edits only touch the rendered body.
 priv struct ScreenBlock {
     kind: str,
     body: str,
+    markdown: str = "",
     snapshot: str = "",
     number: u64 = 0,
     expanded: bool = false,
@@ -20,6 +21,7 @@ priv struct Screen {
     enabled: bool = false,
     color: bool = false,
     mouse: bool = false,
+    icons: bool = true,
     title: str = "",
     sidebar: Sidebar = Sidebar {},
     blocks: Vec<ScreenBlock> = [],
@@ -144,13 +146,17 @@ priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
 
 // live_markdown may retract the current one-line preview, e.g. when a
 // table delimiter arrives. Consume that edit here, never in the terminal.
-priv fn screen_delta(mut s: Screen, piece: str) {
-    if piece.is_empty() { return }
+priv fn screen_delta(mut s: Screen, piece: str, source: str = "") {
+    if piece.is_empty() && source.is_empty() { return }
     if !s.writing {
         screen_add(mut s, "ben", "")
         s.writing = true
     }
     let i = s.blocks.len() - 1
+    // A delta can consist entirely of buffered Markdown, with nothing to
+    // paint yet. The preview can also retract bytes already on screen.
+    s.blocks[i].markdown.push(source)
+    if piece.is_empty() { return }
     let clean = piece.replace("\t", "  ")
     let reset = "\r\x1b[2K"
     if clean.starts_with(reset) {
@@ -298,8 +304,12 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
             else { begin_drag(mut s, x, y) }
         } else {
             for hit in s.buttons {
-                if y == hit.row && x >= hit.col && x < hit.col + 6 {
-                    s.copy = s.blocks[hit.block].snippets[hit.snippet].text.clone()
+                if y == hit.row && x >= hit.col && x < hit.col + hit.width {
+                    let block = s.blocks[hit.block]
+                    s.copy = match hit.snippet {
+                        .Some(i) => block.snippets[i].text.clone()
+                        .None => block.markdown.clone()
+                    }
                     return
                 }
             }

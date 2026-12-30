@@ -60,3 +60,37 @@ test "copy buttons follow real code fences through streaming, resize and scroll"
     clear_screen_history(mut s)
     assert s.buttons.is_empty() && last_code(s).is_none()
 }
+
+test "reply copy uses the original deltas even when Markdown replaces its preview" {
+    let s = Screen { enabled: true, mouse: true, cols: 40, page: 20, width: 39 }
+    let stream = StreamState { markdown: Markdown { width: 36, collect: true } }
+    let source = ""
+    for piece in ["File ", "| Size\r\n", "--- | ---\r\n", "a.txt | 8\r\n\r\n", "**Total**  \n", "\t8"] {
+        source.push(piece)
+        let text = live_markdown(mut stream, piece)
+        screen_delta(mut s, text, piece)
+    }
+    let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    assert s.buttons.is_empty()
+    screen_delta(mut s, live_markdown(mut stream, "", true))
+    s.writing = false
+    let rows = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    assert s.buttons.len() == 1 && rows[0].ends_with("⧉")
+    assert s.blocks[0].body.contains("┼") && !s.blocks[0].body.contains("**Total**")
+    let hit = s.buttons[0]
+    screen_mouse(mut s, "<0;${hit.col + 1};${hit.row}M", false)
+    assert s.copy == source
+    let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, true)
+    assert s.buttons.is_empty()
+    clear_screen_history(mut s)
+    assert s.copy.is_empty() && s.blocks.is_empty()
+}
+
+test "copy labels honor locale precedence and terminal limitations" {
+    let env = std.sys.EnvMap.from([("LC_ALL", "C"), ("LANG", "en_US.UTF-8")])?
+    provide { std.sys.Env.Fixed(move env) } { assert !copy_icons() }
+    let utf = std.sys.EnvMap.from([("LC_CTYPE", "en_GB.utf8"), ("LANG", "C")])?
+    provide { std.sys.Env.Fixed(move utf) } { assert copy_icons() }
+    let tty = std.sys.EnvMap.from([("TERM", "linux"), ("LANG", "C.UTF-8")])?
+    provide { std.sys.Env.Fixed(move tty) } { assert !copy_icons() }
+}

@@ -282,7 +282,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
     let fullscreen = o.fullscreen
     let mouse = std.sys.Env.var_non_empty("BEN_NO_MOUSE").is_none()
     let path = visible(dir).replace("\n", " ").replace("\t", " ")
-    let screen = Screen { enabled: fullscreen, color: terminal_color(), mouse }
+    let screen = Screen { enabled: fullscreen, color: terminal_color(), mouse, icons: copy_icons() }
     if fullscreen {
         o.markdown_width = std.num.max(8, o.markdown_width.saturating_sub(3))
     } else {

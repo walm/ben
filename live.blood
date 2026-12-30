@@ -226,12 +226,12 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
     p.panel_rows = rows
 }
 
-priv fn render_live(mut p: LivePane, text: str) needs { std.sys.Stdio } {
-    if text.is_empty() { return }
+priv fn render_live(mut p: LivePane, text: str, source: str = "") needs { std.sys.Stdio } {
+    if text.is_empty() && (!p.screen.enabled || source.is_empty()) { return }
     clear_panel(mut p)
     if p.screen.enabled {
         if p.streamed {
-            screen_delta(mut p.screen, text)
+            screen_delta(mut p.screen, text, source)
             save_snippets(mut p.screen, mut p.state.markdown)
         }
         else { screen_add(mut p.screen, "info", text) }
@@ -385,7 +385,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         p.answer_seen = true
         clear_panel(mut p)
         let text = live_markdown(mut p.state, msg.content)
-        render_live(mut p, text)
+        render_live(mut p, text, msg.content)
         return
     }
     finish_delta(mut p, o)

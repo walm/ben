@@ -140,13 +140,13 @@ class FullscreenTest(unittest.TestCase):
         self.send("\x15")
         self.quit()
 
-    def test_demo_code_reflows_both_copy_buttons(self):
+    def test_demo_code_reflows_reply_and_code_copy_buttons(self):
         self.start()
         self.send("code\r")
         for width in (110, 50):
             self.tmux("resize-window", "-x", str(width), "-y", "35")
-            view = self.wait("╭─ json", "╭─ ts", "Demo complete.", "Ctrl+Y", "Ctrl+T Tasks")
-            self.assertEqual(view.count("[Copy]"), 2)
+            view = self.wait("✦ Ben  ⧉", "╭─ json  ⧉", "╭─ ts  ⧉", "Demo complete.", "Ctrl+Y", "Ctrl+T Tasks")
+            self.assertEqual(view.count("⧉"), 3)
         self.assertEqual(self.flags("mouse_button_flag", "mouse_sgr_flag"), "11")
         self.quit()
         self.assertEqual(self.flags("mouse_button_flag"), "0")

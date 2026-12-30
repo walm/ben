@@ -11,8 +11,38 @@ priv struct CodeSnippet {
 priv struct CopyButton {
     row: u64,
     col: u64,
+    width: u64,
     block: u64,
-    snippet: u64,
+    // A button without a snippet copies the entire Markdown reply.
+    snippet: Option<u64>,
+}
+
+// Terminals don't report the selected font's glyph coverage. Prefer the
+// single-cell symbol on modern terminals, with an explicit text override.
+priv fn copy_icons() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BEN_NO_ICONS").is_some() { return false }
+    let term = std.sys.Env.var("TERM") ?? ""
+    if term == "linux" || term == "dumb" { return false }
+    for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if std.sys.Env.var_non_empty(key) is .Some(locale) {
+            let name = std.text.ascii_lower_str(locale)
+            return name.contains("utf-8") || name.contains("utf8")
+        }
+    }
+    true
+}
+
+priv fn copy_button(mut row: str, width: u64, icons: bool, color: bool,
+    y: u64, block: u64, snippet: Option<u64>) -> Option<CopyButton> {
+    let label = if icons { "⧉" } else { "Copy" }
+    let size = std.text.str_width(label)
+    let room = width.saturating_sub(size + 2)
+    if room < 7 { return .None }
+    row = screen_fit(row, room, false, color)
+    let cells = std.text.str_width(plain_cells(row, 1, room))
+    row.push("  ${tint(label, "1;36", color)}")
+    // Include one cell on either side to make a one-cell icon easy to hit.
+    .Some(CopyButton { row: y, col: cells + 2, width: size + 2, block, snippet })
 }
 
 priv fn finish_code(mut md: Markdown) {
@@ -52,6 +82,8 @@ priv fn screen_answer(mut s: Screen, o: Options, source: str) needs { std.sys.En
     let text = md_feed(mut md, source)
     text.push(md_finish(mut md))
     screen_add(mut s, "ben", text)
+    let i = s.blocks.len() - 1
+    s.blocks[i].markdown = source.clone()
     save_snippets(mut s, mut md)
 }
 

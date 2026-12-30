@@ -140,16 +140,12 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
                 else { screen_message_row(b, at, s.width, s.color) }
             let offset = if y < bottom { b.lines[at] } else { 0 }
             s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
-            if s.mouse && !asking && offset > 0 && !b.snippets.is_empty()
-                && snippet_at(b.snippets, offset) is .Some(code) {
-                let col = std.text.str_width(plain_cells(row, 1, s.width)) + 4
-                if col + 5 > s.width && s.width >= 16 {
-                    row = screen_fit(row, s.width - 9, false, s.color)
-                    col = std.text.str_width(plain_cells(row, 1, s.width)) + 4
-                }
-                if col + 5 <= s.width {
-                    row.push("   ${tint("[Copy]", "1;36", s.color)}")
-                    s.buttons.push(CopyButton { row: y - s.top + 2, col, block: k, snippet: code })
+            if s.mouse && !asking && b.kind == "ben" && y < bottom {
+                let reply = at == 0 && !writing && !b.markdown.is_empty()
+                let code = snippet_at(b.snippets, offset)
+                if (reply || code.is_some()) && copy_button(mut row, s.width, s.icons, s.color,
+                    y - s.top + 2, k, code) is .Some(button) {
+                    s.buttons.push(button)
                 }
             }
             out.push(move row)
