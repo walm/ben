@@ -16,7 +16,7 @@ import time
 import unittest
 
 
-BEN = Path(__file__).resolve().parents[1] / "ben"
+BEN = Path(os.getenv("BEN_TEST_BINARY", Path(__file__).resolve().parents[1] / "ben")).resolve()
 EDITING = b"\x1b[?2004h\r\x1b[J"
 RESTORED = b"\x1b[?2004l"
 
@@ -56,6 +56,10 @@ class TerminalTest(unittest.TestCase):
         return dict(args=cmd, cwd=home.name, env=env)
 
     def terminal(self, fixture):
+        # These tests check the inline protocol byte by byte. Fullscreen
+        # tests inspect the rendered terminal grid in fullscreen.py.
+        executable, *args = fixture["args"]
+        fixture = dict(fixture, args=[executable, "--inline", *args])
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
