@@ -56,6 +56,19 @@ To package the optimized executable with the installer and guides, run
 
 The script writes a native archive and SHA-256 checksum under `dist/`. The archive includes the executable, installer, README, guides and [BloodJS license](docs/LICENSE.bloodjs). It stays local until you publish it.
 
+## Cut a release
+
+1. Set the same `X.Y.Z` version in `package.blood` and `VERSION` in `main.blood`. Commit and push the changes to `main`.
+2. In GitHub Actions, choose **Release → Run workflow** on `main` to test the builds without publishing. Check the three artifacts.
+3. Tag the tested commit and push only that tag. For example, for version `0.2.0`:
+
+```sh
+git tag -a v0.2.0 -m "Ben 0.2.0" HEAD  # Run on the tested commit
+git push origin v0.2.0
+```
+
+The [release workflow](.github/workflows/release.yml) checks the tag against both the package and executable versions. After all builds pass, it publishes a GitHub Release with generated notes, native archives and SHA-256 checksums for Apple silicon Macs and Linux (x86-64 and ARM64). When updating Blood, update the three compiler archive digests in the workflow too.
+
 ## Preview the website
 
 The landing page lives in `docs/index.html`. GitHub Pages builds the guides from the same Markdown files you see in the repository. To preview both locally, install Ruby and Bundler, then run this from the repository root.
