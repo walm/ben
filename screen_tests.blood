@@ -36,7 +36,9 @@ test "toggle a wide command without losing the reply or accepting terminal contr
     complete_panel(mut job, 100, "")
     screen_job(mut s, mut history, move job, 32)
     screen_add(mut s, "ben", "after")
-    let _ = screen_transcript(mut s, history, [], 0, false, false)
+    let lines = screen_transcript(mut s, history, [], 0, false, false)
+    s.previous.push("Ben")
+    for row in move lines { s.previous.push(move row) }
     assert s.blocks[0].body.contains("[wide output]")
     assert screen_key(mut s, "<0;3;3M", 1)
     assert screen_key(mut s, "<0;3;3m", 1)

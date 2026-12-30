@@ -1,0 +1,116 @@
+namespace ben
+
+// Anchor to the frame the user saw on mouse-down. New model tokens and
+// task output may continue arriving while the button is held.
+priv struct Drag {
+    start_x: u64,
+    start_y: u64,
+    x: u64,
+    y: u64,
+    left: u64,
+    right: u64,
+    transcript: bool,
+    panel: u64,
+    frame: Vec<str>,
+    wraps: Vec<bool>,
+}
+
+priv fn plain_cells(row: str, left: u64, right: u64) -> str {
+    let out = ""
+    let x: u64 = 1
+    let i: u64 = 0
+    while i < row.len() && x <= right {
+        if row.byte(i) == 27 { i = after_sgr(row, i); continue }
+        let next = row.next_grapheme(i)
+        x += std.text.grapheme_width(row[i..next])
+        if x > left { out.push(row[i..next]) }
+        i = next
+    }
+    out
+}
+
+priv fn drag_bounds(d: Drag, y: u64) -> (u64, u64) {
+    if y < std.num.min(d.y, d.start_y) || y > std.num.max(d.y, d.start_y) { return (0, 0) }
+    if d.start_y == d.y { return (std.num.min(d.start_x, d.x), std.num.max(d.start_x, d.x)) }
+    if d.start_y < d.y {
+        (if y == d.start_y { d.start_x } else { d.left }, if y == d.y { d.x } else { d.right })
+    } else {
+        (if y == d.y { d.x } else { d.left }, if y == d.start_y { d.start_x } else { d.right })
+    }
+}
+
+priv fn selected_text(d: Drag) -> str {
+    let out = ""
+    let first = std.num.min(d.start_y, d.y)
+    let last = std.num.max(d.start_y, d.y)
+    for y in first..last + 1 {
+        let (left, right) = drag_bounds(d, y)
+        let soft = d.transcript && y - 2 < d.wraps.len() && d.wraps[y - 2]
+        if y != first && !soft { out.push("\n") }
+        let from = left
+        if d.transcript && left == 1 {
+            let prefix = plain_cells(d.frame[y - 1], 1, 4)
+            if !soft && prefix == "  │ " { from = 5 }
+            else if prefix.starts_with("  ") { from = 3 }
+        }
+        let line = plain_cells(d.frame[y - 1], from, right)
+        let continues = d.transcript && y < last && y - 1 < d.wraps.len() && d.wraps[y - 1]
+        if right == d.right && !continues { out.push(line.trim_end()) } else { out.push(line) }
+    }
+    out
+}
+
+priv fn drag_row(row: str, left: u64, right: u64) -> str {
+    if left == 0 { return row.clone() }
+    let out = ""
+    let i: u64 = 0
+    let col: u64 = 1
+    let active = false
+    while i < row.len() && col <= right {
+        if row.byte(i) == 27 {
+            let end = after_sgr(row, i)
+            out.push(row[i..end])
+            if active { out.push("\x1b[7m") }
+            i = end
+            continue
+        }
+        let next = row.next_grapheme(i)
+        col += std.text.grapheme_width(row[i..next])
+        if col > left && !active { out.push("\x1b[7m"); active = true }
+        out.push(row[i..next])
+        i = next
+    }
+    if active { out.push("\x1b[27m") }
+    out.push(row[i..])
+    out
+}
+
+priv fn begin_drag(mut s: Screen, x: u64, y: u64, panel: u64 = 0) {
+    if y < 2 || y > s.page + 1 || y > s.previous.len() { return }
+    let right = if x <= s.width { s.width } else { s.cols - 1 }
+    let left = if x <= s.width || s.width == 0 { 1u64 } else { s.width + 4 }
+    if x < left { return }
+    s.drag = .Some(Drag { start_x: x, start_y: y, x, y, left, right,
+        transcript: x <= s.width, panel, frame: s.previous.clone(), wraps: s.wraps.clone() })
+}
+
+priv fn update_drag(mut s: Screen, x: u64, y: u64, release: bool) {
+    let .Some(d) = std.mem.replace(mut s.drag, .None) else { return }
+    d.x = std.num.clamp(x, d.left, d.right)
+    d.y = std.num.clamp(y, 2, std.num.min(s.page + 1, d.frame.len()))
+    if !release { s.drag = .Some(move d); return }
+    if d.x == d.start_x && d.y == d.start_y {
+        let _ = toggle_panel(mut s, d.panel)
+        return
+    }
+    s.copy = selected_text(d)
+}
+
+priv fn draw_drag(s: Screen, mut frame: Vec<str>) {
+    if s.drag is .Some(d) {
+        for y in 2..std.num.min(s.page + 1, d.frame.len()) + 1 {
+            let (left, right) = drag_bounds(d, y)
+            frame[y - 1] = drag_row(d.frame[y - 1], left, right)
+        }
+    }
+}

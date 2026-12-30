@@ -130,7 +130,7 @@ class FullscreenTest(unittest.TestCase):
         self.assertEqual(opened.count("test 16 passed"), 1)
         self.assertLess(opened.index("test 16 passed"), opened.index("Demo complete."))
 
-        # Press and release on the panel's toggle row. Only the press counts.
+        # A click toggles once. A drag on this row selects text instead.
         self.assertEqual(self.flags("mouse_sgr_flag"), "1")
         y = header + 2
         self.send(f"\x1b[<0;5;{y}M\x1b[<0;5;{y}m")

@@ -3,12 +3,13 @@ namespace ben
 priv fn screen_enter(mut s: Screen) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if !s.enabled { return }
     s.previous.clear()
-    let mouse = if s.mouse { "\x1b[?1000h\x1b[?1006h" } else { "" }
+    s.drag = .None
+    let mouse = if s.mouse { "\x1b[?1002h\x1b[?1006h" } else { "" }
     std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049h\x1b[H\x1b[2J$mouse")?
 }
 
 priv fn screen_leave(mouse: bool) needs { std.sys.Stdio } {
-    let release = if mouse { "\x1b[?1000l\x1b[?1006l" } else { "" }
+    let release = if mouse { "\x1b[?1002l\x1b[?1006l" } else { "" }
     std.sys.Stdio.write_err_bytes_no_sigpipe("$release\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l") ?? return
 }
 
@@ -72,14 +73,17 @@ priv fn screen_header(s: Screen, width: u64) -> str {
 priv fn screen_rule(s: Screen, width: u64, latest: u64) -> str {
     let gap = s.total.saturating_sub(s.top + s.page)
     let labels: Vec<str> = []
+    if !s.feedback.is_empty() { labels.push(s.feedback.clone()) }
+    else if s.drag.is_some() { labels.push("Release to copy") }
     if gap > 0 { labels.push("↓ $gap below · Esc follow") }
     if latest > 0 { labels.push("Ctrl+O toggle #$latest") }
+    if s.feedback.is_empty() && s.drag.is_none() && last_code(s).is_some() { labels.push("Ctrl+Y copy code") }
     if s.sidebar.open { labels.push("Esc close tasks") }
     else if s.total > s.page { labels.push("PgUp/Dn scroll") }
     if gap == 0 && !s.sidebar.open { labels.push("/h help · /q quit") }
     let hint = fit_row(" ${std.text.join(labels, "   ")} ", width.saturating_sub(2))
     let line = std.text.repeat("─", width.saturating_sub(std.text.str_width(hint) + 2))
-    let style = if gap > 0 { "33" } else { "2" }
+    let style = if !s.feedback.is_empty() || s.drag.is_some() { "36" } else if gap > 0 { "33" } else { "2" }
     tint("──$hint$line", style, s.color)
 }
 
@@ -121,7 +125,10 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
     if s.following || s.top >= last { s.top = last; s.following = true }
     let stop = s.top + s.page
     s.targets.clear()
-    for b in s.blocks {
+    s.wraps.clear()
+    s.buttons.clear()
+    for k in 0..s.blocks.len() {
+        let b = s.blocks[k]
         if b.start >= stop { break }
         let bottom = b.start + b.lines.len()
         if bottom < s.top { continue }
@@ -131,6 +138,20 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
             let row = if y == bottom { "" }
                 else if writing && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
                 else { screen_message_row(b, at, s.width, s.color) }
+            let offset = if y < bottom { b.lines[at] } else { 0 }
+            s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
+            if s.mouse && !asking && offset > 0 && !b.snippets.is_empty()
+                && snippet_at(b.snippets, offset) is .Some(code) {
+                let col = std.text.str_width(plain_cells(row, 1, s.width)) + 4
+                if col + 5 > s.width && s.width >= 16 {
+                    row = screen_fit(row, s.width - 9, false, s.color)
+                    col = std.text.str_width(plain_cells(row, 1, s.width)) + 4
+                }
+                if col + 5 <= s.width {
+                    row.push("   ${tint("[Copy]", "1;36", s.color)}")
+                    s.buttons.push(CopyButton { row: y - s.top + 2, col, block: k, snippet: code })
+                }
+            }
             out.push(move row)
             s.targets.push(if at < 2 { b.number } else { 0 })
         }
@@ -152,6 +173,7 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
     let resized = s.cols != cols || s.rows != rows
     s.cols = cols
     s.rows = rows
+    if resized || asking || s.page != head.saturating_sub(2) { s.drag = .None }
     s.page = head.saturating_sub(2)
     let side = if !s.sidebar.open { 0u64 } else if width < 78 { width } else { std.num.min(width / 3, 48) }
     s.width = if side == 0 { width } else { width.saturating_sub(side + 3) }
@@ -181,6 +203,7 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
         frame.push(screen_fit(screen_rule(s, width, latest), width, false, s.color))
     }
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
+    draw_drag(s, mut frame)
     for i in 0..frame.len() {
         if !resized && i < s.previous.len() && frame[i] == s.previous[i] { continue }
         out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")

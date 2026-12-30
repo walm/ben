@@ -1,0 +1,62 @@
+namespace ben
+
+test "reversed drag uses the original frame and joins wrapped cells without the sidebar" {
+    let s = Screen { enabled: true, mouse: true, cols: 28, rows: 8, width: 9, page: 3,
+        previous: ["Ben", "  \x1b[32mone猫ab\x1b[0m │ Tasks", "  cd     │ test", "  │ next │ ok"],
+        wraps: [false, true, false], sidebar: Sidebar { open: true } }
+    screen_mouse(mut s, "<0;8;4M", false)
+    screen_mouse(mut s, "<32;7;2M", false)
+    assert s.copy.is_empty()
+    let frame: Vec<str> = ["Ben", "updated", "different", "output"]
+    draw_drag(s, mut frame)
+    assert frame[1].contains("\x1b[7m猫ab") && frame[1].contains("\x1b[27m")
+    s.previous = move frame
+    screen_mouse(mut s, "<0;7;2m", false)
+    assert s.drag.is_none() && s.copy == "猫abcd\nnext"
+}
+
+test "selection isolates task output, ignores modifier clicks and never copies an approval" {
+    let s = Screen { enabled: true, mouse: true, cols: 28, rows: 8, width: 9, page: 3,
+        previous: ["Ben", "  test    │ Tasks", "  ok      │ output", "  123     │ done"],
+        sidebar: Sidebar { open: true } }
+    for key in ["<0;13;3M", "<32;16;4M", "<0;16;4m"] { screen_mouse(mut s, key, false) }
+    assert s.copy == "output\ndone"
+    s.copy = ""
+    for key in ["<0;3;2M", "<32;5;2M", "<0;5;2m"] { screen_mouse(mut s, key, true) }
+    for key in ["<4;3;2M", "<32;5;2M", "<0;5;2m", "<0;2;3M", "<0;2;3m"] { screen_mouse(mut s, key, false) }
+    assert s.copy.is_empty() && s.drag.is_none()
+}
+
+test "rendered code keeps its style across soft wraps and resets afterward" {
+    let b = ScreenBlock { kind: "ben", body: "\x1b[32mabcdefghi\x1b[0m\nplain" }
+    index_block(mut b, 4)
+    assert block_line(b, 1) == "\x1b[32mefgh"
+    assert block_line(b, 2) == "\x1b[32mi\x1b[0m"
+    assert block_line(b, 3) == "plai"
+    index_block(mut b, 12)
+    assert block_line(b, 1) == "plain"
+}
+
+test "copy buttons follow real code fences through streaming, resize and scroll" {
+    let s = Screen { enabled: true, color: true, mouse: true, cols: 61, page: 10, width: 60 }
+    let stream = StreamState { markdown: Markdown { width: 60, color: true, collect: true } }
+    for piece in ["A preview ", "then **markup**\n╭─ json\n~~", "~sh\necho '猫'\n", "~~~\n", "~~", "~js\n\tlet a = 0;\n~~~\n"] {
+        let text = live_markdown(mut stream, piece)
+        screen_delta(mut s, text)
+        save_snippets(mut s, mut stream.markdown)
+    }
+    let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    assert s.buttons.len() == 2 && s.buttons[0].row == 5
+    s.page = 3
+    s.width = 26
+    let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    assert s.buttons.is_empty()
+    scroll_screen(mut s, true, 1)
+    let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    assert s.buttons.len() == 1
+    let hit = s.buttons[0]
+    screen_mouse(mut s, "<0;${hit.col};${hit.row}M", false)
+    assert s.copy == "\tlet a = 0;"
+    clear_screen_history(mut s)
+    assert s.buttons.is_empty() && last_code(s).is_none()
+}

@@ -1,0 +1,96 @@
+namespace ben
+
+// The Markdown parser supplies both the source and the position of the
+// heading in rendered text. A box-drawing character in prose isn't a fence.
+priv struct CodeSnippet {
+    offset: u64,
+    text: str = "",
+}
+
+@derive(Copy)
+priv struct CopyButton {
+    row: u64,
+    col: u64,
+    block: u64,
+    snippet: u64,
+}
+
+priv fn finish_code(mut md: Markdown) {
+    if move std.mem.replace(mut md.capture, .None) is .Some(code) {
+        if code.text.is_empty() { return }
+        // The newline separating the code from its closing fence is not
+        // part of the snippet. Keep all other whitespace, including tabs.
+        code.text = code.text[..code.text.len() - 1].clone()
+        if !code.text.is_empty() { md.snippets.push(move code) }
+    }
+}
+
+priv fn record_code(mut md: Markdown, inside: bool, line: str, offset: u64) {
+    if md.fence.is_empty() {
+        if inside { finish_code(mut md) }
+    } else if !inside {
+        md.capture = .Some(CodeSnippet { offset })
+    } else if move std.mem.replace(mut md.capture, .None) is .Some(code) {
+        code.text.push(line)
+        code.text.push("\n")
+        md.capture = .Some(move code)
+    }
+}
+
+priv fn save_snippets(mut s: Screen, mut md: Markdown) {
+    if md.snippets.is_empty() || s.blocks.is_empty() { return }
+    let i = s.blocks.len() - 1
+    let base = (s.blocks[i].body.find("\n") ?? 0) + 1
+    for code in move std.mem.replace(mut md.snippets, []) {
+        code.offset += base
+        s.blocks[i].snippets.push(move code)
+    }
+}
+
+priv fn screen_answer(mut s: Screen, o: Options, source: str) needs { std.sys.Env } {
+    let md = markdown_for(o)
+    let text = md_feed(mut md, source)
+    text.push(md_finish(mut md))
+    screen_add(mut s, "ben", text)
+    save_snippets(mut s, mut md)
+}
+
+priv fn snippet_at(codes: Vec<CodeSnippet>, offset: u64) -> Option<u64> {
+    let first: u64 = 0
+    let end = codes.len()
+    while first < end {
+        let mid = first + (end - first) / 2
+        if codes[mid].offset == offset { return .Some(mid) }
+        if codes[mid].offset < offset { first = mid + 1 } else { end = mid }
+    }
+    .None
+}
+
+priv fn last_code(s: Screen) -> Option<view str> {
+    let i = s.blocks.len()
+    while i > 0 {
+        i -= 1
+        let codes = s.blocks[i].snippets
+        if !codes.is_empty() {
+            return .Some(codes[codes.len() - 1].text)
+        }
+    }
+    .None
+}
+
+priv fn latest_code(mut s: Screen) {
+    if last_code(s) is .Some(text) { s.copy = text.to_owned() }
+    else { s.feedback = "No code block to copy" }
+}
+
+// Keep IO at the input boundary. Painting, resizing and receiving model
+// output can never produce a clipboard write.
+priv fn input_screen(mut s: Screen, key: str, latest: u64, asking: bool = false) -> bool
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let handled = screen_key(mut s, key, latest, asking)
+    if !s.copy.is_empty() {
+        s.feedback = write_clipboard(s.copy)
+        s.copy = ""
+    }
+    handled
+}

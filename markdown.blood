@@ -10,6 +10,10 @@ priv struct Markdown {
     syntax: CodeSyntax = CodeSyntax {},
     table: Vec<str> = [],
     table_bytes: u64 = 0,
+    collect: bool = false,
+    rendered_bytes: u64 = 0,
+    capture: Option<CodeSnippet> = .None,
+    snippets: Vec<CodeSnippet> = [],
 }
 
 // The input here has already been sanitized and styled by md_inline.
@@ -165,7 +169,13 @@ priv fn md_line(mut m: Markdown, raw: str, mut out: str) {
         m.table.push(move line)
         return
     }
-    out.push(md_block(mut m, line))
+    let inside = !m.fence.is_empty()
+    let styled = md_block(mut m, line)
+    if m.collect {
+        record_code(mut m, inside, line, m.rendered_bytes + out.len())
+        if styled.contains("\t") { styled = styled.replace("\t", "  ") }
+    }
+    out.push(styled)
     out.push("\n")
 }
 
@@ -181,6 +191,7 @@ priv fn md_feed(mut m: Markdown, piece: str) -> str {
         from = i + 1
     }
     m.line.push(piece[from..])
+    m.rendered_bytes += out.len()
     out
 }
 
@@ -192,11 +203,13 @@ priv fn md_finish(mut m: Markdown) -> str {
         md_line(mut m, tail, mut out)
     }
     md_flush_table(mut m, mut out)
+    if m.collect { finish_code(mut m) }
+    m.rendered_bytes += out.len()
     out
 }
 
 priv fn markdown_for(o: Options) -> Markdown needs { std.sys.Env } {
-    Markdown { width: o.markdown_width, color: std.sys.Env.var("NO_COLOR").is_none() }
+    Markdown { width: o.markdown_width, color: std.sys.Env.var("NO_COLOR").is_none(), collect: o.fullscreen }
 }
 
 // Callers printing a complete answer supply their own final newline.

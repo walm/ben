@@ -327,12 +327,17 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             }
         }
         let b = key_byte(mut keys)?
-        if b != 27 { release_expand(mut expand) }
+        if b != 27 {
+            release_expand(mut expand)
+            ui.screen.drag = .None
+            ui.screen.feedback = ""
+        }
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
             20 => { let _ = screen_key(mut ui.screen, "tasks", panels.latest); continue }
             24 => { stop_selected(bg, ui.screen.sidebar); continue }
+            25 => { let _ = input_screen(mut ui.screen, "copy", panels.latest); continue }
             15 => {
                 if screen_key(mut ui.screen, "expand", panels.latest) { continue }
                 if expand.number > 0 {
@@ -374,7 +379,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 let seq = key_escape(mut keys)?
                 let menu = files.open || (!picker.hidden && c.text.starts_with("/") && c.at == c.text.len())
                 let menu_key = seq == "A" || seq == "B" || seq == "esc"
-                if !(menu && menu_key) && screen_key(mut ui.screen, seq, panels.latest) { continue }
+                if !(menu && menu_key) && input_screen(mut ui.screen, seq, panels.latest) { continue }
                 if seq.starts_with("<") || seq.ends_with("R") {
                     let number = expand_report(mut expand, seq, stdin)?
                     if number > 0 { show_expansion(mut expand, panels, number, mut rewind, ui.color)? }
@@ -531,6 +536,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             15 => key = "expand"
             20 => key = "tasks"
             24 => { if !f.approval { stop_selected(bg, screen.sidebar) }; continue }
+            25 => { if !f.approval { key = "copy" } else { continue } }
             9 => key = "tab"
             10 | 13 => key = "return"
             1 => key = "H"
@@ -561,7 +567,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             _ => continue
         }
         let menu = !f.approval && f.files.open && (key == "A" || key == "B" || key == "esc")
-        if !menu && screen_key(mut screen, key, f.panels.latest, f.approval) { continue }
+        if !menu && input_screen(mut screen, key, f.panels.latest, f.approval) { continue }
         if key == "shift-tab" {
             if f.scroll == 0 {
                 f.allow_turn = false

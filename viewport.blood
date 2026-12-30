@@ -12,6 +12,8 @@ priv struct ScreenBlock {
     width: u64 = 0,
     start: u64 = 0,
     lines: Vec<u64> = [],
+    snippets: Vec<CodeSnippet> = [],
+    styles: Vec<u64> = [],
 }
 
 priv struct Screen {
@@ -31,11 +33,21 @@ priv struct Screen {
     rows: u64 = 0,
     previous: Vec<str> = [],
     targets: Vec<u64> = [],
+    buttons: Vec<CopyButton> = [],
+    copy: str = "",
+    feedback: str = "",
+    drag: Option<Drag> = .None,
+    wraps: Vec<bool> = [],
 }
 
 priv fn clear_screen_history(mut s: Screen) {
     s.blocks.clear()
     s.targets.clear()
+    s.buttons.clear()
+    s.copy = ""
+    s.drag = .None
+    s.wraps.clear()
+    s.feedback = ""
     let keep = Sidebar { serial: s.sidebar.serial }
     let tasks = std.mem.replace(mut s.sidebar.recent, [])
     for item in move tasks {
@@ -57,23 +69,32 @@ priv fn after_sgr(text: str, from: u64) -> u64 {
 
 priv fn index_block(mut b: ScreenBlock, width: u64) {
     let i: u64 = 0
+    let style: u64 = 0
     if b.width == width && !b.lines.is_empty() {
         if !b.appended { return }
         // Only the last row can change when more Markdown arrives.
         i = b.lines[b.lines.len() - 1]
+        style = b.styles[b.styles.len() - 1]
     } else {
         b.width = width
         b.lines.clear()
         b.lines.push(0)
+        b.styles.clear()
+        b.styles.push(0)
     }
     b.appended = false
     let cells: u64 = 0
     while i < b.body.len() {
         let c = b.body.byte(i)
-        if c == 27 { i = after_sgr(b.body, i); continue }
+        if c == 27 {
+            let end = after_sgr(b.body, i)
+            style = if b.body[i..end] == "\x1b[0m" { 0 } else { i + 1 }
+            i = end
+            continue
+        }
         if c == 10 {
             i += 1
-            if i < b.body.len() { b.lines.push(i) }
+            if i < b.body.len() { b.lines.push(i); b.styles.push(style) }
             cells = 0
             continue
         }
@@ -81,6 +102,7 @@ priv fn index_block(mut b: ScreenBlock, width: u64) {
         let size = std.text.grapheme_width(b.body[i..next])
         if cells > 0 && cells + size > width {
             b.lines.push(i)
+            b.styles.push(style)
             cells = 0
         }
         cells += size
@@ -92,6 +114,12 @@ priv fn block_line(b: ScreenBlock, row: u64) -> str {
     let start = b.lines[row]
     let end = if row + 1 == b.lines.len() { b.body.len() } else { b.lines[row + 1] }
     if end > start && b.body.byte(end - 1) == 10 { end -= 1 }
+    // Each screen row resets SGR. Restore a token's style on wrapped rows
+    // without scanning back through the rest of the block on every paint.
+    if b.styles[row] > 0 {
+        let at = b.styles[row] - 1
+        return "${b.body[at..after_sgr(b.body, at)]}${b.body[start..end]}"
+    }
     b.body[start..end].clone()
 }
 
@@ -101,6 +129,7 @@ priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
     // A sliding window also bounds reflow work on resize. The on-disk
     // conversation and the separate panel history are unaffected.
     if s.blocks.len() >= 512 {
+        s.buttons.clear()
         if s.blocks.try_remove(0) is .Some(old) {
             s.top = s.top.saturating_sub(old.lines.len() + 1)
         }
@@ -243,11 +272,18 @@ priv fn scroll_screen(mut s: Screen, up: bool, amount: u64) {
 }
 
 priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
-    if !s.mouse || !seq.ends_with("M") { return }
+    if !s.mouse || (!seq.ends_with("M") && !seq.ends_with("m")) { return }
     let coords = seq[1..seq.len() - 1].clone().split(";")
     if coords.len() != 3 { return }
     let x = std.num.parse_u64(coords[1]) ?? return
     let y = std.num.parse_u64(coords[2]) ?? return
+    if asking { s.drag = .None }
+    if seq.ends_with("m") || coords[0] == "32" {
+        if coords[0] == "0" || coords[0] == "32" { update_drag(mut s, x, y, seq.ends_with("m")) }
+        return
+    }
+    s.drag = .None
+    s.feedback = ""
     if x == 0 || x >= s.cols || y == 0 || y > s.page + 1 { return }
     let side = s.sidebar.open && x > s.width
     if coords[0] == "64" || coords[0] == "65" {
@@ -258,10 +294,17 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
         if y == 1 {
             if x >= s.cols.saturating_sub(14) { s.sidebar.open = !s.sidebar.open }
         } else if side {
-            sidebar_click(mut s.sidebar, y - 2)
-        } else if y - 2 < s.targets.len() {
-            let id = s.targets[y - 2]
-            let _ = toggle_panel(mut s, id)
+            if y > 2 && y - 2 <= s.sidebar.shown { sidebar_click(mut s.sidebar, y - 2) }
+            else { begin_drag(mut s, x, y) }
+        } else {
+            for hit in s.buttons {
+                if y == hit.row && x >= hit.col && x < hit.col + 6 {
+                    s.copy = s.blocks[hit.block].snippets[hit.snippet].text.clone()
+                    return
+                }
+            }
+            let panel = if y - 2 < s.targets.len() { s.targets[y - 2] } else { 0 }
+            begin_drag(mut s, x, y, panel)
         }
     }
 }
@@ -269,7 +312,10 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
 priv fn screen_key(mut s: Screen, key: str, latest: u64, asking: bool = false) -> bool {
     if !s.enabled { return false }
     if key.starts_with("<") { screen_mouse(mut s, key, asking); return true }
+    s.drag = .None
+    s.feedback = ""
     if !asking {
+        if key == "copy" { latest_code(mut s); return true }
         if key == "tasks" { s.sidebar.open = !s.sidebar.open; return true }
         if key == "expand" { let _ = toggle_panel(mut s, latest); return true }
         if key == "esc" && s.sidebar.open { s.sidebar.open = false; return true }
