@@ -231,7 +231,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 else { submit(o, text, mut session)? }
             o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
-                if o.fullscreen { return screen_answer(mut pending.screen, o, result.content, now_seconds()) }
+                if o.fullscreen { return screen_answer(mut pending.screen, o, result.content, last_reply_timestamp(session) ?? now_seconds()) }
                 let answer = "${model_display(o, result.content)}\n"
                 advance_hint(mut pending.expand, answer)
                 return send_output(answer)

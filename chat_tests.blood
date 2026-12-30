@@ -8,6 +8,24 @@ test "empty history and omitted tool fields serialize cleanly" {
     assert std.json.decode<Message>(std.json.encode(user))?.tool_calls.is_empty()
 }
 
+test "reply timestamps survive transcript roundtrips and stay out of provider requests" {
+    let older = std.json.decode<Message>(r#"{"role":"assistant","content":"legacy"}"#)?
+    assert older.timestamp.is_none()
+    let reply = Message { role: "assistant", content: "hello", timestamp: .Some(1234567890) }
+    let transcript: Vec<Message> = [reply]
+    let saved = std.json.encode(transcript)
+    let messages = std.json.decode<Vec<Message>>(saved)?
+    assert messages[0].timestamp == .Some(1234567890)
+    for body in [
+        chat_request("model", "", messages, []),
+        chat_request("model", "", messages, [], "", true),
+        responses_request("model", "", messages, []),
+        anthropic_request("model", "", messages, []),
+    ] {
+        assert body.contains("hello") && !body.contains("timestamp")
+    }
+}
+
 test "tool rounds preserve ids and arguments across the wire" {
     let data = r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}],"usage":{"prompt_tokens":42}}"#
     let answer = chat_reply(data)

@@ -242,7 +242,7 @@ priv fn render_live(mut p: LivePane, text: str, source: str = "") needs { std.sy
     if p.paging { p.held.push(raw) } else { send_output(raw) }
 }
 
-priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+priv fn finish_delta(mut p: LivePane, o: Options, recorded: Option<u64> = .None) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     if !p.streamed { return }
     clear_panel(mut p)
     let tail = live_markdown(mut p.state, "", true)
@@ -250,7 +250,7 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
     if p.screen.writing {
         save_snippets(mut p.screen, mut p.state.markdown)
         let last = p.screen.blocks.len() - 1
-        p.screen.blocks[last].time = reply_time(now_seconds())
+        p.screen.blocks[last].time = reply_time(recorded ?? now_seconds())
     }
     p.screen.writing = false
     p.state = StreamState { markdown: markdown_for(o) }
@@ -583,7 +583,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 session = move result.session
                 let streamed = p.answer_seen
                 finish_note(mut p, mut f.panels, timer.elapsed_ms())
-                finish_delta(mut p, o)
+                finish_delta(mut p, o, if result.outcome.ok { last_reply_timestamp(session) } else { .None })
                 if p.stopped { return problem("Interrupted. Queued prompts cleared.") }
                 // A manual shell panel already includes the exit status.
                 // Preserve errors raised before execution, such as a hook veto.

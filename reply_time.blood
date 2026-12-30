@@ -1,5 +1,13 @@
 namespace ben
 
+// Use the worker's completion time even when checkpointing a large chat
+// takes us into the next minute. Partial replies may have no saved message.
+priv fn last_reply_timestamp(session: Session) -> Option<u64> {
+    if session.messages.is_empty() { return .None }
+    let last = session.messages[session.messages.len() - 1]
+    if last.role == "assistant" { last.timestamp } else { .None }
+}
+
 // Persist Unix seconds and look up the local offset at the original instant,
 // including any daylight saving change since a conversation was saved.
 priv fn reply_time(seconds: u64) -> str needs { std.sys.Clock } {
