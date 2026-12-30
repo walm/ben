@@ -1,0 +1,78 @@
+namespace ben
+
+// Capture the installed path before --worktree changes directory or an
+// upgrade replaces the running inode (Linux then reports " (deleted)").
+// Retain a launcher symlink only when it points at this exact executable.
+priv fn restart_path() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let exe = std.sys.Process.self_path() ?? return ""
+    let name = std.os.argv0_bytes() ?? return exe
+    let launcher = std.sys.which(name.to_str() ?? return exe, .BinaryOnly) ?? return exe
+    if (std.sys.Fs.resolve(launcher) ?? return exe) != exe { return exe }
+    if launcher.starts_with("/") { return launcher }
+    let cwd = std.sys.Fs.resolve(".") ?? return exe
+    "$cwd/$launcher"
+}
+
+priv fn can_restart(exe: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    exe.starts_with("/") && std.sys.which(exe, .BinaryOnly).is_some()
+}
+
+priv fn restart_session(session: Session) -> str {
+    if session.snapshot.is_empty() { return "" }
+    let dir = std.path.parent(session.path) ?? return ""
+    std.path.file_name(dir) ?? ""
+}
+
+// Reuse the launch options, but never recreate the worktree, reattach an
+// image, reopen a different chat or undo an approval change. Consume values
+// with their options so e.g. --system-prompt resume stays literal.
+priv fn restart_argv(exe: str, args: Vec<str>, id: str, mode: ApprovalMode) -> Vec<str> {
+    let argv: Vec<str> = [exe.clone()]
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i]
+        i += 1
+        match word {
+            "-c" | "--continue" | "--worktree" | "--yes" | "-y" | "--read-only" => ()
+            "resume" | "--image" | "--mode" => i += 1
+            "--parallelism" | "--worker-depth" | "--pre-bash-hook" | "--effort" |
+            "--context-window" | "--input-price" | "--output-price" | "--max-cost" |
+            "--account" | "-m" | "--model" | "--api-base" | "--provider" | "--max-turns" |
+            "--system-prompt" | "--append-system-prompt" | "--system-prompt-file" => {
+                argv.push(word.clone())
+                if i < args.len() { argv.push(args[i].clone()); i += 1 }
+            }
+            _ => argv.push(word.clone())
+        }
+    }
+    if mode is .ReadOnly { argv.push("--read-only") }
+    else {
+        argv.push("--mode")
+        argv.push(match mode { .Full => "full", .Auto => "auto", _ => "ask" })
+    }
+    if !id.is_empty() { argv.push("resume"); argv.push(id.clone()) }
+    argv
+}
+
+// Run only after the terminal and task supervisor have been released.
+// execve preserves the working directory, terminal and foreground process.
+priv fn restart_ben(exe: str, id: str, mode: ApprovalMode)
+    needs { std.sys.Env, std.sys.ProcSys } fails { std.sys.IoError } {
+    let argv = restart_argv(exe, std.os.args(), id, mode)
+    std.sys.exec_replace(exe, argv, std.sys.Env.snapshot()) catch {
+        std.os.Errno { code } => fail std.sys.io(.Other { code }, "Cannot restart $exe")
+    }
+}
+
+test "restart targets the exact saved chat, retains literal values and honors the current mode" {
+    let s = Session { path: "/project/123-9/transcript.json", snapshot: "[]" }
+    let args: Vec<str> = ["--system-prompt", "resume", "-m", "model", "-y", "resume", "old", "-c", "--continue"]
+    let argv = restart_argv("/bin/ben", args, restart_session(s), .Ask)
+    assert argv == ["/bin/ben", "--system-prompt", "resume", "-m", "model", "--mode", "ask", "resume", "123-9"]
+}
+
+test "restart in a new chat retains read-only and skips one-shot options" {
+    let s = Session { path: "/project/123-9/transcript.json" }
+    let args: Vec<str> = ["chat", "--worktree", "--read-only", "--image", "cat.png", "--mode", "auto", "--no-config"]
+    assert restart_argv("/ben", args, restart_session(s), .ReadOnly) == ["/ben", "chat", "--no-config", "--read-only"]
+}
