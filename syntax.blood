@@ -53,7 +53,8 @@ priv fn word_style(family: CodeFamily, token: str, next: u8, first: bool) -> str
             _ => ""
         }
     }
-    if !(family is .Shell) && (next == ':' || (family is .Config && next == '=')) { return "36" }
+    if next == ':' && (family is .Json || family is .Config || family is .CLike) { return "36" }
+    if next == '=' && family is .Config { return "36" }
     match token {
         "true" | "false" | "null" | "nil" | "None" | "True" | "False" | "undefined" => "35"
         _ if family is .Json || family is .Config => ""
@@ -72,6 +73,15 @@ priv fn word_style(family: CodeFamily, token: str, next: u8, first: bool) -> str
 priv fn number_end(line: str, start: u64) -> u64 {
     let i = start
     if line.byte(i) == '-' { i += 1 }
+    if line.byte(i) == '0' && i + 2 < line.len() && (line.byte(i + 1) == 'x' || line.byte(i + 1) == 'X') {
+        i += 2
+        while i < line.len() {
+            let c = line.byte(i)
+            if !(code_digit(c) || c == '_' || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) { break }
+            i += 1
+        }
+        return i
+    }
     while i < line.len() {
         let c = line.byte(i)
         if code_digit(c) || c == '_' { i += 1; continue }
@@ -147,7 +157,9 @@ priv fn highlight_code(mut syntax: CodeSyntax, line: str) -> str {
             continue
         }
         first = false
-        if !style.is_empty() {
+        // Bound added escapes on dense minified lines. Keep scanning so
+        // multiline comments and strings still end in the right place.
+        if !style.is_empty() && out.len() - plain < 32_768 {
             out.push(line[plain..start])
             out.push("\x1b[${style}m")
             out.push(line[start..i])

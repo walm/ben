@@ -1,0 +1,57 @@
+namespace ben
+
+test "syntax highlights JSON keys, escaped strings, signed exponents and literals without changing source" {
+    let line = r#"{ "a\"b" : "猫 // \"quoted\"", "n": -1.02e+04, "b": [true, false, null] }"#
+    let source = "```JSON title=fixture\n$line\n```"
+    let output = rendered(source, 80, true)
+    assert output.contains("\x1b[36m\"a\\\"b\"\x1b[0m")
+    assert output.contains("\x1b[32m\"猫 // \\\"quoted\\\"\"\x1b[0m")
+    assert output.contains("\x1b[33m-1.02e+04\x1b[0m")
+    for literal in ["true", "false", "null"] {
+        assert output.contains("\x1b[35m$literal\x1b[0m")
+    }
+    assert rendered(source) == "╭─ JSON title=fixture\n│ $line\n╰─\n"
+}
+
+test "syntax handles comments and multiline strings in streamed fences without bleeding" {
+    let md = Markdown { color: true, width: 80 }
+    let top = md_feed(mut md, "~~~ts\nconst x = 1; /* x\nret")
+    assert top.contains("\x1b[1;35mconst\x1b[0m") && top.contains("\x1b[2m/* x\x1b[0m")
+    let next = md_feed(mut md, "urn */ call(\"//\"); // hint\n/* open\n~~~\n```python\n")
+    assert next.contains("\x1b[2mreturn */\x1b[0m \x1b[94mcall\x1b[0m")
+    assert next.contains("\x1b[32m\"//\"\x1b[0m") && next.contains("\x1b[2m// hint\x1b[0m")
+    let tail = md_feed(mut md, "def get():\n  '''doc\n  # doc'''\n  return 0\n```\n")
+    assert tail.contains("\x1b[1;35mdef\x1b[0m") && tail.contains("\x1b[32m  # doc'''\x1b[0m")
+    assert tail.contains("\x1b[1;35mreturn\x1b[0m")
+}
+
+test "syntax styles common languages and leaves unknown fences literal" {
+    for tag in ["rs", "blood", "js", "typescript"] {
+        let syntax = code_syntax(tag)
+        let line = highlight_code(mut syntax, "let x = 0xff;")
+        assert line == "\x1b[1;35mlet\x1b[0m x = \x1b[33m0xff\x1b[0m;"
+    }
+    let bash = code_syntax("sh")
+    let command = highlight_code(mut bash, r#"echo $HOME '# path' # note"#)
+    assert command.contains("\x1b[94mecho\x1b[0m") && command.contains("\x1b[36m$$HOME\x1b[0m")
+    assert command.contains("\x1b[32m'# path'\x1b[0m") && command.ends_with("\x1b[2m# note\x1b[0m")
+    let query = code_syntax("SQL")
+    assert highlight_code(mut query, "SELECT 1").starts_with("\x1b[1;35mSELECT\x1b[0m")
+    let config = code_syntax("yaml")
+    assert highlight_code(mut config, "port: 3210") == "\x1b[36mport\x1b[0m: \x1b[33m3210\x1b[0m"
+    for tag in ["", "text", "imaginary"] {
+        let syntax = code_syntax(tag)
+        let line = "  let 静 = 0; // **plain**\t "
+        assert highlight_code(mut syntax, line) == line
+    }
+    let hostile = rendered("~~~js\nconst a = '\x1b]52;c;YQ==\x07';\n~~~", 60, true)
+    assert !hostile.contains("\x1b]") && !hostile.contains("\x07") && hostile.contains("�]52;c;YQ==�")
+}
+
+test "syntax bounds style overhead on minified lines and continues scanning comments" {
+    let syntax = code_syntax("jsonc")
+    let line = "${std.text.repeat("0,", 5000)}/* continuation"
+    let out = highlight_code(mut syntax, line)
+    assert out.len() - line.len() < 32800 && out.ends_with("0,0,/* continuation")
+    assert highlight_code(mut syntax, "1 */ 2") == "\x1b[2m1 */\x1b[0m \x1b[33m2\x1b[0m"
+}
