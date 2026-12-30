@@ -153,6 +153,7 @@ priv fn highlight_code(mut syntax: CodeSyntax, line: str) -> str {
             style = word_style(family, line[start..i], code_next(line, i), first)
         } else {
             if b == ';' || b == '|' || b == '&' { first = true }
+            else if b > 32 { first = false }
             i += 1
             continue
         }
