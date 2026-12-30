@@ -2,6 +2,7 @@
 
 import base64
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -22,6 +23,7 @@ PARTS = ("Select **one 猫 cafe\u0301** here.\n\n``", "`json\n" + FIRST[:9],
          FIRST[9:] + "\n```\n\n~~~python\n", LAST + "\n~~~\n\nComplete.  \n")
 SOURCE = "".join(PARTS)
 CLIP = re.compile(rb"\x1b]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
+CLOCK = r"(?:[01]\d|2[0-3]):[0-5]\d"
 
 
 def mouse(button, x, y, release=False):
@@ -36,6 +38,8 @@ class CopyTest(unittest.TestCase):
         # Capture OSC 52 strictly inside the PTY. Never send it to the caller's
         # terminal or launch desktop clipboard tools from this suite.
         fixture["env"].update(BEN_CLIPBOARD="osc52", BEN_NO_ANIMATION="1", LANG=lang)
+        if "TZ" in os.environ:
+            fixture["env"]["TZ"] = os.environ["TZ"]
         if not icons:
             fixture["env"]["BEN_NO_ICONS"] = "1"
         if not mouse:
@@ -47,7 +51,8 @@ class CopyTest(unittest.TestCase):
         self.proc = subprocess.Popen(**fixture, stdin=slave, stdout=slave, stderr=slave)
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
-        self.send(b"")
+        self.label = "⧉" if icons and lang != "C" else "Copy"
+        self.startup = self.send(b"")
         response = self.send(b"examples\r")
         self.assertNotIn(b"\x1b]52;", response)
         if color:
@@ -60,13 +65,18 @@ class CopyTest(unittest.TestCase):
         else:
             self.assertNotRegex(response, rb"\x1b\[[\d;]*m")
         self.rows = {}
+        self.styled = {}
         self.update_rows(response)
+        for row in self.rows.values():
+            if row.lstrip().startswith(("✦ Ben", "╭─")):
+                self.assertNotRegex(row, "⧉|Copy")
         self.assertIn(b"draft", self.send(b"draft"))
 
     def update_rows(self, response):
         # Ben repaints changed rows at column 1. Find controls by their
         # displayed positions so changes in padding don't break the tests.
         for y, row in re.findall(rb"\x1b\[(\d+);1H(.*?)\x1b\[K", response):
+            self.styled[int(y)] = row.decode()
             self.rows[int(y)] = re.sub(rb"\x1b\[[\d;]*m", b"", row).decode()
 
     def send(self, keys, *, quitting=False):
@@ -83,7 +93,9 @@ class CopyTest(unittest.TestCase):
         return frame
 
     def quit(self):
-        self.send(b"\x15/q\r", quitting=True)
+        frame = self.send(b"\x15/q\r", quitting=True)
+        if b"\x1b[?1003h" in self.startup:
+            self.assertIn(b"\x1b[?1003l", frame)
         self.assertEqual(self.proc.wait(timeout=3), 0)
 
     def assert_copy(self, keys, expected):
@@ -92,49 +104,96 @@ class CopyTest(unittest.TestCase):
         payloads = [base64.b64decode(raw, validate=True).decode() for raw in CLIP.findall(frame)]
         self.assertEqual(payloads, [expected])
 
-    def click_copy(self, heading, expected, label="⧉", index=0):
-        headers = sorted((y, row) for y, row in self.rows.items() if row.lstrip().startswith(heading))
-        self.assertTrue(headers, self.rows)
-        y, row = headers[index]
-        self.assertNotIn("[Copy]", row)
-        self.assertNotIn("⧉" if label == "Copy" else "Copy", row)
-        self.assertIn(label, row)
-        x = row.index(label) + len(label)  # Last cell of the displayed control.
+    def button(self, code=None, reply=0):
+        pattern = rf"{self.label} +{CLOCK}" if code is None else rf"╰─ +{self.label}"
+        footers = sorted(y for y, row in self.rows.items() if re.fullmatch(pattern, row.strip()))
+        self.assertTrue(footers, self.rows)
+        y = footers[reply if code is None else code]
+        x = self.rows[y].index(self.label) + len(self.label)  # Last cell of the control.
+        return x, y
+
+    def click_copy(self, expected, **target):
+        x, y = self.button(**target)
         self.assert_copy(mouse(0, x, y) + mouse(0, x, y, release=True), expected)
 
     def test_streamed_reply_and_earlier_replies_after_resume_copy_raw_markdown(self):
         self.start(history=True)
-        self.click_copy("✦ Ben", SOURCE)
-        second = "## Summary\n\nA [link](https://example.test/) and `inline code`."
+        self.click_copy(SOURCE)
+        # A long second reply puts both the first footer and its own heading
+        # outside the viewport. The button must still copy the entire reply.
+        second = ("## Summary\n\n" + "".join(f"- Item {i}\n" for i in range(24))
+                  + "\nA [link](https://example.test/) and `inline code`.")
         fixture = terminal.TerminalTest.fixture(self, parts=(second,))
         self.provider.write_bytes((Path(fixture["cwd"]) / "curl").read_bytes())
         self.update_rows(self.send(b"\x15another\r"))
+        # Backdate the first reply in the private fixture. A fresh clock
+        # reading on /resume must not replace its saved local time.
+        path, = self.provider.parent.rglob("transcript.json")
+        messages = json.loads(path.read_text())
+        messages[1]["timestamp"] -= 7200
+        saved_time = time.strftime("%H:%M", time.localtime(messages[1]["timestamp"]))
+        path.write_text(json.dumps(messages))
         self.update_rows(self.send(b"/resume\r"))
         self.send(b"draft")
-        self.click_copy("✦ Ben", second, index=-1)
-        self.update_rows(self.send(b"\x1b[5~"))  # PgUp to the older header.
-        self.click_copy("✦ Ben", SOURCE)
+        self.click_copy(second, reply=-1)
+        self.update_rows(self.send(b"\x1b[5~"))  # PgUp to the older footer.
+        self.assertTrue(self.rows[self.button()[1]].endswith(saved_time), self.rows)
+        self.click_copy(SOURCE)
         self.quit()
 
     def test_unstreamed_source_and_code_use_text_fallback_in_c_locale(self):
         self.start("--no-stream", color=False, lang="C")
-        self.click_copy("✦ Ben", SOURCE, "Copy")
-        self.click_copy("╭─ json", FIRST, "Copy")
+        self.assertNotIn(b"\x1b[?1003h", self.startup)
+        self.click_copy(SOURCE)
+        self.click_copy(FIRST, code=0)
         self.quit()
 
     def test_explicit_icon_opt_out_in_utf8_terminal(self):
         self.start(icons=False)
-        self.click_copy("✦ Ben", SOURCE, "Copy")
-        self.click_copy("╭─ python", LAST, "Copy")
+        x, y = self.button()
+        frame = self.send(mouse(35, x, y))
+        self.assertNotIn(b"\x1b]52;", frame)
+        self.assertIn(b"\x1b[1;36mCopy\x1b[0m", frame)
+        self.click_copy(SOURCE)
+        self.click_copy(LAST, code=1)
         self.quit()
 
     def test_click_copies_only_its_code_then_shortcut_copies_latest(self):
         self.start()
         # Tabs in the first block expand on screen. The second button still
         # needs to point at the correct source after display formatting.
-        for language, expected in (("python", LAST), ("json", FIRST)):
-            self.click_copy(f"╭─ {language}", expected)
+        self.click_copy(LAST, code=1)
+        self.click_copy(FIRST, code=0)
         self.assert_copy(b"\x19", LAST)
+        self.quit()
+
+    def test_hover_highlights_only_one_copy_control_and_leaves_the_time_dimmed(self):
+        self.start()
+        self.assertIn(b"\x1b[?1003h", self.startup)
+        reply_x, reply_y = self.button()
+        code_x, code_y = self.button(code=0)
+        normal = "\x1b[90m⧉\x1b[0m"
+        accent = "\x1b[1;36m⧉\x1b[0m"
+        self.assertIn(normal, self.styled[reply_y])
+        self.assertIn(normal, self.styled[code_y])
+        self.assertRegex(self.styled[reply_y], rf"\x1b\[2m *{CLOCK}\x1b\[0m")
+        initial = self.styled.copy()
+
+        def hover(x, y):
+            frame = self.send(mouse(35, x, y))
+            self.assertIn(b"draft", frame)
+            self.assertNotIn(b"\x1b]52;", frame)
+            self.update_rows(frame)
+
+        hover(reply_x, reply_y)
+        self.assertEqual(self.styled[reply_y], initial[reply_y].replace(normal, accent))
+        self.assertEqual(self.styled[code_y], initial[code_y])
+        hover(code_x, code_y)
+        self.assertEqual(self.styled[code_y], initial[code_y].replace(normal, accent))
+        self.assertEqual(self.styled[reply_y], initial[reply_y])
+        hover(60, code_y)
+        self.assertEqual(self.styled[code_y], initial[code_y])
+        self.click_copy(SOURCE)
         self.quit()
 
     def test_drag_across_styled_wide_text_copies_only_on_release(self):
@@ -155,9 +214,10 @@ class CopyTest(unittest.TestCase):
 
     def test_keyboard_copy_with_mouse_and_color_disabled(self):
         self.start("--no-stream", color=False, mouse=False)
+        self.assertNotIn(b"\x1b[?1003h", self.startup)
         for row in self.rows.values():
-            if row.lstrip().startswith(("✦ Ben", "╭─")):
-                self.assertNotRegex(row, "⧉|Copy")
+            self.assertNotRegex(row, r"⧉|\bCopy\b")
+        self.assertTrue(any(re.fullmatch(CLOCK, row.strip()) for row in self.rows.values()))
         self.assert_copy(b"\x19", LAST)
         self.quit()
 
