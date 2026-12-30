@@ -14,7 +14,8 @@ priv fn toggle(mut o: Options, args: str) -> str {
     match name {
         "codemode" => { o.code = enabled; if enabled { o.files = true } }
         "files" => {
-            if !enabled && (o.read_only || o.code) { return "File tools are required for code mode and read-only mode." }
+            if !enabled && o.read_only { return "File tools are required for read-only mode." }
+            if !enabled { o.code = false }
             o.files = enabled
         }
         "subagent" => o.workers = enabled

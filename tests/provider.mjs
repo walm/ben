@@ -185,7 +185,7 @@ test("read-only blocks unadvertised shell calls even with automatic approval", a
 test("the default shell runs without the provider key", async t => {
   const { ben, done } = await fixture(t, [
     body => {
-      assert.deepEqual(toolNames(body), ["bash"]);
+      assert.deepEqual(toolNames(body).sort(), ["bash", "codemode", "edit", "list", "read", "search", "write"]);
       return call("bash", { command: 'if [ -z "$BEN_API_KEY" ]; then echo clean; else echo leaked; fi' });
     },
     body => {
@@ -234,7 +234,7 @@ test("code mode sends only the script's selected output back to the model", asyn
     },
   ]);
   writeFileSync(join(cwd, "note.txt"), "omitted line\nselected\n");
-  assert.equal(await ben(["--code-mode", "-p", "Extract"]), "Filtered");
+  assert.equal(await ben(["-p", "Extract"]), "Filtered");
   done();
 });
 
@@ -316,14 +316,14 @@ test("project instructions and skills load only with trust, plan cannot mutate",
     body => {
       assert.match(body.messages[0].content, /project phrase/);
       assert.match(body.messages.at(-1).content, /my private skill/);
-      assert.deepEqual(toolNames(body).sort(), ["list", "read", "search"]);
+      assert.deepEqual(toolNames(body).sort(), ["codemode", "list", "read", "search"]);
       return answer("planned");
     }
   ]);
   writeFileSync(join(cwd, "AGENTS.md"), "project phrase");
   mkdirSync(join(cwd, ".ben/skills/plan"), {recursive: true});
   writeFileSync(join(cwd, ".ben/skills/plan/SKILL.md"), "my private skill");
-  assert.equal(await ben(["--system-prompt", "use this base", "--append-system-prompt", "extra", "-p", "go"]), "skipped");
+  assert.equal(await ben(["--no-code-mode", "--system-prompt", "use this base", "--append-system-prompt", "extra", "-p", "go"]), "skipped");
   assert.equal(await ben(["--trust", "-y", "-p", "/plan go"]), "planned");
   done();
 });
@@ -412,10 +412,13 @@ test("persistent model and tool preferences stay out of clean runs", async t => 
   const { ben, done } = await fixture(t, []);
   assert.equal(await ben(["model", "custom-model"]), "openai · custom-model");
   assert.equal(await ben(["model"]), "openai · custom-model");
-  assert.match(await ben(["tools", "enable", "codemode"]), /codemode/);
   assert.match(await ben(["tools"]), /codemode/);
-  assert.equal(await ben(["--no-config", "tools"]), "bash");
-  assert.equal(await ben(["tools", "disable", "codemode"]), "bash");
+  assert.equal(await ben(["tools", "disable", "files"]), "bash");
+  assert.equal(await ben(["tools"]), "bash");
+  assert.match(await ben(["--no-config", "tools"]), /codemode/);
+  assert.match(await ben(["tools", "enable", "codemode"]), /codemode/);
+  assert.match(await ben(["tools", "disable", "codemode"]), /write/);
+  assert.doesNotMatch(await ben(["tools"]), /codemode/);
   done();
 });
 

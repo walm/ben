@@ -1,6 +1,6 @@
 # Tools and approvals
 
-By default, Ben gives the model a Bash tool and asks before each command. For a first look at a repository, use `ben --read-only`. For direct file edits, use `ben --files`.
+Ben enables Bash, file tools and code mode by default. In Ask mode, the model can read workspace files without confirmation, but Bash commands and file changes require approval. For inspection only, use `ben --read-only`.
 
 ## Review an action
 
@@ -22,7 +22,7 @@ Choose an approval mode at startup or press **Shift+Tab** at the prompt or durin
 | `ben --mode full` or `ben -y` | Allow automatically | Allow automatically |
 | `ben --read-only` | Disabled | Disabled |
 
-Auto edits enables Ben’s file tools for this chat. If you switch during a turn, newly enabled tools become available on the next prompt. You can turn them off with `/tools disable files`. Full pre-approves the enabled tools. For a fresh chat with both file edits and Bash pre-approved, use `ben --files --mode full`.
+Auto edits enables Ben’s file tools for this chat. If you switch during a turn, newly enabled tools become available on the next prompt. You can turn them off with `/tools disable files`. Full pre-approves the enabled tools. For a fresh chat with both file edits and Bash pre-approved, use `ben --mode full`.
 
 The same rules apply to [code mode](code-mode.md). Read-only sessions stay locked. Inspection skills temporarily lock the mode for the duration of the task. Approval modes are never saved in settings.
 
@@ -32,9 +32,11 @@ The same rules apply to [code mode](code-mode.md). Read-only sessions stay locke
 
 | Option | Effect |
 | --- | --- |
-| `--files` | Add `list`, `read`, literal `search`, `write` and exact-match `edit`. |
+| `--no-files` | Disable file tools and code mode. Auto mode still enables file edits and read-only mode still allows inspection. |
+| `--no-code-mode` | Disable JavaScript without changing file access. |
+| `--files` | Enable `list`, `read`, literal `search`, `write` and exact-match `edit`. |
 | `--read-only` | Allow file inspection while disabling shell and file mutations, even with `--yes`. |
-| `--code-mode` | Add [code mode](code-mode.md) and the file tools allowed by the current policy. |
+| `--code-mode` | Enable [code mode](code-mode.md) and the file tools allowed by the current policy. |
 | `-y`, `--yes` | Same as `--mode full` for this invocation. |
 | `--sandbox` | Restrict Bash writes to the workspace with macOS sandbox-exec or Linux bubblewrap. |
 | `--worktree` | Start in a detached Git worktree at HEAD. |
@@ -61,7 +63,7 @@ By default the coordinator can make 20 model calls per task. Set `--max-turns N`
 
 ## Save tool preferences
 
-Run `ben tools` to check active tools. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
+Run `ben tools` to check active tools. Disabling `files` also disables `codemode`. Enabling `codemode` enables `files`. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
 
 ```sh
 ben tools enable codemode

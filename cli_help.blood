@@ -46,8 +46,10 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
         ("Tools and permissions", [
             ("ben tools", "[enable|disable X]", "List tools or save files, codemode, subagent"),
             ("ben code", "\"return ALL_TOOLS\"", "Run a local script. Use - to read stdin"),
-            ("--code-mode", "", "Use JavaScript to call tools"),
-            ("--files", "", "Enable list, read, search, write and edit"),
+            ("--code-mode", "", "Use JavaScript to call tools (default)"),
+            ("--no-code-mode", "", "Disable JavaScript tool calls"),
+            ("--files", "", "Enable workspace file tools (default)"),
+            ("--no-files", "", "Disable file tools and code mode"),
             ("--read-only", "", "Allow file inspection only"),
             ("--mode", "ask|auto|full", "Ask by default, auto edits or full approval"),
             ("-y, --yes", "", "Same as --mode full"),

@@ -176,16 +176,16 @@ test "only explicitly saved preferences survive and no config skips them" {
         let s = Session {}
         assert preference(mut o, mut s, "/model", "anthropic:example --save")?.contains("Saved")
         assert preference(mut o, mut s, "/effort", "high --save")?.contains("Saved")
-        assert preference(mut o, mut s, "/tools", "enable codemode --save")?.contains("Saved")
+        assert preference(mut o, mut s, "/tools", "disable codemode --save")?.contains("Saved")
         assert preference(mut o, mut s, "/prompt", "set keep --save")?.contains("Saved")
         assert preference(mut o, mut s, "/prompt", "append extra --save")?.contains("Saved")
         let _ = preference(mut o, mut s, "/verbose", "on")?
         let read = Options {}
         assert configure(mut read, [])? == ""
-        assert read.provider == "anthropic" && read.model == "example" && read.code && read.effort == "high"
+        assert read.provider == "anthropic" && read.model == "example" && !read.code && read.effort == "high"
         assert !read.verbose && read.system == "keep" && read.append == "extra"
         let clean = Options {}
-        assert configure(mut clean, ["--no-config"])? == "" && !clean.code && clean.effort == ""
+        assert configure(mut clean, ["--no-config"])? == "" && clean.code && clean.effort == ""
         assert !preference(mut clean, mut s, "/effort", "low --save")?.contains("Saved")
     }
 }

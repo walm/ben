@@ -110,6 +110,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--no-browser" => o.no_browser = true
             "--new-account" => o.new_account = true
             "--files" => o.files = true
+            "--no-files" => { o.files = false; o.code = false }
+            "--no-code-mode" => o.code = false
             "--trust" => o.trust = true
             "--code-mode" => o.code = true
             "--subagents" => o.workers = true

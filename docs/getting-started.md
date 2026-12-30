@@ -86,6 +86,6 @@ ben doctor
 ben --read-only -p "Where does this project handle permissions?"
 ```
 
-For an interactive session, run `ben`. Type `/help` to see the available commands or `/q` to exit. You can enable file tools, code mode and research workers together with `ben --files --code-mode --subagents`.
+For an interactive session, run `ben`. Type `/help` to see the available commands or `/q` to exit. File tools and code mode are on by default. Add research workers with `ben --subagents`.
 
 [Terminal guide](terminal.md) · [Tools and approvals](tools.md) · [All guides](README.md)

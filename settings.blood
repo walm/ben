@@ -5,8 +5,8 @@ namespace ben
 priv struct Settings {
     provider: str = "openai",
     model: str = "",
-    files: bool = false,
-    codemode: bool = false,
+    files: bool = true,
+    codemode: bool = true,
     subagent: bool = false,
     sandbox: bool = false,
     verbose: bool = false,
@@ -48,11 +48,12 @@ priv fn skip_settings(args: Vec<str>) -> bool {
 
 pub fn configure(mut o: Options, args: Vec<str>) -> str
     needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    if skip_settings(args) { return parse_options(mut o, args) }
-    let saved = settings()?
-    if std.sys.Env.var_non_empty("BEN_PROVIDER").is_none() { o.provider = saved.provider.clone() }
+    let skip = skip_settings(args)
+    let saved = if skip { Settings {} } else { settings()? }
     o.files = saved.files
     o.code = saved.codemode
+    if skip { return parse_options(mut o, args) }
+    if std.sys.Env.var_non_empty("BEN_PROVIDER").is_none() { o.provider = saved.provider.clone() }
     o.workers = saved.subagent
     o.sandbox = saved.sandbox
     o.verbose = saved.verbose
@@ -77,8 +78,8 @@ pub fn configure(mut o: Options, args: Vec<str>) -> str
         if verb != "enable" && verb != "disable" { return "Use ben tools enable or disable with a tool name." }
         let enabled = verb == "enable"
         match name {
-            "files" => saved.files = enabled
-            "codemode" => saved.codemode = enabled
+            "files" => { saved.files = enabled; if !enabled { saved.codemode = false } }
+            "codemode" => { saved.codemode = enabled; if enabled { saved.files = true } }
             "subagent" => saved.subagent = enabled
             _ => return "Choose files, codemode or subagent."
         }
@@ -97,5 +98,22 @@ test "saved settings exclude permissions and workers can opt out" {
         let opts = Options {}
         assert configure(mut opts, ["--no-config", "--read-only", "-p", "-"])? == ""
         assert opts.read_only && opts.mode is .Ask && !opts.workers
+    }
+}
+
+test "user sessions default to files and code mode, with independent opt-outs" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let o = Options {}
+        assert configure(mut o, [])? == ""
+        assert o.files && o.code && o.mode is .Ask && !o.workers && !o.trust
+        let clean = Options {}
+        assert configure(mut clean, ["--no-config"])? == ""
+        assert clean.files && clean.code
+        let native = Options {}
+        assert configure(mut native, ["--no-code-mode"])? == ""
+        assert native.files && !native.code
+        let shell = Options {}
+        assert configure(mut shell, ["--no-files"])? == ""
+        assert !shell.files && !shell.code
     }
 }

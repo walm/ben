@@ -258,7 +258,7 @@ class TerminalTest(unittest.TestCase):
                 quit_chat()
 
     def test_auto_enables_file_tools_for_the_chat(self):
-        send, quit_chat, _ = self.terminal(self.fixture(read_only=False))
+        send, quit_chat, _ = self.terminal(self.fixture("--no-files", read_only=False))
         self.assertNotIn(b"write", send(b"/tools\r", b"fixture-model", new_prompt=True))
         self.assertIn(b"write", send(b"\x1b[Z/tools\r", b"auto edits", new_prompt=True))
         self.assertIn(b"write", send(b"\x1b[Z/tools\r", b"full", new_prompt=True))

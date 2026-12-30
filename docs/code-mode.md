@@ -24,7 +24,7 @@ JS
 
 ## Use code mode in chat
 
-Start `ben --code-mode` or type `/tools enable codemode` to let the model run scripts. To run one yourself, enter `/code` followed by the JavaScript. Try `/code return ALL_TOOLS` to see the available names and descriptions.
+Code mode is on by default. Start `ben --no-code-mode` or type `/tools disable codemode` to turn it off. To run one yourself, enter `/code` followed by the JavaScript. Try `/code return ALL_TOOLS` to see the available names and descriptions.
 
 - `await tools.read({path})` and the other listed tools resolve to text or throw on error. Nested calls go through Ben's [normal permission checks](tools.md#review-an-action). Ben handles calls one at a time, including those submitted with `Promise.all`.
 - Only script output and errors return to the model. Use `text(value)`, `console.log` or `return` to select output.
