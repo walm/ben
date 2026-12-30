@@ -3,6 +3,7 @@ namespace ben
 // The parent alone owns the terminal. It accepts events only from the child
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
+    background: Option<str> = .None,
     screen: Screen = Screen {},
     expand: ExpandHint = ExpandHint {},
     state: StreamState = StreamState {},
@@ -430,6 +431,21 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
     render_live(mut p, "$text\n")
 }
 
+priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std.sys.PipeChild, allow: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let pending = std.mem.replace(mut p.background, .None)
+    if !allow || p.mode is .ReadOnly { return child.write_all("deny\n")? }
+    if pending is .Some(command) {
+        let result = if o.notification { problem("A notification cannot launch another background task.") }
+            else { start_background(bg, mut p.screen.sidebar, o, command, true) }
+        let label = if result.ok { "Background task #${p.screen.sidebar.serial} queued · Ctrl+T Tasks" }
+            else { visible(result.content) }
+        screen_add(mut p.screen, if result.ok { "tool" } else { "error" }, label)
+        return child.write_all("${std.json.encode(result)}\n")?
+    }
+    child.write_all("allow\n")?
+}
+
 priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind, bg: Background)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
@@ -498,9 +514,9 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 // Keep this grant local to this one child. Never persist it in
                 // Options, forward it to workers, or carry it into the queue.
                 f.allow_turn = !(p.mode is .ReadOnly)
-                child.write_all(if f.allow_turn { "allow\n" } else { "deny\n" })?
+                grant_action(mut p, o, bg, mut child, f.allow_turn)?
             } else if !action.is_empty() {
-                child.write_all("$action\n")?
+                grant_action(mut p, o, bg, mut child, action == "allow")?
             }
             paint = 0
         }
@@ -535,10 +551,25 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 return result.outcome
             }
             if !p.stopped {
+                if msg.kind == "task-output" {
+                    let _ = refresh_background(bg, mut p.screen.sidebar)
+                    let result = if o.fullscreen && kind is .Prompt && !(p.mode is .ReadOnly) {
+                        read_task_output(p.screen.sidebar, msg.content)
+                    } else { problem("Task logs unavailable.") }
+                    child.write_all("${std.json.encode(result)}\n")?
+                    continue
+                }
                 // A prompt may arrive while read_within is waiting on the
                 // child. Consume type-ahead as a draft before *showing* the
                 // confirmation. Only subsequent keystrokes can approve it.
                 if msg.kind == "approval" {
+                    if msg.name == "background" {
+                        if !o.fullscreen || !(kind is .Prompt) || o.demo || o.notification || p.mode is .ReadOnly {
+                            child.write_all("deny\n")?
+                            continue
+                        }
+                        p.background = .Some(msg.content.clone())
+                    }
                     let automatic = auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))
                     while input_ready(0)? {
                         if poll_keys(mut f, mut p.mode, mut p.screen, bg)? == "cancel" {
@@ -553,7 +584,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     // A request that needed approval still gets its own
                     // decision, even if Shift+Tab arrived with type-ahead.
                     if automatic && (auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))) {
-                        child.write_all("allow\n")?
+                        grant_action(mut p, o, bg, mut child, true)?
                         paint = 0
                         continue
                     }
@@ -577,6 +608,8 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     let saved = std.sys.Tty.raw_mode(stdin)?
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     let active = o.clone()
+    // User-invoked scripts are local and must never wake a provider.
+    if !(kind is .Prompt) { active.fullscreen = false }
     active.interactive = true
     // Let the terminal decide each request with the current setting. A
     // worker inheriting Auto or Full could bypass a mid-turn revocation.

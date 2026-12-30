@@ -75,6 +75,19 @@ priv fn turn_approval(name: str, details: str) -> bool needs { std.sys.Stdio } {
     (line("") ?? return false).trim() == "allow"
 }
 
+// The foreground turn cannot own a process which outlives it. Ask its
+// supervisor to approve and start the exact command, or read a saved log.
+priv fn ask_background(o: Options, kind: str, content: str) -> Outcome needs { std.sys.Stdio } {
+    if !live_chat(o) || !o.fullscreen || o.worker_job || o.read_only || o.demo {
+        return problem("Background tools require fullscreen chat.")
+    }
+    let msg = Event { kind: kind.clone(), name: "background", content: content.clone() }
+    std.sys.Stdio.write_out("${std.json.encode(msg)}\n") ?? return problem("Task request disconnected.")
+    let reply = line("") ?? return problem("Interrupted.")
+    if reply.trim() == "deny" { return problem("Permission denied. Ask the user before retrying.") }
+    std.json.decode<Outcome>(reply) ?? problem("Invalid task response.")
+}
+
 priv fn interrupted(o: Options) -> bool needs { std.sys.Poll } {
     if !o.control { return false }
     input_ready(0) ?? true
