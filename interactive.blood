@@ -378,7 +378,9 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
                 ui.screen.settings = settings_pane(o)
                 ui.screen.settings.open = false
             }
+            ui.images = std.mem.replace(mut o.images, [])
             let input = edit_prompt(prompt, mut history, mut ui, mut pending, panels, bg) ?? break
+            o.images = move ui.images
             ui.screen.editing = false
             if rich { set_mode(mut o, ui.mode) }
             if ui.screen.settings.accepted {

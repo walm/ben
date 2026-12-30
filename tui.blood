@@ -5,6 +5,10 @@ namespace ben
 priv struct EditorUi {
     screen: Screen = Screen {},
     model: str = "",
+    images: Vec<Attachment> = [],
+    image_notice: str = "",
+    protocol: str = "",
+    demo: bool = false,
     effort: str = "default",
     metrics: Metrics = Metrics {},
     tags: str = "",
@@ -37,12 +41,12 @@ priv fn switch_approval(mode: ApprovalMode) -> ApprovalMode {
 priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, std.sys.Fs } {
     let labels: Vec<str> = []
     if o.sandbox { labels.push("sandbox") }
-    if !o.images.is_empty() { labels.push("${o.images.len()} images") }
     if o.code { labels.push("code mode") }
     if o.workers { labels.push("workers") }
     let servers: Vec<str> = []
     if !o.clean && (try mcp_servers(o.trust)) is .Ok(config) { servers = mcp_names(config) }
     EditorUi {
+        protocol: image_protocol(), demo: o.demo,
         model: display_model(o), effort: display_effort(o),
         tags: std.text.join(labels, " · "),
         mode: approval_mode(o),

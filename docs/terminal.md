@@ -220,6 +220,10 @@ The first item shows the approval mode. Press **Shift+Tab** to [switch modes](to
 
 ## Images
 
+At the idle prompt, press **Ctrl+V** to attach an image from the local clipboard without submitting your draft. On macOS, use **Control+V**, not **Command+V**. Ben reads PNG or TIFF and converts TIFF to PNG. On Linux, PNG paste uses `wl-paste` on Wayland or `xclip` on X11. Normal terminal text paste is unchanged. Ben skips clipboard reads over SSH, in demo mode and with `BEN_CLIPBOARD=osc52`.
+
+Press **Ctrl+P** at the fullscreen prompt to preview queued attachments. **←/→** browse and **Esc** returns to the draft. Kitty and Ghostty preview PNG; iTerm2 and WezTerm use inline images. Other terminals, tmux and screen keep a text indicator. During a turn **Ctrl+P** still opens the follow-up queue. Use `/image clear` to remove pending images.
+
 Use `/image path/to/screenshot.png` before your question or repeat `--image PATH` on the command line. Choose a model that accepts the supplied format. Ben accepts up to four PNG, JPEG, GIF or WebP images totaling 4 MiB per message.
 
 ```sh

@@ -1,0 +1,102 @@
+namespace ben
+
+// Do not probe by sending escapes that could be mistaken for keyboard input.
+priv fn image_protocol() -> str needs { std.sys.Env } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    if std.sys.Env.var_non_empty("TMUX").is_some() || std.sys.Env.var_non_empty("STY").is_some()
+        || term.starts_with("screen") || term.starts_with("tmux") { return "" }
+    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    if term == "xterm-kitty" || term == "xterm-ghostty" || program == "ghostty" { return "kitty" }
+    if program == "iTerm.app" || program == "WezTerm" { return "iterm" }
+    ""
+}
+
+priv const KITTY_REMOVE: str = "\x1b_Ga=d,d=I,i=18029,q=2\x1b\\"
+
+// Fit the PNG's IHDR dimensions into the viewport. Terminal cells are
+// typically about twice as tall as they are wide.
+priv fn png_fit(data: str, cols: u64, rows: u64) -> (u64, u64) {
+    if data.len() < 32 { return (cols, rows) }
+    let header = std.enc.base64_decode_vec(data[..32].clone(), .Standard) ?? return (cols, rows)
+    if header.len() < 24 { return (cols, rows) }
+    let w: u64 = 0
+    let h: u64 = 0
+    for i in 16..20 {
+        w = w * 256 + header.view_of()[i].to_u64()
+        h = h * 256 + header.view_of()[i + 4].to_u64()
+    }
+    if w == 0 || h == 0 { return (cols, rows) }
+    if cols * h > 2 * rows * w { return (std.num.max(1, 2 * rows * w / h), rows) }
+    (cols, std.num.max(1, cols * h / (2 * w)))
+}
+
+// Only use base64 from explicit local attachments, never model output.
+priv fn preview_payload(image: Attachment, protocol: str, width: u64, height: u64) -> str {
+    if protocol == "iterm" {
+        return "\x1b]1337;File=inline=1;width=$width;height=$height;preserveAspectRatio=1:${image.data}\x07"
+    }
+    if protocol != "kitty" || image.mime != "image/png" { return "" }
+    let (cols, rows) = png_fit(image.data, width, height)
+    let result = ""
+    let from: u64 = 0
+    while from < image.data.len() {
+        let end = std.num.min(image.data.len(), from + 4096)
+        let options = if from == 0 { "a=T,f=100,i=18029,q=2,C=1,c=$cols,r=$rows," } else { "" }
+        let more = if end < image.data.len() { "1" } else { "0" }
+        result.push("\x1b_G${options}m=$more;${image.data[from..end]}\x1b\\")
+        from = end
+    }
+    result
+}
+
+priv fn preview_images(mut keys: KeyInput, stdin: std.os.Fd, mut ui: EditorUi)
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+    let count = ui.images.len()
+    if count == 0 { ui.image_notice = "No image attached · Ctrl+V to paste"; return }
+    let index = count - 1
+    let clear = if ui.protocol == "kitty" { "$KITTY_REMOVE\x1b[2J\x1b[H" } else { "\x1b[2J\x1b[H" }
+    ui.screen.previous.clear()
+    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("$clear\x1b[?25h") }
+    let cols: u64 = 0
+    let rows: u64 = 0
+    loop {
+        let size = std.sys.Tty.winsize(stdin)?
+        if cols != size.cols.to_u64() || rows != size.rows.to_u64() {
+            cols = size.cols.to_u64()
+            rows = size.rows.to_u64()
+            let item = ui.images[index]
+            let title = fit_row(" Image ${index + 1}/$count · ${item.mime} · ←→ browse · Esc close", cols.saturating_sub(1))
+            let body = if cols < 8 || rows < 5 { "" } else {
+                let payload = preview_payload(item, ui.protocol, cols - 3, rows - 4)
+                if payload.is_empty() { fit_row("Preview unavailable · image still attached", cols - 3) } else { move payload }
+            }
+            std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?25l$clear$title\x1b[3;2H$body")?
+        }
+        if keys.pos == keys.bytes.len() && !input_ready(180_000_000)? { continue }
+        let b = key_byte(mut keys)?
+        if b == 27 {
+            let seq = key_escape(mut keys)?
+            if seq == "200~" { let _ = key_paste(mut keys)?; continue }
+            if seq == "esc" { return }
+            if count > 1 && (seq == "C" || seq == "D") {
+                index = (index + if seq == "C" { 1 } else { count - 1 }) % count
+                cols = 0
+            }
+        } else if b == 3 || b == 4 || b == 13 || b == 16 || b == 113 { return }
+    }
+}
+
+test "image preview chunks Kitty PNG and suppresses unsupported protocols" {
+    let image = Attachment { mime: "image/png", data: std.text.repeat("A", 4100) }
+    let kitty = preview_payload(image, "kitty", 40, 10)
+    assert kitty.contains("c=40,r=10,m=1;")
+    assert kitty.ends_with("\x1b_Gm=0;AAAA\x1b\\")
+    assert preview_payload(image, "iterm", 40, 10).contains("1337;File=inline=1;")
+    assert preview_payload(image, "", 40, 10).is_empty()
+    image.mime = "image/gif"
+    assert preview_payload(image, "kitty", 40, 10).is_empty()
+    let vars = std.sys.EnvMap.from([("TERM", "xterm-kitty"), ("TMUX", "test"), ("SSH_TTY", "test")])?
+    provide { std.sys.Env.Fixed(move vars) } {
+        assert image_protocol().is_empty() && clipboard_image_command().is_err()
+    }
+}

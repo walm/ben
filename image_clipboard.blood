@@ -1,0 +1,79 @@
+namespace ben
+
+// Ask only for image representations. Never follow a filename from the
+// clipboard, evaluate clipboard text or put attachment bytes on argv.
+priv const MAC_IMAGE: str = "ObjC.import('AppKit');
+const p = $.NSPasteboard.generalPasteboard;
+let data = p.dataForType('public.png');
+if (data.isNil()) {
+    const tiff = p.dataForType('public.tiff');
+    if (!tiff.isNil() && tiff.length <= 67108864) {
+        const bitmap = $.NSBitmapImageRep.imageRepWithData(tiff);
+        if (!bitmap.isNil()) data = bitmap.representationUsingTypeProperties(4, $.NSDictionary.dictionary);
+    }
+}
+if (!data.isNil()) {
+    if (data.length > 4194304) data = data.subdataWithRange($.NSMakeRange(0, 4194305));
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData(data);
+}
+void 0;"
+
+priv fn clipboard_image_command() -> Result<std.sys.Command, str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("SSH_CONNECTION").is_some() || std.sys.Env.var_non_empty("SSH_CLIENT").is_some()
+        || std.sys.Env.var_non_empty("SSH_TTY").is_some() || std.sys.Env.var("BEN_CLIPBOARD") == .Some("osc52") {
+        return .Err("No local clipboard access · use /image PATH")
+    }
+    let cmd = std.sys.command("/usr/bin/osascript")
+    if std.os.target() is .MacOs { cmd.args = ["-l", "JavaScript", "-e", MAC_IMAGE] }
+    else if std.os.target() is .Linux && std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some() {
+        cmd = std.sys.command("/usr/bin/wl-paste")
+        cmd.args = ["--no-newline", "--type", "image/png"]
+    } else if std.os.target() is .Linux && std.sys.Env.var_non_empty("DISPLAY").is_some() {
+        cmd = std.sys.command("/usr/bin/xclip")
+        cmd.args = ["-selection", "clipboard", "-out", "-target", "image/png"]
+    } else { return .Err("No desktop clipboard · use /image PATH") }
+    let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+    for key in ["HOME", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(move env)
+    cmd.stderr = .Null
+    cmd.timeout_ns = 2_000_000_000
+    .Ok(cmd)
+}
+
+priv fn read_image_pipe(mut images: Vec<Attachment>, cmd: std.sys.Command) -> str needs { std.sys.Process } {
+    let child = std.sys.spawn_stdin(cmd) ?? return "Image clipboard unavailable · use /image PATH"
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_some(mut bytes) catch {
+            std.sys.IoError { .. } => { std.sys.PipeChild.abort(move child); return "Could not read clipboard image" }
+        }
+        if n == 0 { break }
+        if bytes.len() > 4_194_304 {
+            std.sys.PipeChild.abort(move child)
+            return "Image exceeds 4 MiB"
+        }
+    }
+    let exit = std.sys.PipeChild.close_exit(move child) ?? return "Clipboard unavailable"
+    if exit != std.sys.Exit.Code(0) || bytes.len() == 0 { return "No clipboard image · use /image PATH" }
+    if (try queue_image(mut images, bytes.view_of())) is .Err(err) { return err.path.clone() }
+    ""
+}
+
+priv fn paste_image(mut images: Vec<Attachment>) -> str needs { std.sys.Env, std.sys.Process } {
+    if images.len() >= 4 { return "Attach up to four images per message" }
+    match clipboard_image_command() {
+        .Err(reason) => reason.clone()
+        .Ok(cmd) => read_image_pipe(mut images, cmd)
+    }
+}
+
+test "pasted images share file attachment validation and never replace queued bytes" {
+    let images: Vec<Attachment> = []
+    assert (try queue_image(mut images, "not an image")).is_err()
+    for _ in 0..4 { queue_image(mut images, "GIF89a1234567")? }
+    assert (try queue_image(mut images, "GIF89a1234567")).is_err()
+    assert images.len() == 4 && valid_images(Message { role: "user", content: "test", images })
+}

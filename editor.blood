@@ -198,7 +198,8 @@ priv fn Composer.frame(c: Composer, prompt: str, cols: u64) -> (str, u64) {
 // Starting at column zero and clearing down also removes a shrinking menu.
 priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Picker, cols: u64, rows: u64,
     files: FileMenu = FileMenu {}, expand: ExpandHint = ExpandHint {}) -> (str, str) {
-    let draft = draft_window(c, prompt, cols, rows.saturating_sub(1))
+    let notice = !ui.image_notice.is_empty() || !ui.images.is_empty()
+    let draft = draft_window(c, prompt, cols, rows.saturating_sub(if notice { 2 } else { 1 }))
     let above = draft.above
     let below = draft.below
     let cursor = draft.cursor
@@ -216,8 +217,19 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
         out.push(tint(ghost, "2", ui.color))
     }
     let limit = rows.saturating_sub(2 + above + below)
-    let lines = if files.open { file_panel(files, width, limit, ui.color) }
-        else { menu_panel(ui, c, picker, width, limit) }
+    let room = if notice { limit.saturating_sub(1) } else { limit }
+    let lines = if files.open { file_panel(files, width, room, ui.color) }
+        else { menu_panel(ui, c, picker, width, room) }
+    if notice && limit > 0 {
+        let n = ui.images.len()
+        let info = if !ui.image_notice.is_empty() { ui.image_notice.clone() }
+            else {
+                let label = if n == 1 { "1 image" } else { "$n images" }
+                let preview = if ui.screen.enabled && !ui.protocol.is_empty() { " · Ctrl+P preview" } else { "" }
+                "$label attached$preview · /image clear"
+            }
+        lines.push(tint(fit_row("  $info", width), if ui.image_notice.is_empty() { "36" } else { "33" }, ui.color))
+    }
     if limit > 0 && width > 2 && lines.is_empty() && expand.number > 0 {
         lines.push(expand_hint(expand, width, ui.color))
     }
@@ -335,6 +347,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             continue
         }
         if b != 27 {
+            ui.image_notice = ""
             release_expand(mut expand)
             ui.screen.drag = .None
             ui.screen.feedback = ""
@@ -342,6 +355,14 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
+            22 => {
+                ui.image_notice = if ui.demo { "Image paste unavailable in demo mode" } else { paste_image(mut ui.images) }
+                continue
+            }
+            16 if ui.screen.enabled && !ui.demo => {
+                preview_images(mut keys, stdin, mut ui)?
+                continue
+            }
             20 => { let _ = screen_key(mut ui.screen, "tasks", panels.latest); continue }
             24 => { stop_selected(bg, ui.screen.sidebar); continue }
             25 => { let _ = input_screen(mut ui.screen, "copy", panels.latest); continue }
