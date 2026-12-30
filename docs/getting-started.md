@@ -16,6 +16,8 @@ Run these commands from the root of the Ben checkout.
 
 The build script uses Git to fetch the BloodJS revision pinned in `package.lock` and compiles a size-optimized executable. Code mode is built in. You can [try a local script](code-mode.md#run-a-script) before signing in.
 
+To try fullscreen chat without an account, run `./ben --demo` and send `tasks` or `approvals`. See the [offline demo guide](terminal.md#try-it-offline) for more examples.
+
 ## Install Ben
 
 Use `./ben` in the checkout, or install it to run `ben` from any project. The remaining guides assume `ben` is on your `PATH`.

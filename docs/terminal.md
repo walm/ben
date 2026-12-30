@@ -2,6 +2,37 @@
 
 Run `ben` in the project you want to work on. Type a request, then press **Enter**. Try `ben --read-only` for a session limited to inspection.
 
+## Fullscreen chat
+
+On an interactive terminal, Ben keeps your draft and status bar at the bottom of the window. Your messages have a shaded background. Ben’s replies, thinking summaries, Bash commands and subagent tasks each have a distinct label. Quitting with `/q` restores your original terminal screen.
+
+| Control | Action |
+| --- | --- |
+| **PgUp/PgDn** or **Shift+↑/↓** | Scroll the conversation by page. Use the mouse wheel for smaller steps. |
+| **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
+| **Ctrl+O** | Expand or collapse the latest saved panel in place. |
+| **Ctrl+T** or `/tasks` | Open or close Tasks. You can also click **Tasks** in the header. |
+| **Esc** in Tasks | Close the sidebar and return to the conversation. |
+
+Tasks shows live commands and subagents, plus the eight most recent completed jobs. Select a row with **↑/↓** or a click. Use **PgUp/PgDn** or the wheel over the sidebar to scroll the selected preview. It holds up to the last 8 KiB per task. The sidebar fills the transcript area on narrow terminals. Your draft stays available.
+
+Use `ben --inline` for the original scrolling interface. It keeps output in terminal history and offers a temporary **Ctrl+O** hint after a collapsed panel. **PgUp** opens the recent output viewer there. Piped input, redirected output and `TERM=dumb` keep their plain behavior.
+
+## Try it offline
+
+Start `ben --demo` to use a fake model without signing in. Send any ordinary message for a short tour, or enter one of these words as a prompt.
+
+| Prompt | What to try |
+| --- | --- |
+| `think` | Expand the simulated thinking summary. |
+| `command` or `fail` | Watch a passing or failing test run, then click the collapsed line count. |
+| `tasks` | Open Tasks with **Ctrl+T** and compare two subagent results. |
+| `approvals` | Try **A + Enter** to allow both simulated actions. Send `approve` next to see that Ben asks again. |
+| `long` | Scroll a long report while drafting another prompt. |
+| `chat` | Check Markdown headings and inline code. |
+
+The demo simulates usage statistics and tool events. It skips model requests, session storage and user settings. Direct shell commands, code mode, account changes and integrations are disabled. The editor and file picker still use your local environment.
+
 ## Find a command
 
 Type `/` at the start of a prompt and keep typing to filter commands and available skills. Use **↑** and **↓** to select a match. **Tab** fills in the draft. Try typing `/t enable c` and pressing **Tab** to complete `/t enable codemode`.
@@ -79,13 +110,12 @@ Save and exit (in Vim, `:wq`) to return to the prompt. Press **Enter** in Ben wh
 
 Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input.
 
-- An animated indicator shows activity and elapsed time. Ben shows **Thinking** when the provider signals a reasoning phase, **Writing** while text streams and the active tool name during execution. Set `BEN_NO_ANIMATION=1` to keep the labels without the spinner.
-- **PgUp** freezes a view of recent messages, tool calls and output while work continues. Use **PgUp/PgDn** or **Shift+↑/↓** to move by page, **↑/↓** for individual lines, and **Home/End** for the first or last page. **Esc** returns to live output.
+- An animated indicator shows activity and elapsed time. Ben shows **Thinking** when the provider signals a reasoning phase, **Writing** while text streams and the active tool name during execution. Set `BEN_NO_ANIMATION=1` to disable the spinner and shimmering highlights.
 - Bash commands appear in compact panels by default. Each panel follows up to 10 lines while the command runs. When it finishes, Ben dims the last three lines and shows a count of older lines. Failures keep a red status. Commands run in order.
 - In streaming ChatGPT sessions, Ben requests a public thinking summary. When one arrives, it gets the same rolling view and three-line preview. If the provider only signals a thinking phase, Ben shows the activity indicator. The final answer stays at normal brightness.
-- After a turn with panels, press **PgUp** at the next prompt to review recent output, including collapsed lines. Press **Esc** to return to your draft. Ben holds up to 128 KiB of scrollback in memory. Terminal control characters appear as plain text.
+- The fullscreen view keeps up to 512 recent message and output blocks. Saved conversation history is separate. Terminal control characters in messages appear as plain text.
 - At live output, **Esc** or **Ctrl+C** stops the current turn and drops queued prompts. Completed changes stay on disk.
-- `/verbose on` adds tool arguments, successful result previews and detailed panels for file inspections and subagents. `/verbose off` keeps command and thinking panels. Use `/verbose` to toggle the extra details.
+- `/verbose on` adds tool arguments, successful result previews and detailed panels for file inspections. Fullscreen chat shows subagent groups, commands and thinking summaries even with `/verbose off`. Use `/verbose` to toggle the extra details.
 - Use `/sessions` and `/resume` to find and reopen conversations. `/resume` displays earlier prompts and replies. See [Automation and history](automation.md).
 - Manage accounts with `/login`, `/login status` and `/logout`. Use `!command` to run a local shell command yourself.
 
@@ -101,11 +131,9 @@ With `/verbose on`, parallel file inspections and subagents share the available 
 
 ## Expand finished output
 
-At the next prompt after a panel finishes with hidden lines, press **Ctrl+O** to expand the latest collapsed panel. Your draft stays in place. The shortcut disappears after you use it, dismiss the hint with **Esc** or submit another prompt.
+Click a panel heading or its **[N lines collapsed]** label to expand it. Click again to collapse it. **Ctrl+O** toggles the most recent saved panel, even with text in your draft. Set `BEN_NO_MOUSE=1` to leave mouse handling to your terminal.
 
-When the hint says **Ctrl+O or click**, click **Expand output** or a visible **[N lines collapsed]** label from that turn. Each label opens its own panel. Typing releases the mouse for text selection. Set `BEN_NO_MOUSE=1` to leave mouse handling to your terminal. The keyboard shortcut also works in terminals without mouse support.
-
-For older output, use the number printed beside the collapsed count, such as `[15 lines collapsed]  /expand 2`. Ben prints the saved text locally without running the command again or contacting the model.
+For older output, use the number printed beside the collapsed count, such as `[15 lines collapsed]  /expand 2`. Ben toggles the saved text in the original conversation without running the command again or contacting the model. In `--inline` mode, Ben prints the full output below the conversation.
 
 | Command | What it shows |
 | --- | --- |
@@ -113,7 +141,7 @@ For older output, use the number printed beside the collapsed count, such as `[1
 | `/expand 2` | Panel 2, using the number beside the collapsed count. |
 | `/expand list` | Available panel numbers, commands and line counts, newest first. |
 
-Type `/expand ` with a space to choose a panel from the completion menu. Ben keeps the last eight collapsed panels in memory, separate from the **PgUp** buffer. Each tool's usual output limit applies. The saved panels are cleared by `/clear`, `/new`, switching chats with `/resume`, or quitting Ben.
+Type `/expand ` with a space to choose a panel from the completion menu. Ben keeps the last eight expandable panels in memory. Each tool's usual output limit applies. The saved panels are cleared by `/clear`, `/new`, switching chats with `/resume`, or quitting Ben.
 
 ## Read the status bar
 

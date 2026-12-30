@@ -7,8 +7,11 @@ By default, Ben gives the model a Bash tool and asks before each command. For a 
 Ben shows the command or proposed file contents before asking for approval. A `↪` marks a wrapped line. Edits show removed lines with `-` and added lines with `+`.
 
 - Type **y** and press **Enter** to allow one action.
+- In interactive chat, type **a** and press **Enter** to allow all remaining Bash commands and enabled file writes and edits for this prompt, including the action shown. This also applies inside code mode. The grant ends when the turn finishes, fails or stops, before any queued prompt starts. **Shift+Tab** clears the grant and cycles the session mode.
 - Press **Enter** with an empty answer to deny it.
 - Press **Esc** in chat to stop the turn.
+
+In fullscreen chat, use **PgUp/PgDn** to review long requests. If the window is too small to show a preview, enlarge it before answering. An approval never enables a disabled tool or removes a sandbox or read-only restriction.
 
 Choose an approval mode at startup or press **Shift+Tab** at the prompt or during a turn. The shortcut cycles through Ask, Auto edits and Full. It changes how Ben handles future requests. A pending question still requires your answer.
 
