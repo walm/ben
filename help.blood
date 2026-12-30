@@ -47,7 +47,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
     for item in move command_catalog() { catalog.insert(item.value.clone(), move item) }
     let out = ""
     for (title, names) in [
-        ("Chat", "/help /new /sessions /resume /transcript /expand /clear /stats /context /quit"),
+        ("Chat", "/help /new /sessions /resume /transcript /expand /tasks /clear /stats /context /quit"),
         ("Settings", "/models /model /effort /prompt /tools /sandbox /verbose"),
         ("File changes", "/diff /undo /redo"),
         ("Skills & tools", "/skills /design /plan /build /review /image /code"),
@@ -68,7 +68,9 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "/", hint: "Commands · ↑↓ select · Tab complete · Esc close" },
         Suggestion { value: "@", hint: "Files · ↑↓ select · Tab/Enter insert · Esc close" },
         Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
-        Suggestion { value: "Ctrl+O", hint: "Expand output while the hint is visible" },
+        Suggestion { value: "Ctrl+O", hint: "Toggle the latest saved panel" },
+        Suggestion { value: "Ctrl+T", hint: "Show tasks · ↑↓ select · Esc close" },
+        Suggestion { value: "A + Enter", hint: "At approval, allow all for this prompt" },
         Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline" },
         Suggestion { value: "Shift+Tab", hint: "Cycle ask → auto edits → full" },
         Suggestion { value: "Ctrl+C", hint: "Clear the draft or stop a running turn" },

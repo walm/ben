@@ -91,6 +91,13 @@ priv fn edit_file(draft: str) -> Outcome
     Outcome { ok: true, content: result }
 }
 
+priv fn open_editor(stdin: std.os.Fd, saved: std.sys.TtyMode, mut c: Composer, mut screen: Screen) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+    if screen.enabled { screen_leave(screen.mouse) }
+    defer { let _ = try screen_enter(mut screen) }
+    external_editor(stdin, saved, mut c)?
+}
+
 // The outer terminal owner retains its original saved mode for the final
 // restore. Return to raw input even after a failed launch or a cancelled edit.
 priv fn external_editor(stdin: std.os.Fd, saved: std.sys.TtyMode, mut c: Composer) -> str

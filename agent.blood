@@ -77,10 +77,16 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
                 let index = i + batch.len()
                 let f = calls[index].function
                 if !independent(o, f, remaining) { break }
-                if panels { event(o, "job-start", job_title(f), f.name) }
-                else { announce(o, f) }
+                if o.fullscreen && live_chat(o) && f.name == "subagent" { panels = true }
                 if f.name == "subagent" { remaining -= 1 }
                 batch.push(index)
+            }
+            // A mixed inspection/worker batch shares one ordered set of
+            // event indices. Show the whole group if it contains a worker.
+            for index in batch {
+                let f = calls[index].function
+                if panels { event(o, "job-start", job_title(f), f.name) }
+                else { announce(o, f) }
             }
             let root = if writable_worker(o) { home() } else { "" }
             let env: Vec<str> = if writable_worker(o) { child_env() } else { [] }

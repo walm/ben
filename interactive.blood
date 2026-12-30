@@ -28,40 +28,83 @@ priv fn transcript_path(session: Session) -> str {
     session.path.clone()
 }
 
-priv fn recap(o: Options, session: Session) needs { std.sys.Stdio, std.sys.Env } {
+priv fn chat_print(mut screen: Screen, text: str, kind: str = "info") needs { std.sys.Stdio } {
+    if screen.enabled { screen_add(mut screen, kind, text) }
+    else { std.sys.Stdio.eprintln(text) }
+}
+
+priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.Stdio, std.sys.Env } {
     let n = session.messages.len()
     if n == 0 { return }
-    std.sys.Stdio.eprintln("  Resumed $n messages")
+    chat_print(mut screen, "  Resumed $n messages")
     for msg in session.messages {
         if msg.role == "user" {
-            std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}")
-            if !msg.images.is_empty() { std.sys.Stdio.eprintln("  ${msg.images.len()} image(s)") }
+            if screen.enabled { screen_add(mut screen, "user", visible(msg.content)) }
+            else { std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}") }
+            if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
         } else if msg.role == "assistant" && !msg.content.is_empty() {
-            std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}")
+            if screen.enabled { screen_add(mut screen, "ben", model_display(o, msg.content)) }
+            else { std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}") }
         }
     }
 }
 
-priv fn respond(o: Options, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio } {
-    if outcome.ok && outcome.content.is_empty() { return }
-    if outcome.ok { event(o, "answer", outcome.content) } else { event(o, "error", outcome.content) }
+priv fn chat_error(o: Options, mut screen: Screen, text: str) needs { std.sys.Env, std.sys.Stdio } {
+    if screen.enabled { screen_add(mut screen, "error", visible(text)) }
+    else { event(o, "error", text) }
+}
+
+priv fn respond(o: Options, mut screen: Screen, outcome: Outcome) needs { std.sys.Env, std.sys.Stdio } {
+    if !outcome.ok { return chat_error(o, mut screen, outcome.content) }
+    if outcome.content.is_empty() { return }
+    if screen.enabled { screen_add(mut screen, "info", visible(outcome.content)) }
+    else { event(o, "answer", outcome.content) }
+}
+
+// These commands take over input or print their own prompts. Return the
+// terminal to its regular input protocol, then invalidate the saved frame.
+priv fn modal(mut s: Screen, opening: bool) needs { std.sys.Stdio } {
+    if !s.enabled { return }
+    s.previous.clear()
+    let mouse = if !s.mouse { "" } else if opening { "\x1b[?1000l\x1b[?1006l" } else { "\x1b[?1000h\x1b[?1006h" }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$mouse\x1b[2J\x1b[H") ?? return
 }
 
 priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups, mut edits: EditHistory)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
+    if o.demo && (text.starts_with("!") || text.starts_with("/")) {
+        match command {
+            "/" | "/help" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" => ()
+            _ => return chat_error(o, mut pending.screen, "Unavailable in demo mode. Try command, approvals or tasks.")
+        }
+    }
     if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) {
         let (verb, _) = split_command(rest)
         if command == "/sandbox" || (command == "/prompt" && verb == "file") || command == "/image" {
-            return event(o, "error", "Piped file and sandbox controls require --yes.")
+            return chat_error(o, mut pending.screen, "Piped file and sandbox controls require --yes.")
         }
     }
     let reply = match command {
         // Help is built entirely from Ben's own labels and styles. Keep
         // other command replies on the sanitized output path below.
-        "/help" | "/" => return std.sys.Stdio.eprintln(command_help(terminal_width(2), terminal_color()))
+        "/help" | "/" => {
+            if o.fullscreen {
+                pending.screen.following = false
+                pending.screen.top = pending.screen.total
+            }
+            let width = if o.fullscreen { o.markdown_width } else { terminal_width(2) }
+            return chat_print(mut pending.screen, command_help(width, terminal_color()))
+        }
+        "/tasks" => {
+            if !o.fullscreen { return std.sys.Stdio.eprintln("Tasks are available in fullscreen chat.") }
+            pending.screen.sidebar.open = !pending.screen.sidebar.open
+            return
+        }
         "/models" => {
+            modal(mut pending.screen, true)
+            defer modal(mut pending.screen, false)
             let result = select_model(mut o, mut session, rest)?
             if result.is_empty() { return }
             result
@@ -74,15 +117,17 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 verb == "servers" || verb == "list" || verb == "reload" || verb == "refresh" || verb == "help"
             } else { verb == "info" || verb == "list" }
             if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && !inspect {
-                return event(o, "error", "Piped integration commands require --yes.")
+                return chat_error(o, mut pending.screen, "Piped integration commands require --yes.")
             }
-            return respond(o, integration_command(o, command[1..], rest)?)
+            return respond(o, mut pending.screen, integration_command(o, command[1..], rest)?)
         }
         "/login" | "/logout" => {
-            if !std.sys.Stdio.is_tty(0) { return event(o, "error", "Use ben login or ben logout outside chat.") }
+            if !std.sys.Stdio.is_tty(0) { return chat_error(o, mut pending.screen, "Use ben login or ben logout outside chat.") }
             let auth = o.clone()
             auth.action = command[1..].clone()
             auth.target = if rest.is_empty() { "chatgpt" } else { rest.clone() }
+            modal(mut pending.screen, true)
+            defer modal(mut pending.screen, false)
             let outcome = authenticate(auth)?
             if outcome.ok && command == "/login" && auth.target != "status" {
                 o.menu_models.clear()
@@ -91,10 +136,10 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 o.provider = auth.target.clone()
                 o.model = ""
                 let error = parse_options(mut o, [])
-                if !error.is_empty() { return event(o, "error", error) }
+                if !error.is_empty() { return chat_error(o, mut pending.screen, error) }
                 resolve_model(mut o)?
             }
-            return respond(o, outcome)
+            return respond(o, mut pending.screen, outcome)
         }
         "/image" => {
             if rest == "clear" { o.images.clear() }
@@ -105,44 +150,50 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         "/diff" | "/undo" | "/redo" => {
             let preview = command == "/diff"
             if !rest.is_empty() && !(preview && rest == "--redo") {
-                return event(o, "error", "Use /diff [--redo], /undo or /redo.")
+                return chat_error(o, mut pending.screen, "Use /diff [--redo], /undo or /redo.")
             }
-            if !preview && o.read_only { return event(o, "error", "File changes disabled in read-only mode.") }
+            if !preview && o.read_only { return chat_error(o, mut pending.screen, "File changes disabled in read-only mode.") }
             if !preview && !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) {
-                return event(o, "error", "Piped undo and redo require --yes.")
+                return chat_error(o, mut pending.screen, "Piped undo and redo require --yes.")
             }
             let action = if rest == "--redo" { "preview" } else { command.clone() }
             let result = edit_command(session.path, mut edits, action, EditBatch {}, terminal_color())?
-            if preview && result.ok { return std.sys.Stdio.eprintln(result.content) }
-            return respond(o, result)
+            if preview && result.ok { return chat_print(mut pending.screen, result.content) }
+            return respond(o, mut pending.screen, result)
         }
         "/context" => context_info(o, session)
         "/expand" => {
+            if o.fullscreen && rest != "list" {
+                let id = if rest.is_empty() { pending.panels.latest } else { std.num.parse_u64(rest) ?? 0 }
+                if toggle_panel(mut pending.screen, id) { return }
+            }
             let expanded = expand_panel(pending.panels, rest, terminal_width(2), terminal_color())
-            return std.sys.Stdio.eprintln(expanded)
+            return chat_print(mut pending.screen, expanded)
         }
         "/transcript" => transcript_path(session)
         "/sessions" => sessions(rest == "--all")?
         "/clear" => {
             pending.panels.items.clear()
-            if o.markdown_width > 0 { std.sys.Stdio.write_err_bytes("\x1b[2J\x1b[H")? }
+            clear_screen_history(mut pending.screen)
+            if !o.fullscreen && o.markdown_width > 0 { std.sys.Stdio.write_err_bytes("\x1b[2J\x1b[H")? }
             return
         }
         "/new" | "/resume" => {
-            if command == "/resume" && o.ephemeral { return event(o, "error", "History is disabled.") }
+            if command == "/resume" && o.ephemeral { return chat_error(o, mut pending.screen, "History is disabled.") }
             o.resume = if command == "/resume" { if rest.is_empty() { "latest" } else { rest.clone() } } else { "" }
             let next = open_session(o)?
             let error = refresh(mut next)?
-            if !error.is_empty() { return event(o, "error", error) }
+            if !error.is_empty() { return chat_error(o, mut pending.screen, error) }
             o.images.clear()
             session = move next
             edits = EditHistory {}
             pending.panels.items.clear()
-            recap(o, session)
+            clear_screen_history(mut pending.screen)
+            recap(o, session, mut pending.screen)
             transcript_path(session)
         }
         "/code" => {
-            if !o.code { return event(o, "error", "Enable with /tools enable codemode.") }
+            if !o.code { return chat_error(o, mut pending.screen, "Enable with /tools enable codemode.") }
             if o.markdown_width > 0 {
                 // A local script only needs its store and edit batch. Keep
                 // the conversation out of the worker and out of its reply.
@@ -152,36 +203,37 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 session.changes = move local.changes
                 if !result.ok { pending.expand.labels.clear() }
                 else if !result.content.is_empty() { advance_hint(mut pending.expand, "${visible(result.content)}\n") }
-                return respond(o, result)
+                return respond(o, mut pending.screen, result)
             }
-            return respond(o, code_mode(o, rest, mut session.store, mut session.changes))
+            return respond(o, mut pending.screen, code_mode(o, rest, mut session.store, mut session.changes))
         }
         _ => {
             if text.starts_with("!") {
-                if o.read_only { return event(o, "error", "Shell disabled in read-only mode.") }
-                if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) { return event(o, "error", "Piped commands require --yes.") }
+                if o.read_only { return chat_error(o, mut pending.screen, "Shell disabled in read-only mode.") }
+                if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) { return chat_error(o, mut pending.screen, "Piped commands require --yes.") }
                 if o.markdown_width > 0 {
                     let local = Session {}
                     let result = run_live(mut o, text[1..], mut local, mut pending, .Bash)?
                     if !result.ok { pending.expand.labels.clear() }
-                    return respond(o, result)
+                    return respond(o, mut pending.screen, result)
                 }
-                return respond(o, shell(text[1..].clone(), o))
+                return respond(o, mut pending.screen, shell(text[1..].clone(), o))
             }
-            if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
+            if !o.fullscreen && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
             let result = if o.markdown_width > 0 { run_live(mut o, text, mut session, mut pending)? }
                 else { submit(o, text, mut session)? }
             o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
                 let answer = "${model_display(o, result.content)}\n"
+                if o.fullscreen { return screen_add(mut pending.screen, "ben", answer) }
                 advance_hint(mut pending.expand, answer)
                 return send_output(answer)
             }
             if !result.ok { pending.expand.labels.clear() }
-            return respond(o, result)
+            return respond(o, mut pending.screen, result)
         }
     }
-    std.sys.Stdio.eprintln(visible(reply))
+    chat_print(mut pending.screen, visible(reply))
 }
 
 priv fn terminal_width(fd: i32) -> u64 needs { std.sys.Tty } {
@@ -205,54 +257,81 @@ pub fn chat(mut o: Options) -> u8
     let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
     if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = terminal_width(1) }
-    let info = if rich { "/h help   /q quit" } else { "${mode_label(approval_mode(o))}   ·   ${visible(o.model)}" }
-    std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   ${visible(dir)}\n  $provider   ·   $info")
-    if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
-        std.sys.Stdio.eprintln("  Project instructions skipped. Start with --trust to include them.")
+    o.fullscreen = o.markdown_width > 0 && !o.inline_ui && !o.json
+    let fullscreen = o.fullscreen
+    let mouse = std.sys.Env.var_non_empty("BEN_NO_MOUSE").is_none()
+    let path = visible(dir).replace("\n", " ").replace("\t", " ")
+    let screen = Screen { enabled: fullscreen, color: terminal_color(), mouse }
+    if fullscreen {
+        o.markdown_width = std.num.max(8, o.markdown_width.saturating_sub(3))
+    } else {
+        let info = if rich { "/h help   /q quit" } else { "${mode_label(approval_mode(o))}   ·   ${visible(o.model)}" }
+        std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   $path\n  $provider   ·   $info")
     }
-    if o.provider == "chatgpt" {
-        let status = plan_status(o.account)?
-        if status != "plan enabled" { std.sys.Stdio.eprintln("  ChatGPT $status") }
-    } else if o.base.is_empty() && provider_key(o)?.is_empty() {
-        std.sys.Stdio.eprintln("  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
+    if o.demo {
+        chat_print(mut screen, "${accent("Offline demo")}   Type anything for a tour, or try a scene\nthink · command · tasks · approvals · fail · long · chat")
+    } else {
+        if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
+            chat_print(mut screen, "  Project instructions skipped. Start with --trust to include them.")
+        }
+        if o.provider == "chatgpt" {
+            let status = plan_status(o.account)?
+            if status != "plan enabled" { chat_print(mut screen, "  ChatGPT $status") }
+        } else if o.base.is_empty() && provider_key(o)?.is_empty() {
+            chat_print(mut screen, "  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
+        }
     }
-    recap(o, session)
+    recap(o, session, mut screen)
     let prompt = accent("❯ ")
-    let pending = Followups {}
+    defer { if fullscreen { screen_leave(mouse) } }
+    screen_enter(mut screen)?
+    let pending = Followups { screen }
     let edits = EditHistory {}
     let persist = rich && !o.ephemeral
     let history: Vec<str> = if persist { load_inputs() } else { [] }
     loop {
-        if std.sys.Stdio.is_tty(2) {
+        if fullscreen {
+            let label = if o.demo { "Offline demo" } else if o.provider == "chatgpt" { "ChatGPT" } else { visible(o.provider) }
+            pending.screen.title = "$label   ·   $path"
+        }
+        if !fullscreen && std.sys.Stdio.is_tty(2) {
             std.sys.Stdio.eprintln("")
             advance_hint(mut pending.expand, "\n")
         }
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
         let raw = if !pending.queue.is_empty() {
             let item = pending.queue.try_remove(0) ?? break
-            std.sys.Stdio.eprintln("$prompt${visible(item)}")
+            if !fullscreen { std.sys.Stdio.eprintln("$prompt${visible(item)}") }
             remember_input(mut history, item)
             item
         } else {
             let panels = std.mem.replace(mut pending.panels, PanelHistory {})
             ui.panels = panel_choices(panels)
+            ui.screen = std.mem.replace(mut pending.screen, Screen {})
             let input = edit_line(prompt, mut history, mut ui, move pending, panels) ?? break
             if rich { set_mode(mut o, ui.mode) }
-            pending = Followups { panels }
+            pending = Followups { panels, screen: move ui.screen }
             input
         }
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
         if persist && (try save_input(raw)).is_err() {
-            std.sys.Stdio.eprintln("  Could not save input history.")
+            chat_print(mut pending.screen, "  Could not save input history.")
         }
-        if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
+        if fullscreen {
+            o.markdown_width = std.num.max(8, terminal_width(1).saturating_sub(3))
+            let word = command_word(text)
+            if word != "/expand" && word != "/tasks" && word != "/clear" {
+                pending.screen.following = true
+                screen_add(mut pending.screen, "user", visible(raw.trim()))
+            }
+        } else if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
         session.changes = EditBatch { enabled: true }
         handle(mut o, mut session, text, mut pending, mut edits) catch {
             std.sys.IoError { path, kind } => {
                 pending.expand.labels.clear()
-                event(o, "error", "$path · ${kind.message()}")
+                chat_error(o, mut pending.screen, "$path · ${kind.message()}")
             }
         }
         remember_changes(o, mut session, mut edits)

@@ -1,0 +1,234 @@
+namespace ben
+
+// Rendered transcript only. Original messages and tool results stay in
+// Session. Keep byte offsets rather than allocating a string per display row.
+priv struct ScreenBlock {
+    kind: str,
+    body: str,
+    number: u64 = 0,
+    expanded: bool = false,
+    width: u64 = 0,
+    start: u64 = 0,
+    lines: Vec<u64> = [],
+}
+
+priv struct Screen {
+    enabled: bool = false,
+    color: bool = false,
+    mouse: bool = false,
+    title: str = "",
+    sidebar: Sidebar = Sidebar {},
+    blocks: Vec<ScreenBlock> = [],
+    writing: bool = false,
+    following: bool = true,
+    top: u64 = 0,
+    page: u64 = 0,
+    total: u64 = 0,
+    width: u64 = 0,
+    cols: u64 = 0,
+    rows: u64 = 0,
+    previous: Vec<str> = [],
+    targets: Vec<u64> = [],
+}
+
+priv fn clear_screen_history(mut s: Screen) {
+    s.blocks.clear()
+    s.targets.clear()
+    s.sidebar = Sidebar {}
+    s.top = 0
+    s.following = true
+    s.writing = false
+}
+
+// Only Ben-generated SGR escapes enter a block. All other text must pass
+// through visible() before styling. Tabs are expanded before measuring.
+priv fn after_sgr(text: str, from: u64) -> u64 {
+    let i = from + 1
+    while i < text.len() && text.byte(i) != 'm' { i += 1 }
+    std.num.min(i + 1, text.len())
+}
+
+priv fn index_block(mut b: ScreenBlock, width: u64) {
+    if b.width == width && !b.lines.is_empty() { return }
+    b.width = width
+    b.lines.clear()
+    b.lines.push(0)
+    let cells: u64 = 0
+    let i: u64 = 0
+    while i < b.body.len() {
+        let c = b.body.byte(i)
+        if c == 27 { i = after_sgr(b.body, i); continue }
+        if c == 10 {
+            i += 1
+            if i < b.body.len() { b.lines.push(i) }
+            cells = 0
+            continue
+        }
+        let next = b.body.next_grapheme(i)
+        let size = std.text.grapheme_width(b.body[i..next])
+        if cells > 0 && cells + size > width {
+            b.lines.push(i)
+            cells = 0
+        }
+        cells += size
+        i = next
+    }
+}
+
+priv fn block_line(b: ScreenBlock, row: u64) -> str {
+    let start = b.lines[row]
+    let end = if row + 1 == b.lines.len() { b.body.len() } else { b.lines[row + 1] }
+    if end > start && b.body.byte(end - 1) == 10 { end -= 1 }
+    b.body[start..end].clone()
+}
+
+priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
+    s.writing = false
+    if text.is_empty() && kind != "ben" { return }
+    // A sliding window also bounds reflow work on resize. The on-disk
+    // conversation and the separate panel history are unaffected.
+    if s.blocks.len() >= 512 {
+        if s.blocks.try_remove(0) is .Some(old) {
+            s.top = s.top.saturating_sub(old.lines.len() + 1)
+        }
+    }
+    let body = text.replace("\t", "  ")
+    if kind == "ben" { body = "${tint("✦ Ben", "1;36", s.color)}\n$body" }
+    else if kind == "user" { body = "❯ You   $body" }
+    else if kind == "error" { body = "${tint("! Error", "1;31", s.color)}  $body" }
+    s.blocks.push(ScreenBlock { kind: kind.clone(), body, number })
+}
+
+// live_markdown may retract the current one-line preview, e.g. when a
+// table delimiter arrives. Consume that edit here, never in the terminal.
+priv fn screen_delta(mut s: Screen, piece: str) {
+    if piece.is_empty() { return }
+    if !s.writing {
+        screen_add(mut s, "ben", "")
+        s.writing = true
+    }
+    let i = s.blocks.len() - 1
+    let clean = piece.replace("\t", "  ")
+    let reset = "\r\x1b[2K"
+    if clean.starts_with(reset) {
+        let pos = s.blocks[i].body.rfind("\n") ?? 0
+        s.blocks[i].body = s.blocks[i].body[..pos + 1].clone()
+        clean = clean[reset.len()..].clone()
+    }
+    s.blocks[i].body.push(clean)
+    s.blocks[i].width = 0
+}
+
+priv fn panel_body(job: CommandPanel, expanded: bool, width: u64, color: bool) -> str {
+    let rows = command_panel(job, width, FINISHED_ROWS + 3, color, 0)
+    if rows.len() < 3 || job.number == 0 { return std.text.join(rows, "\n") }
+    let count = row_count(job)
+    let label = if expanded { "▾ [$count lines expanded]" }
+        else { "▸ ${collapsed_label(count - FINISHED_ROWS, 0, width)}" }
+    let hint = if std.text.str_width(label) + 12 <= width { "  /expand ${job.number}" } else { "" }
+    rows[1] = tint(fit_row("$label$hint", width), "36", color)
+    let body = if expanded {
+        let full = expanded_panel(job, color)
+        let skip = full.find("\n") ?? full.len()
+        "${rows[0]}\n${rows[1]}${full[skip..]}"
+    } else { std.text.join(rows, "\n") }
+    if !expanded && !job.worktree.is_empty() { body.push("\n  ${job.worktree}") }
+    body
+}
+
+priv fn index_screen(mut s: Screen, panels: PanelHistory, width: u64) -> u64 {
+    let pos: u64 = 0
+    for i in 0..s.blocks.len() {
+        let number = s.blocks[i].number
+        if number > 0 {
+            let expired = panels.items.is_empty() || number < panels.items[0].number
+            if expired {
+                s.blocks[i].number = 0
+                s.blocks[i].expanded = false
+                // Keep the summary, remove its now-stale action.
+                let body = s.blocks[i].body
+                let head = body.find("\n") ?? body.len()
+                s.blocks[i].body = "${body[..head]}\n${tint("  Output expired", "2", s.color)}"
+                s.blocks[i].width = 0
+            } else if s.blocks[i].width != width {
+                for job in panels.items {
+                    if job.number == number {
+                        s.blocks[i].body = panel_body(job, s.blocks[i].expanded, width, s.color)
+                        break
+                    }
+                }
+            }
+        }
+        index_block(mut s.blocks[i], width)
+        s.blocks[i].start = pos
+        pos += s.blocks[i].lines.len() + 1
+    }
+    pos
+}
+
+priv fn toggle_panel(mut s: Screen, number: u64) -> bool {
+    if number == 0 { return false }
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].number != number { continue }
+        let start = s.blocks[i].start
+        // Anchor an on-screen header at its current position. Jump to the
+        // header when the user requests a panel outside the viewport.
+        if start + 1 < s.top || start >= s.top + s.page { s.top = start }
+        s.following = false
+        s.blocks[i].expanded = !s.blocks[i].expanded
+        s.blocks[i].width = 0
+        return true
+    }
+    false
+}
+
+priv fn scroll_screen(mut s: Screen, up: bool, amount: u64) {
+    let last = s.total.saturating_sub(s.page)
+    s.top = if up { s.top.saturating_sub(amount) } else { std.num.min(last, s.top + amount) }
+    s.following = s.top == last
+}
+
+priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
+    if !s.mouse || !seq.ends_with("M") { return }
+    let coords = seq[1..seq.len() - 1].clone().split(";")
+    if coords.len() != 3 { return }
+    let x = std.num.parse_u64(coords[1]) ?? return
+    let y = std.num.parse_u64(coords[2]) ?? return
+    if x == 0 || x >= s.cols || y == 0 || y > s.page + 1 { return }
+    let side = s.sidebar.open && x > s.width
+    if coords[0] == "64" || coords[0] == "65" {
+        let up = coords[0] == "64"
+        if side { let _ = sidebar_key(mut s.sidebar, if up { "wheel-up" } else { "wheel-down" }) }
+        else { scroll_screen(mut s, up, 3) }
+    } else if coords[0] == "0" && !asking {
+        if y == 1 {
+            if x >= s.cols.saturating_sub(14) { s.sidebar.open = !s.sidebar.open }
+        } else if side {
+            sidebar_click(mut s.sidebar, y - 2)
+        } else if y - 2 < s.targets.len() {
+            let id = s.targets[y - 2]
+            let _ = toggle_panel(mut s, id)
+        }
+    }
+}
+
+priv fn screen_key(mut s: Screen, key: str, latest: u64, asking: bool = false) -> bool {
+    if !s.enabled { return false }
+    if key.starts_with("<") { screen_mouse(mut s, key, asking); return true }
+    if !asking {
+        if key == "tasks" { s.sidebar.open = !s.sidebar.open; return true }
+        if key == "expand" { let _ = toggle_panel(mut s, latest); return true }
+        if key == "esc" && s.sidebar.open { s.sidebar.open = false; return true }
+        if s.sidebar.open && sidebar_key(mut s.sidebar, key) { return true }
+    }
+    let step = std.num.max(1, s.page.saturating_sub(2))
+    match key {
+        "5~" | "1;2A" => scroll_screen(mut s, true, step)
+        "6~" | "1;2B" => scroll_screen(mut s, false, step)
+        "A" if !s.following => scroll_screen(mut s, true, 1)
+        "B" if !s.following => scroll_screen(mut s, false, 1)
+        "esc" if !s.following => s.following = true
+        _ => return false
+    }
+    true
+}

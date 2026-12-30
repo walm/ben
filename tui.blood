@@ -3,6 +3,7 @@ namespace ben
 // Capture the model and available skills once per prompt. Rendering the menu
 // never opens a file or makes a provider request.
 priv struct EditorUi {
+    screen: Screen = Screen {},
     model: str = "",
     metrics: Metrics = Metrics {},
     tags: str = "",

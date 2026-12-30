@@ -1,0 +1,167 @@
+namespace ben
+
+priv fn screen_enter(mut s: Screen) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !s.enabled { return }
+    s.previous.clear()
+    let mouse = if s.mouse { "\x1b[?1000h\x1b[?1006h" } else { "" }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049h\x1b[H\x1b[2J$mouse")?
+}
+
+priv fn screen_leave(mouse: bool) needs { std.sys.Stdio } {
+    let release = if mouse { "\x1b[?1000l\x1b[?1006l" } else { "" }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$release\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l") ?? return
+}
+
+// Fit a styled row by graphemes, not UTF-8 bytes or SGR length. Isolate
+// styles so a wrapped code block can never tint the adjacent task pane.
+priv fn screen_fit(text: str, width: u64, pad: bool, color: bool) -> str {
+    let cells: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 27 { i = after_sgr(text, i); continue }
+        let next = text.next_grapheme(i)
+        let size = std.text.grapheme_width(text[i..next])
+        if cells + size > width { break }
+        cells += size
+        i = next
+    }
+    let out = text[..i].clone()
+    if pad && cells < width { out.push(std.text.repeat(" ", width - cells)) }
+    if color && text.contains("\x1b") { out.push("\x1b[0m") }
+    out
+}
+
+// A short highlight travels along the active label only. Time comes from
+// the existing live redraw tick. The idle editor never runs animation.
+priv fn shimmer(text: str, ms: u64, enabled: bool) -> str {
+    if !enabled || text.is_empty() { return text.clone() }
+    let head = (ms / 100) % (std.text.str_width(text) + 10)
+    let out = ""
+    let i: u64 = 0
+    let cells: u64 = 0
+    while i < text.len() {
+        let next = text.next_grapheme(i)
+        let distance = std.num.max(head, cells + 3) - std.num.min(head, cells + 3)
+        let style = match distance {
+            0 => "1;97"
+            1 => "1;38;5;159"
+            2 => "38;5;117"
+            3 => "38;5;75"
+            _ => "38;5;104"
+        }
+        out.push("\x1b[${style}m${text[i..next]}")
+        cells += std.text.grapheme_width(text[i..next])
+        i = next
+    }
+    out.push("\x1b[0m")
+    out
+}
+
+priv fn screen_header(s: Screen, width: u64) -> str {
+    let tasks = if width >= 32 { " Ctrl+T Tasks " } else { " Tasks " }
+    let name = tint(" Ben ", "1;30;46", s.color)
+    let room = width.saturating_sub(5 + tasks.len())
+    let title = fit_row("  ${s.title}", room)
+    let left = tint(title, "2", s.color)
+    let right = tint(tasks, if s.sidebar.open { "1;30;46" } else { "1;36" }, s.color)
+    "$name$left${std.text.repeat(" ", room - std.text.str_width(title))}$right"
+}
+
+priv fn screen_rule(s: Screen, width: u64, expandable: bool) -> str {
+    let gap = s.total.saturating_sub(s.top + s.page)
+    let labels: Vec<str> = []
+    if gap > 0 { labels.push("↓ $gap below · Esc follow") }
+    if expandable { labels.push("Ctrl+O toggle") }
+    if s.sidebar.open { labels.push("Esc close tasks") }
+    else if s.total > s.page { labels.push("PgUp/Dn scroll") }
+    if gap == 0 && !s.sidebar.open { labels.push("/h help · /q quit") }
+    let hint = fit_row(" ${std.text.join(labels, "   ")} ", width.saturating_sub(2))
+    let line = std.text.repeat("─", width.saturating_sub(std.text.str_width(hint) + 2))
+    let style = if gap > 0 { "33" } else { "2" }
+    tint("──$hint$line", style, s.color)
+}
+
+priv fn screen_message_row(b: ScreenBlock, index: u64, width: u64, color: bool) -> str {
+    let content = block_line(b, index)
+    if b.kind == "user" {
+        let body = if index == 0 { content } else { "│ $content" }
+        return tint(screen_fit(" $body", width, true, color), "48;5;236;38;5;195", color)
+    }
+    if b.kind == "tool" { return tint("  $content", "2;35", color) }
+    "  $content"
+}
+
+priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPanel>, ms: u64, animate: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let width = std.num.max(4, s.width.saturating_sub(3))
+    let end = index_screen(mut s, history, width)
+    let live: Vec<str> = []
+    for job in jobs {
+        let lines = command_panel(job, width, COMMAND_ROWS + 3, s.color, ms)
+        for i in 0..lines.len() {
+            if animate && s.color && job.status.is_empty() && i + 1 == lines.len() {
+                let elapsed = command_time(ms.saturating_sub(job.started))
+                live.push("  ${shimmer("└─ Running… $elapsed", ms, true)}")
+            } else { live.push("  ${lines[i]}") }
+        }
+        live.push("")
+    }
+    s.total = end + live.len()
+    let last = s.total.saturating_sub(s.page)
+    if s.following || s.top >= last { s.top = last; s.following = true }
+    let stop = s.top + s.page
+    s.targets.clear()
+    for b in s.blocks {
+        if b.start >= stop { break }
+        let bottom = b.start + b.lines.len()
+        if bottom < s.top { continue }
+        for y in std.num.max(s.top, b.start)..std.num.min(stop, bottom + 1) {
+            let at = y - b.start
+            let row = if y == bottom { "" } else { screen_message_row(b, at, s.width, s.color) }
+            out.push(move row)
+            s.targets.push(if at < 2 { b.number } else { 0 })
+        }
+    }
+    for i in 0..live.len() {
+        if end + i >= s.top && end + i < stop { out.push(live[i].clone()) }
+    }
+    out
+}
+
+// The footer is the same caret-aware editor, menu or permission question
+// used in inline mode. Its size determines the scrollable viewport above it.
+priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPanel>, cols: u64, rows: u64,
+    footer: str, ms: u64 = 0, animate: bool = false) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if cols < 2 || rows == 0 { return }
+    let width = cols - 1
+    let foot = footer.split("\n").len()
+    let head = rows.saturating_sub(foot)
+    let resized = s.cols != cols || s.rows != rows
+    s.cols = cols
+    s.rows = rows
+    s.page = head.saturating_sub(2)
+    let side = if !s.sidebar.open { 0u64 } else if width < 78 { width } else { std.num.min(width / 3, 48) }
+    s.width = if side == 0 { width } else { width.saturating_sub(side + 3) }
+    let right = if side > 0 { sidebar_rows(mut s.sidebar, jobs, side, s.page, s.color) } else { [] }
+    let lines = if s.width > 0 { screen_transcript(mut s, history, jobs, ms, animate) } else { [] }
+    let frame: Vec<str> = []
+    if head > 0 { frame.push(screen_fit(screen_header(s, width), width, false, s.color)) }
+    for i in 0..s.page {
+        let row = if i < lines.len() { screen_fit(lines[i], s.width, side > 0, s.color) }
+            else if side > 0 { std.text.repeat(" ", s.width) } else { "" }
+        if side > 0 {
+            if s.width > 0 { row.push(tint(" │ ", "2", s.color)) }
+            if i < right.len() { row.push(screen_fit(right[i], side, false, s.color)) }
+        }
+        frame.push(move row)
+    }
+    if head > 1 { frame.push(screen_fit(screen_rule(s, width, !history.items.is_empty()), width, false, s.color)) }
+    let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
+    for i in 0..frame.len() {
+        if !resized && i < s.previous.len() && frame[i] == s.previous[i] { continue }
+        out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")
+    }
+    s.previous = move frame
+    out.push("\x1b[${head + 1};1H\x1b[J$footer\x1b[?25h")
+    std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
+}

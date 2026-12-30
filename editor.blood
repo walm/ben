@@ -17,7 +17,8 @@ priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi, move ini
     defer { let _ = std.os.into_raw(move stdin) }
     let saved = std.sys.Tty.raw_mode(stdin) ?? return line(prompt)
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
-    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l\r\n") }
+    let restore = if ui.screen.enabled { "\x1b[?2004l" } else { "\x1b[?2004l\r\n" }
+    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe(restore) }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
     let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files,
         initial.recent, panels, move initial.expand) ?? return .None
@@ -290,7 +291,9 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
     // Restore a single transcript row even on a failed or incomplete paste.
     let final = ""
     let rewind = ""
-    defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J$final") }
+    defer {
+        if !ui.screen.enabled { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J$final") }
+    }
     defer release_expand(mut expand)
     loop {
         if keys.pos == keys.bytes.len() {
@@ -299,17 +302,35 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 if s.rows > 0 { rows = s.rows.to_u64() }
             }
             refresh_files(mut files, c)
-            let (frame, next) = c.paint_input(prompt, ui, picker, cols, rows, files, expand)
-            let query = if c.text.is_empty() && !files.open { probe_expand(mut expand, cols, rows) } else { "" }
-            std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame$query")?
-            rewind = move next
+            let limit = if ui.screen.enabled { std.num.max(1, rows.saturating_sub(3)) } else { rows }
+            let (frame, next) = c.paint_input(prompt, ui, picker, cols, limit, files, expand)
+            if ui.screen.enabled {
+                paint_screen(mut ui.screen, panels, [], cols, rows, frame)?
+                // Poll only for resize. An idle prompt does no redraw work.
+                let resized = false
+                while !input_ready(180_000_000)? {
+                    if (try std.sys.Tty.winsize(stdin)) is .Ok(s) {
+                        if (s.cols > 0 && s.cols.to_u64() != cols) || (s.rows > 0 && s.rows.to_u64() != rows) {
+                            resized = true
+                            break
+                        }
+                    }
+                }
+                if resized { continue }
+            } else {
+                let query = if c.text.is_empty() && !files.open { probe_expand(mut expand, cols, rows) } else { "" }
+                std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame$query")?
+                rewind = move next
+            }
         }
         let b = key_byte(mut keys)?
         if b != 27 { release_expand(mut expand) }
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
+            20 => { let _ = screen_key(mut ui.screen, "tasks", panels.latest); continue }
             15 => {
+                if screen_key(mut ui.screen, "expand", panels.latest) { continue }
                 if expand.number > 0 {
                     show_expansion(mut expand, panels, expand.number, mut rewind, ui.color)?
                 }
@@ -320,10 +341,13 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 // would otherwise submit the new draft on return.
                 keys = KeyInput {}
                 files.open = false
-                std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J")?
+                if !ui.screen.enabled { std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J")? }
                 rewind = ""
-                let notice = external_editor(stdin, saved, mut c)?
-                if !notice.is_empty() { std.sys.Stdio.write_err_bytes_no_sigpipe("  $notice\r\n")? }
+                let notice = open_editor(stdin, saved, mut c, mut ui.screen)?
+                if !notice.is_empty() {
+                    if ui.screen.enabled { screen_add(mut ui.screen, "error", notice) }
+                    else { std.sys.Stdio.write_err_bytes_no_sigpipe("  $notice\r\n")? }
+                }
             }
             9 => {
                 if file_key(mut files, mut c, "tab") { picker = Picker {}; continue }
@@ -344,6 +368,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = key_escape(mut keys)?
+                if screen_key(mut ui.screen, seq, panels.latest) { continue }
                 if seq.starts_with("<") || seq.ends_with("R") {
                     let number = expand_report(mut expand, seq, stdin)?
                     if number > 0 { show_expansion(mut expand, panels, number, mut rewind, ui.color)? }
@@ -394,6 +419,7 @@ test "multiline display keeps logical lines and tracks the caret" {
 // A running turn owns the terminal. The approval editor is deliberately
 // separate from both the draft and the queue, including bracketed pastes.
 priv struct Followups {
+    screen: Screen = Screen {},
     panels: PanelHistory = PanelHistory {},
     expand: ExpandHint = ExpandHint {},
     // A single prompt can revisit the previous turn's bounded output.
@@ -465,7 +491,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
 
 // Never block on an incomplete escape, UTF-8 scalar or paste while a model
 // is running. Keep the unconsumed suffix across ticks.
-priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode) -> str needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen) -> str needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     if input_ready(0)? && std.sys.Stdio.read_in_max(mut f.pending, 4096)? == 0 { return "cancel" }
     if f.pending.len() > INPUT_BYTES + 16 { return "cancel" }
     let i: u64 = 0
@@ -492,6 +518,8 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode) -> str needs { std.s
         match b {
             3 | 4 => key = "cancel"
             7 => key = "editor"
+            15 => key = "expand"
+            20 => key = "tasks"
             9 => key = "tab"
             10 | 13 => key = "return"
             1 => key = "H"
@@ -521,6 +549,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode) -> str needs { std.s
             }
             _ => continue
         }
+        if screen_key(mut screen, key, f.panels.latest, f.approval) { continue }
         if key == "shift-tab" {
             if f.scroll == 0 {
                 f.allow_turn = false

@@ -3,6 +3,7 @@ namespace ben
 // The parent alone owns the terminal. It accepts events only from the child
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
+    screen: Screen = Screen {},
     expand: ExpandHint = ExpandHint {},
     state: StreamState = StreamState {},
     mode: ApprovalMode,
@@ -31,6 +32,7 @@ priv struct LivePane {
 }
 
 priv fn clear_panel(mut p: LivePane) needs { std.sys.Stdio } {
+    if p.screen.enabled { p.asking = false; return }
     if p.asking {
         std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J") ?? return
         p.asking = false
@@ -54,6 +56,7 @@ priv fn leave_page(mut p: LivePane) needs { std.sys.Stdio } {
 }
 
 priv fn remember_output(mut p: LivePane, text: str) {
+    if p.screen.enabled { return }
     p.scrollback.push(text)
     if p.scrollback.len() > 131_072 {
         let start = p.scrollback.floor_char_boundary(p.scrollback.len() - 65536)
@@ -146,12 +149,14 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
         std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")?
         p.paste = true
     }
-    if f.scroll > 0 { return display_page(mut p, mut f, width + 1, size.rows.to_u64())? }
+    if f.scroll > 0 && !p.screen.enabled { return display_page(mut p, mut f, width + 1, size.rows.to_u64())? }
     leave_page(mut p)
     clear_panel(mut p)
     if f.approval {
         let question = approval_input(width, f.consent, p.state.markdown.color, p.mode)
-        std.sys.Stdio.write_err_bytes_no_sigpipe(question)?
+        if p.screen.enabled {
+            paint_screen(mut p.screen, f.panels, p.jobs, width + 1, size.rows.to_u64(), question)?
+        } else { std.sys.Stdio.write_err_bytes_no_sigpipe(question)? }
         p.asking = true
         return
     }
@@ -164,9 +169,24 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
         else {
-            let (mode, room) = status_prefix(p.mode, width, p.state.markdown.color)
-            "$mode${fit_row(info, room)}"
+            let (mode, room) = if f.allow_turn && width >= 32 {
+                (tint("  all this prompt · ", "1;33", p.state.markdown.color), width - 20)
+            } else { status_prefix(p.mode, width, p.state.markdown.color) }
+            let line = fit_row(info, room)
+            if p.screen.enabled && p.animate && p.screen.color && line.starts_with(activity) {
+                "$mode${shimmer(activity, ms, true)}${line[activity.len()..]}"
+            } else { "$mode$line" }
         }
+    if p.screen.enabled {
+        let rows = size.rows.to_u64()
+        layout_note(mut p, std.num.max(8, width.saturating_sub(3)))
+        let (draft, cursor) = draft_row(f, width + 1)
+        let footer = draft
+        let menu = file_panel(f.files, width, rows.saturating_sub(6), p.screen.color)
+        for line in menu { footer.push("\r\n$line") }
+        footer.push("\r\n$status\x1b[${menu.len() + 1}A\r\x1b[${cursor}C")
+        return paint_screen(mut p.screen, f.panels, p.jobs, width + 1, rows, footer, ms, p.animate)?
+    }
     // Reserve the anchor, status and editable draft. The file picker and
     // the rolling command view take turns using the remaining rows.
     let panel = ""
@@ -197,6 +217,11 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
 priv fn render_live(mut p: LivePane, text: str) needs { std.sys.Stdio } {
     if text.is_empty() { return }
     clear_panel(mut p)
+    if p.screen.enabled {
+        if p.streamed { screen_delta(mut p.screen, text) }
+        else { screen_add(mut p.screen, "info", text) }
+        return
+    }
     advance_hint(mut p.expand, text)
     let raw = text.replace("\n", "\r\n")
     if p.paging { p.held.push(raw) } else { send_output(raw) }
@@ -207,6 +232,7 @@ priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys
     clear_panel(mut p)
     let tail = live_markdown(mut p.state, "", true)
     render_live(mut p, tail)
+    p.screen.writing = false
     p.state = StreamState { markdown: markdown_for(o) }
     p.streamed = false
 }
@@ -239,7 +265,7 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
         p.tool = "$done/${p.jobs.len()} done"
         return
     }
-    let width = terminal_width(1)
+    let width = if p.screen.enabled { std.num.max(8, terminal_width(1).saturating_sub(3)) } else { terminal_width(1) }
     layout_note(mut p, width)
     p.note = ""
     p.note_width = 0
@@ -247,7 +273,13 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
     let jobs = std.mem.replace(mut p.jobs, [])
     for job in move jobs {
         let hidden = row_count(job).saturating_sub(FINISHED_ROWS)
+        let kind = if job.prose { "note" } else { "command" }
+        if p.screen.enabled { save_task(mut p.screen.sidebar, job) }
         let text = finish_panel(mut history, move job, width, p.state.markdown.color, ms)
+        if p.screen.enabled {
+            screen_add(mut p.screen, kind, text, if hidden > 0 { history.latest } else { 0 })
+            continue
+        }
         if hidden > 0 { mark_panel(mut p.expand, history.latest, hidden, width) }
         render_live(mut p, text)
     }
@@ -351,6 +383,8 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
             f.scroll = 0
             f.consent = ""
             f.approval = true
+            p.screen.following = true
+            p.screen.sidebar.open = false
             approval_preview(name, msg.content, o.markdown_width, p.state.markdown.color)
         }
         "tool" => {
@@ -379,6 +413,11 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         _ => return
     }
     remember_output(mut p, "\n$name $content\n")
+    if p.screen.enabled {
+        let kind = match msg.kind { "approval" => "approval", "progress" => "ben", _ => "tool" }
+        screen_add(mut p.screen, kind, text)
+        return
+    }
     render_live(mut p, "$text\n")
 }
 
@@ -386,11 +425,13 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode,
+        screen: std.mem.replace(mut f.screen, Screen {}),
         animate: std.sys.Env.var_non_empty("BEN_NO_ANIMATION").is_none() }
     defer {
         set_mode(mut o, p.mode)
         clear_panel(mut p)
         leave_page(mut p)
+        f.screen = std.mem.replace(mut p.screen, Screen {})
         f.expand = std.mem.replace(mut p.expand, ExpandHint {})
         f.recent = if p.had_panels { std.mem.replace(mut p.scrollback, "") } else { "" }
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
@@ -404,7 +445,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         if m.role != "tool" { remember_output(mut p, "${m.role} · ${m.content}\n") }
     }
     let timer = std.time.Timer.start()
-    let paint: u64 = 160
+    let paint: u64 = if p.screen.enabled { 0 } else { 160 }
     let deadline: u64 = 0
     let bytes = std.bytes.Bytes.new()
     let start: u64 = 0
@@ -412,7 +453,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         let now = timer.elapsed_ms()
         if p.stopped && now >= deadline { fail std.sys.io(.TimedOut, "Interrupted turn") }
         if !p.stopped && (f.pending.len() > 0 || input_ready(0)?) {
-            let action = poll_keys(mut f, mut p.mode)?
+            let action = poll_keys(mut f, mut p.mode, mut p.screen)?
             if p.asking && !action.is_empty() {
                 let decision = approval_decision(action, p.state.markdown.color)
                 render_live(mut p, decision)
@@ -427,7 +468,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 deadline = now + 2500
             } else if action == "editor" {
                 clear_panel(mut p)
-                f.notice = external_editor(stdin, saved, mut f.draft)?
+                f.notice = open_editor(stdin, saved, mut f.draft, mut p.screen)?
                 p.paste = true
             } else if action == "allow-turn" {
                 // Keep this grant local to this one child. Never persist it in
@@ -475,7 +516,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 if msg.kind == "approval" {
                     let automatic = auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))
                     while input_ready(0)? {
-                        if poll_keys(mut f, mut p.mode)? == "cancel" {
+                        if poll_keys(mut f, mut p.mode, mut p.screen)? == "cancel" {
                             child.close_stdin()
                             p.stopped = true
                             f.queue.clear()
@@ -495,6 +536,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 }
                 live_event(mut p, mut f, msg, o, timer.elapsed_ms())
                 if f.approval { draw_panel(mut p, mut f, stdin, now)?; paint = now + 250 }
+                else if p.screen.enabled && msg.kind == "delta" { paint = std.num.min(paint, now + 40) }
                 else if p.paste && msg.kind != "command" && msg.kind != "summary" { paint = 0 }
             }
         }
