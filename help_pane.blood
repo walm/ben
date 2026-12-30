@@ -1,0 +1,146 @@
+namespace ben
+
+// The pane borrows the last painted frame as its backdrop. Its scroll
+// position and line wrapping never affect the conversation or Tasks.
+priv struct HelpPane {
+    width: u64,
+    page: u64,
+    x: u64,
+    y: u64,
+    top: u64 = 0,
+    lines: Vec<str> = [],
+}
+
+priv fn help_layout(cols: u64, rows: u64, color: bool) -> HelpPane {
+    let width = std.num.min(83, cols.saturating_sub(if cols >= 22 { 5 } else { 1 }))
+    if width < 16 || rows < 5 { return HelpPane { width, page: 0, x: 1, y: 1 } }
+    let body = command_help(width - 4, color)
+    let lines = body.lines()
+    if !lines.is_empty() && lines[0].is_empty() { let _ = lines.try_remove(0) }
+    let page = std.num.min(lines.len(), std.num.min(36, rows - if rows >= 12 { 6 } else { 4 }))
+    HelpPane { width, page, lines, x: (cols - width) / 2 + 1, y: (rows - page - 2) / 2 + 1 }
+}
+
+priv fn help_rows(p: HelpPane, color: bool) -> Vec<str> {
+    if p.page == 0 { return [fit_row("Ben help · Resize or Esc", p.width)] }
+    let total = p.lines.len()
+    let range = if p.width >= 28 { " ${p.top + 1}–${p.top + p.page}/$total " } else { "" }
+    let title = " Ben help "
+    let rule = std.text.repeat("─", p.width.saturating_sub(4 + title.len() + std.text.str_width(range)))
+    let rows: Vec<str> = [tint("╭─$title$rule$range─╮", "1;36", color)]
+    let thumb = std.num.max(1, p.page * p.page / total)
+    let start = (p.page - thumb) * p.top / std.num.max(1, total - p.page)
+    let edge = tint("│", "36", color)
+    let marker = tint("┃", "1;36", color)
+    let fill = "\x1b[48;5;235;38;5;253m"
+    for i in 0..p.page {
+        let row = screen_fit(p.lines[p.top + i], p.width - 4, true, color)
+        // Inline styles reset after each command or alias. Reapply the
+        // pane's background after those resets, then clear it at the edge.
+        let body = if color { "$fill ${row.replace("\x1b[0m", "\x1b[0m$fill")} \x1b[0m" } else { " $row " }
+        if i >= start && i < start + thumb { rows.push("$edge$body$marker") }
+        else { rows.push("$edge$body$edge") }
+    }
+    let hint = if p.width >= 56 { " ↑↓ scroll   PgUp/PgDn   Home/End   Esc close " }
+        else if p.width >= 32 { " ↑↓ scroll   Esc close " }
+        else { " Esc close " }
+    let tail = std.text.repeat("─", p.width.saturating_sub(4 + std.text.str_width(hint)))
+    rows.push(tint("╰─$hint$tail─╯", "36", color))
+    rows
+}
+
+// A click outside closes the pane, but never activates the underlying row.
+priv fn help_key(mut p: HelpPane, key: str, mouse: bool) -> bool {
+    let last = p.lines.len().saturating_sub(p.page)
+    let step = std.num.max(1, p.page.saturating_sub(1))
+    match key {
+        "esc" => return true
+        "A" => p.top = p.top.saturating_sub(1)
+        "B" => p.top = std.num.min(last, p.top + 1)
+        "5~" | "1;2A" => p.top = p.top.saturating_sub(step)
+        "6~" | "1;2B" => p.top = std.num.min(last, p.top + step)
+        "H" | "1~" | "7~" => p.top = 0
+        "F" | "4~" | "8~" => p.top = last
+        _ if mouse && key.starts_with("<") && key.ends_with("M") => {
+            let coords = key[1..key.len() - 1].clone().split(";")
+            if coords.len() != 3 { return false }
+            let x = std.num.parse_u64(coords[1]) ?? return false
+            let y = std.num.parse_u64(coords[2]) ?? return false
+            if coords[0] == "64" { p.top = p.top.saturating_sub(3) }
+            else if coords[0] == "65" { p.top = std.num.min(last, p.top + 3) }
+            else if coords[0] == "0" {
+                return x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.page + 2
+            }
+        }
+        _ => ()
+    }
+    false
+}
+
+priv fn floating_help(mut s: Screen) needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let saved = std.sys.Tty.raw_mode(stdin)?
+    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+    defer {
+        s.previous.clear()
+        let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?25h\x1b[?2004l")
+    }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h\x1b[?25l")?
+    let keys = KeyInput {}
+    let pane = HelpPane { width: 0, page: 0, x: 1, y: 1 }
+    let cols: u64 = 0
+    let rows: u64 = 0
+    let dirty = true
+    loop {
+        if keys.pos == keys.bytes.len() {
+            let size = std.sys.Tty.winsize(stdin)?
+            let w = if size.cols > 0 { size.cols.to_u64() } else { 80 }
+            let h = if size.rows > 0 { size.rows.to_u64() } else { 24 }
+            let out = ""
+            if w != cols || h != rows {
+                cols = w
+                rows = h
+                let next = help_layout(cols, rows, s.color)
+                let old_end = pane.lines.len().saturating_sub(pane.page)
+                let new_end = next.lines.len().saturating_sub(next.page)
+                next.top = pane.top * new_end / std.num.max(1, old_end)
+                pane = move next
+                // Repaint only on entry or resize. The previous frame
+                // excludes the submitted draft and its completion menu.
+                out.push("\x1b[H\x1b[J")
+                for i in 0..std.num.min(rows, s.previous.len()) {
+                    let row = screen_fit(s.previous[i], cols - 1, false, s.color)
+                    out.push("\x1b[${i + 1};1H${tint(row, "2", s.color)}")
+                }
+                dirty = true
+            }
+            if dirty {
+                let content = help_rows(pane, s.color)
+                for i in 0..content.len() {
+                    // Leave a gutter beside the frame. On narrow screens
+                    // clear the tiny fragments on either side completely.
+                    let row = pane.y + i
+                    if pane.x <= 5 { out.push("\x1b[$row;${pane.x}H\x1b[2K${content[i]}") }
+                    else { out.push("\x1b[$row;${pane.x - 1}H ${content[i]} ") }
+                }
+                std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
+                dirty = false
+            }
+            if !input_ready(180_000_000)? { continue }
+        }
+        let b = key_byte(mut keys)?
+        let key = match b {
+            3 | 4 | 10 | 13 | 113 => return
+            27 => key_escape(mut keys)?
+            106 => "B"
+            107 => "A"
+            32 => "6~"
+            _ => continue
+        }
+        if key == "200~" { let _ = key_paste(mut keys)?; continue }
+        let before = pane.top
+        if help_key(mut pane, key, s.mouse) { return }
+        dirty = dirty || before != pane.top
+    }
+}

@@ -50,7 +50,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         ("Chat", "/help /new /sessions /resume /transcript /expand /tasks /clear /stats /context /quit"),
         ("Settings", "/models /model /effort /prompt /tools /sandbox /verbose"),
         ("File changes", "/diff /undo /redo"),
-        ("Skills & tools", "/skills /design /plan /build /review /image /code"),
+        ("Skills & tools", "/skills /design /plan /build /review /image /code /bg"),
         ("Connections", "/login /logout /plugins /mcp"),
     ] {
         let rows: Vec<Suggestion> = []
@@ -70,6 +70,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
         Suggestion { value: "Ctrl+O", hint: "Toggle the latest saved panel" },
         Suggestion { value: "Ctrl+T", hint: "Show tasks · ↑↓ select · Esc close" },
+        Suggestion { value: "Ctrl+X", hint: "In Tasks, stop the selected background command" },
         Suggestion { value: "A + Enter", hint: "At approval, allow all for this prompt" },
         Suggestion { value: "Alt+Enter", alias: "Shift+Enter", hint: "Insert a newline" },
         Suggestion { value: "Shift+Tab", hint: "Cycle ask → auto edits → full" },

@@ -1,0 +1,37 @@
+namespace ben
+
+test "floating help fits the terminal and respects plain color settings" {
+    for (cols, rows) in [(12u64, 4u64), (17, 5), (40, 10), (80, 24), (110, 35), (160, 56)] {
+        let p = help_layout(cols, rows, false)
+        let view = help_rows(p, false)
+        assert p.x + p.width <= cols && p.y + view.len() <= rows + 1
+        for line in view {
+            assert !line.contains("\x1b") && std.text.str_width(line) <= p.width
+            if p.page > 0 { assert std.text.str_width(line) == p.width }
+        }
+        if p.page > 0 {
+            assert view[0].contains("Ben help") && view[p.page + 1].contains("Esc close")
+            assert view.len() == p.page + 2
+        }
+    }
+    let pane = help_layout(110, 35, true)
+    let styled = std.text.join(help_rows(pane, true), "\n")
+    assert styled.contains("\x1b[1;36m/help") && styled.contains("\x1b[48;5;235")
+}
+
+test "floating help scrolls independently and consumes mouse actions" {
+    let pane = help_layout(110, 35, false)
+    assert !help_key(mut pane, "6~", true) && pane.top == pane.page - 1
+    assert !help_key(mut pane, "H", true) && pane.top == 0
+    assert !help_key(mut pane, "<65;33;10M", false) && pane.top == 0
+    assert !help_key(mut pane, "<65;33;10M", true) && pane.top == 3
+    assert !help_key(mut pane, "<64;33;10M", true) && pane.top == 0
+    assert !help_key(mut pane, "F", true)
+    assert !help_key(mut pane, "B", true) && pane.top + pane.page == pane.lines.len()
+    let last = std.text.join(help_rows(pane, false), "\n")
+    assert last.contains("Shortcuts") && last.contains("Ctrl+X")
+    assert !help_key(mut pane, "<0;45;15M", true)
+    assert !help_key(mut pane, "<0;1;1m", true)
+    assert help_key(mut pane, "<0;1;1M", true)
+    assert help_key(mut pane, "esc", true)
+}
