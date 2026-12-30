@@ -102,7 +102,7 @@ priv fn read_only_skill(name: str) -> bool {
     name == "design" || name == "plan" || name == "review"
 }
 
-pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
+pub fn submit(o: Options, text: str, mut session: Session, submission: Submission = Submission {}) -> Outcome
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
     if o.demo { return demo_turn(o, text, mut session) }
@@ -122,7 +122,9 @@ pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
         }
     }
     let system = instructions(active)?
-    task(active, system, prompt, mut session)?
+    let info = submission.clone()
+    if info.timestamp.is_some() && info.original.is_empty() && text != prompt { info.original = text.clone() }
+    task(active, system, prompt, mut session, info)?
 }
 
 test "project context requires explicit trust and skills reject traversal" {

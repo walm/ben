@@ -1,12 +1,13 @@
 namespace ben
 
-// The viewport keeps rendered rows and the Markdown source of each Ben
-// reply. Reflow and preview edits only touch the rendered body.
+// Retain the original prompt or Markdown separately from the rendered rows.
+// Wrapping and preview edits only touch the rendered body.
 priv struct ScreenBlock {
     kind: str,
     body: str,
-    markdown: str = "",
+    source: str = "",
     time: str = "",
+    done: str = "",
     snapshot: str = "",
     number: u64 = 0,
     expanded: bool = false,
@@ -130,10 +131,9 @@ priv fn block_line(b: ScreenBlock, row: u64) -> str {
     b.body[start..end].clone()
 }
 
-// A reply reserves a footer below the text. Keep it out of the rendered
-// body so neither reflow nor copying changes the original Markdown.
+// A copyable message reserves a footer outside the rendered body.
 priv fn block_rows(b: ScreenBlock) -> u64 {
-    b.lines.len() + if b.markdown.is_empty() { 0 } else { 1 }
+    b.lines.len() + if b.source.is_empty() { 0 } else { 1 }
 }
 
 priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
@@ -166,7 +166,7 @@ priv fn screen_delta(mut s: Screen, piece: str, source: str = "") {
     let i = s.blocks.len() - 1
     // A delta can consist entirely of buffered Markdown, with nothing to
     // paint yet. The preview can also retract bytes already on screen.
-    s.blocks[i].markdown.push(source)
+    s.blocks[i].source.push(source)
     if piece.is_empty() { return }
     let clean = piece.replace("\t", "  ")
     let reset = "\r\x1b[2K"
@@ -322,7 +322,7 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
                     let block = s.blocks[hit.block]
                     s.copy = match hit.snippet {
                         .Some(i) => block.snippets[i].text.clone()
-                        .None => block.markdown.clone()
+                        .None => block.source.clone()
                     }
                     return
                 }

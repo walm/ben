@@ -1,11 +1,32 @@
 namespace ben
 
-// Use the worker's completion time even when checkpointing a large chat
-// takes us into the next minute. Partial replies may have no saved message.
-priv fn last_reply_timestamp(session: Session) -> Option<u64> {
-    if session.messages.is_empty() { return .None }
-    let last = session.messages[session.messages.len() - 1]
-    if last.role == "assistant" { last.timestamp } else { .None }
+@derive(Copy)
+priv struct ReplyTiming {
+    seconds: u64,
+    elapsed_ms: Option<u64> = .None,
+}
+
+// Use the worker's measurements, excluding the time spent saving the transcript.
+priv fn last_reply_timing(session: Session) -> ReplyTiming needs { std.sys.Clock } {
+    if !session.messages.is_empty() {
+        let last = session.messages[session.messages.len() - 1]
+        if last.role == "assistant" {
+            return ReplyTiming { seconds: last.timestamp ?? now_seconds(), elapsed_ms: last.elapsed_ms }
+        }
+    }
+    ReplyTiming { seconds: now_seconds() }
+}
+
+priv fn reply_duration(ms: u64) -> str {
+    if ms < 50 { return "Done in <0.1s" }
+    let elapsed = command_time(ms)
+    if elapsed.ends_with(".0s") { return "Done in ${elapsed[..elapsed.len() - 3]}s" }
+    "Done in $elapsed"
+}
+
+priv fn stamp_reply(mut block: ScreenBlock, timing: ReplyTiming) needs { std.sys.Clock } {
+    block.time = reply_time(timing.seconds)
+    if timing.elapsed_ms is .Some(ms) { block.done = reply_duration(ms) }
 }
 
 // Persist Unix seconds and look up the local offset at the original instant,
@@ -26,6 +47,13 @@ priv layer ReplyClock: std.sys.Clock {
         if t.ns >= 86_400_000_000_000 { fail std.sys.io(.Invalid, "") }
         19_800
     }
+}
+
+test "reply duration keeps tenths, omits redundant zeros and handles edited transcripts" {
+    assert reply_duration(30) == "Done in <0.1s"
+    assert reply_duration(650) == "Done in 0.7s"
+    assert reply_duration(2020) == "Done in 2s"
+    assert reply_duration(std.u64.MAX).ends_with("s")
 }
 
 test "reply times use the saved instant, label UTC fallback and omit missing or invalid values" {

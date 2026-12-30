@@ -242,7 +242,7 @@ priv fn render_live(mut p: LivePane, text: str, source: str = "") needs { std.sy
     if p.paging { p.held.push(raw) } else { send_output(raw) }
 }
 
-priv fn finish_delta(mut p: LivePane, o: Options, recorded: Option<u64> = .None) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+priv fn finish_delta(mut p: LivePane, o: Options, timing: ReplyTiming) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     if !p.streamed { return }
     clear_panel(mut p)
     let tail = live_markdown(mut p.state, "", true)
@@ -250,7 +250,7 @@ priv fn finish_delta(mut p: LivePane, o: Options, recorded: Option<u64> = .None)
     if p.screen.writing {
         save_snippets(mut p.screen, mut p.state.markdown)
         let last = p.screen.blocks.len() - 1
-        p.screen.blocks[last].time = reply_time(recorded ?? now_seconds())
+        stamp_reply(mut p.screen.blocks[last], timing)
     }
     p.screen.writing = false
     p.state = StreamState { markdown: markdown_for(o) }
@@ -318,7 +318,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
     if msg.kind == "summary" {
         if msg.content.is_empty() { return }
         if p.note.is_empty() {
-            finish_delta(mut p, o)
+            finish_delta(mut p, o, ReplyTiming { seconds: now_seconds(), elapsed_ms: .Some(ms) })
             let started = if p.thinking { p.thinking_since } else { ms }
             if !p.thinking { remember_output(mut p, "\n  Thinking…\n") }
             p.jobs.push(CommandPanel { name: "Thinking", prose: true, started })
@@ -348,7 +348,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         return
     }
     if msg.kind == "command-start" || msg.kind == "job-start" {
-        finish_delta(mut p, o)
+        finish_delta(mut p, o, ReplyTiming { seconds: now_seconds(), elapsed_ms: .Some(ms) })
         p.answer_seen = false
         p.thinking = false
         p.had_panels = true
@@ -392,9 +392,9 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         render_live(mut p, text, msg.content)
         return
     }
-    finish_delta(mut p, o)
+    finish_delta(mut p, o, ReplyTiming { seconds: now_seconds(), elapsed_ms: .Some(ms) })
     if p.screen.enabled && msg.kind == "progress" {
-        screen_answer(mut p.screen, o, msg.content, now_seconds())
+        screen_answer(mut p.screen, o, msg.content, ReplyTiming { seconds: now_seconds() })
         return
     }
     let name = visible(msg.name).replace("\n", " ")
@@ -583,7 +583,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 session = move result.session
                 let streamed = p.answer_seen
                 finish_note(mut p, mut f.panels, timer.elapsed_ms())
-                finish_delta(mut p, o, if result.outcome.ok { last_reply_timestamp(session) } else { .None })
+                let timing = if result.outcome.ok { last_reply_timing(session) } else { ReplyTiming { seconds: now_seconds() } }
+                finish_delta(mut p, o, timing)
                 if p.stopped { return problem("Interrupted. Queued prompts cleared.") }
                 // A manual shell panel already includes the exit status.
                 // Preserve errors raised before execution, such as a hook veto.
@@ -666,7 +667,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     }
 }
 
-priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, bg: Background, kind: TurnKind = .Prompt) -> Outcome
+priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, bg: Background, kind: TurnKind = .Prompt,
+    submission: Submission = Submission {}) -> Outcome
     needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
@@ -681,7 +683,7 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     // Let the terminal decide each request with the current setting. A
     // worker inheriting Auto or Full could bypass a mid-turn revocation.
     active.mode = .Ask
-    let child = start_turn(active, text, session, "", kind)?
+    let child = start_turn(active, text, session, "", kind, submission)?
     let mode = if kind is .Prompt { approval_mode(o, text) } else { approval_mode(o) }
     let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode, kind, bg) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }

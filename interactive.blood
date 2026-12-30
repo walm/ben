@@ -39,15 +39,20 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
     chat_print(mut screen, "  Resumed $n messages")
     for msg in session.messages {
         if msg.role == "user" {
-            if msg.content.starts_with("[Ben task notification]\n") {
+            if msg.timestamp.is_none() && msg.content.starts_with("[Ben task notification]\n") {
                 chat_print(mut screen, visible(msg.content), "tool")
                 continue
             }
-            if screen.enabled { screen_add(mut screen, "user", visible(msg.content)) }
+            if screen.enabled {
+                let prompt = if msg.original_prompt.is_empty() { msg.content } else { msg.original_prompt }
+                screen_prompt(mut screen, prompt, msg.timestamp ?? 0)
+            }
             else { std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}") }
             if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
         } else if msg.role == "assistant" && !msg.content.is_empty() {
-            if screen.enabled { screen_answer(mut screen, o, msg.content, msg.timestamp ?? 0) }
+            if screen.enabled {
+                screen_answer(mut screen, o, msg.content, ReplyTiming { seconds: msg.timestamp ?? 0, elapsed_ms: msg.elapsed_ms })
+            }
             else { std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}") }
         }
     }
@@ -76,7 +81,8 @@ priv fn modal(mut s: Screen, opening: bool) needs { std.sys.Stdio } {
     std.sys.Stdio.write_err_bytes_no_sigpipe("$mouse\x1b[2J\x1b[H") ?? return
 }
 
-priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups, mut edits: EditHistory, bg: Background)
+priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups, mut edits: EditHistory, bg: Background,
+    submission: Submission)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
@@ -227,11 +233,11 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 return respond(o, mut pending.screen, shell(text[1..].clone(), o))
             }
             if !o.fullscreen && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
-            let result = if o.markdown_width > 0 { run_live(mut o, text, mut session, mut pending, bg)? }
+            let result = if o.markdown_width > 0 { run_live(mut o, text, mut session, mut pending, bg, .Prompt, submission)? }
                 else { submit(o, text, mut session)? }
             o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
-                if o.fullscreen { return screen_answer(mut pending.screen, o, result.content, last_reply_timestamp(session) ?? now_seconds()) }
+                if o.fullscreen { return screen_answer(mut pending.screen, o, result.content, last_reply_timing(session)) }
                 let answer = "${model_display(o, result.content)}\n"
                 advance_hint(mut pending.expand, answer)
                 return send_output(answer)
@@ -353,12 +359,16 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
         if persist && !notifying && (try save_input(raw)).is_err() {
             chat_print(mut pending.screen, "  Could not save input history.")
         }
+        let submission = Submission {}
         if fullscreen {
             o.markdown_width = std.num.max(8, terminal_width(1).saturating_sub(3))
             let word = command_word(text)
             if !notifying && word != "/expand" && word != "/tasks" && word != "/clear" && word != "/help" && word != "/" {
                 pending.screen.following = true
-                screen_add(mut pending.screen, "user", visible(raw.trim()))
+                let sent = now_seconds()
+                submission.timestamp = .Some(sent)
+                if raw != text { submission.original = raw.clone() }
+                screen_prompt(mut pending.screen, raw, sent)
             }
         } else if o.markdown_width > 0 { o.markdown_width = terminal_width(1) }
         session.changes = EditBatch { enabled: true }
@@ -366,7 +376,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background) -> u8
         // completion wakes the model. A notification gets a fresh grant scope.
         let images = if notifying { std.mem.replace(mut o.images, []) } else { [] }
         o.notification = notifying
-        handle(mut o, mut session, text, mut pending, mut edits, bg) catch {
+        handle(mut o, mut session, text, mut pending, mut edits, bg, submission) catch {
             std.sys.IoError { path, kind } => {
                 pending.expand.labels.clear()
                 chat_error(o, mut pending.screen, "$path · ${kind.message()}")

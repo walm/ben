@@ -505,7 +505,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
             f.notice = "Submit commands after the current turn."
         } else if f.queue.len() >= 16 { f.notice = "Queue full" }
         else {
-            f.queue.push(prompt)
+            f.queue.push(f.draft.text.clone())
             f.draft = Composer { index: 0 }
             f.files = FileMenu {}
         }

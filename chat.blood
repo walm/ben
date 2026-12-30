@@ -6,7 +6,8 @@ pub fn chat_request(model: str, system: str, messages: Vec<Message>, tools: Vec<
     let turns: Vec<str> = []
     for msg in messages {
         if msg.role == "user" && !msg.images.is_empty() { turns.push(image_message(msg, false).encode()) }
-        else if msg.timestamp.is_none() && msg.response_items.is_empty() && (gemini || msg.tool_calls.is_empty()) {
+        else if msg.timestamp.is_none() && msg.elapsed_ms.is_none() && msg.original_prompt.is_empty()
+            && msg.response_items.is_empty() && (gemini || msg.tool_calls.is_empty()) {
             turns.push(std.json.encode(msg))
         } else {
             let item = Message {

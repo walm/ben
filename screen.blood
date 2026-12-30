@@ -150,15 +150,24 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
                 else { screen_message_row(b, at, s.width, s.color) }
             let offset = if y < body_end { b.lines[at] } else { 0 }
             s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
-            if b.kind == "ben" && y < bottom {
-                let reply = y == body_end && !writing
-                let code = snippet_at(b.snippets, offset)
-                if s.mouse && !asking && (reply || code.is_some())
+            if (b.kind == "ben" || b.kind == "user") && y < bottom {
+                let footer = y == body_end && !writing
+                let code: Option<u64> = if y < body_end { snippet_at(b.snippets, offset) } else { .None }
+                if s.mouse && !asking && (footer || code.is_some())
                     && copy_button(mut row, s, y - s.top + 2, k, code) is .Some(button) {
                     s.buttons.push(button)
                 }
-                if reply && !b.time.is_empty() && std.text.str_width(plain_cells(row, 1, s.width)) + 2 + b.time.len() <= s.width {
-                    row.push("  ${tint(b.time, "2", s.color)}")
+                if footer {
+                    let cells = std.text.str_width(plain_cells(row, 1, s.width))
+                    let clock = !b.time.is_empty() && cells + 2 + b.time.len() <= s.width
+                    if clock {
+                        row.push("  ${tint(b.time, DONE_STYLE, s.color)}")
+                        cells += 2 + b.time.len()
+                    }
+                    if !b.done.is_empty() && cells + (if clock { 5 } else { 2 }) + b.done.len() <= s.width {
+                        let gap = if clock { "  ·  " } else { "  " }
+                        row.push(tint("$gap${b.done}", DONE_STYLE, s.color))
+                    }
                 }
             }
             out.push(move row)

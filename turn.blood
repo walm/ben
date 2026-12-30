@@ -8,8 +8,19 @@ namespace ben
 @derive(Copy, std.Json)
 priv enum TurnKind { Prompt, Bash, Code }
 
+// Only fullscreen prompts carry display metadata. Usually the text sent to
+// the worker already matches the editor and no second copy is needed.
 @derive(std.Json)
-priv struct TurnJob { options: Options, text: str, session: Session, kind: TurnKind = .Prompt }
+pub struct Submission {
+    timestamp: Option<u64> = .None,
+    original: str = "",
+}
+
+@derive(std.Json)
+priv struct TurnJob {
+    options: Options, text: str, session: Session, kind: TurnKind = .Prompt,
+    submission: Submission = Submission {},
+}
 
 @derive(std.Json)
 priv struct TurnResult { session: Session, outcome: Outcome }
@@ -21,12 +32,13 @@ priv fn live_chat(o: Options) -> bool {
     o.interactive && o.control && o.json && o.action == "chat"
 }
 
-priv fn start_turn(o: Options, text: str, session: Session, cwd: str = "", kind: TurnKind = .Prompt) -> std.sys.PipeChild
+priv fn start_turn(o: Options, text: str, session: Session, cwd: str = "", kind: TurnKind = .Prompt,
+    submission: Submission = Submission {}) -> std.sys.PipeChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     cmd.args = ["--turn-pipe"]
     cmd.cwd = cwd.clone()
-    let job = TurnJob { options: o.clone(), text: text.clone(), session: session.clone(), kind }
+    let job = TurnJob { options: o.clone(), text: text.clone(), session: session.clone(), kind, submission: submission.clone() }
     let raw = std.json.encode(job)
     if raw.len() > TURN_LIMIT { fail std.sys.io(.Invalid, "Turn exceeds transport limit") }
     let child = std.sys.spawn_stdin(cmd)?
@@ -60,7 +72,7 @@ priv fn supervised_turn() -> u8
         _ if o.demo && !(job.kind is .Prompt) => problem("Local tools are disabled in demo mode.")
         .Bash => shell(job.text, o)
         .Code => code_mode(o, job.text, mut session.store, mut session.changes)
-        .Prompt => submit(o, job.text, mut session) catch {
+        .Prompt => submit(o, job.text, mut session, job.submission) catch {
             std.sys.IoError { path, kind } => problem("$path · ${kind.message()}")
         }
     }

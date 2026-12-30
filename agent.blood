@@ -125,7 +125,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
     }
 }
 
-pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outcome
+pub fn task(o: Options, system: str, prompt: str, mut session: Session, submission: Submission = Submission {}) -> Outcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
     let error = refresh(mut session)?
@@ -134,7 +134,9 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
     if !stopped.is_empty() { return problem(stopped) }
     let tools = available(o)
     let remaining: u64 = 4
-    session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone() })
+    let started = std.time.Timer.start()
+    session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
+        timestamp: submission.timestamp, original_prompt: submission.original.clone() })
     for turn in 0..o.turns {
         let timer = std.time.Timer.start()
         let reply = request(o, system, session.messages, tools)
@@ -156,6 +158,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
         if !limit.is_empty() { event(o, "progress", limit) }
         if o.fullscreen && !reply.message.content.is_empty() {
             reply.message.timestamp = .Some(now_seconds())
+            reply.message.elapsed_ms = .Some(started.elapsed_ms())
         }
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {

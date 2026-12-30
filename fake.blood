@@ -59,7 +59,8 @@ priv fn demo_activity(o: Options, scene: str) -> bool
 }
 
 priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Poll, std.sys.Clock } {
+    let started = std.time.Timer.start()
     let scene = std.text.ascii_lower_str(text.trim())
     let chunks: Vec<str> = []
     if !demo_approved(o, scene) {
@@ -94,7 +95,8 @@ priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
     }
     // Synthetic usage exercises the status line and /stats without billing.
     session.messages.push(Message { role: "user", content: text.clone() })
-    session.messages.push(Message { role: "assistant", content: answer.clone() })
+    session.messages.push(Message { role: "assistant", content: answer.clone(),
+        timestamp: .Some(now_seconds()), elapsed_ms: .Some(started.elapsed_ms()) })
     let input = session.metrics.context + text.len() / 4 + 1
     let output = answer.len() / 4 + 1
     session.record(Reply { input, output }, 100 + output * 20, o)

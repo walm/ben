@@ -18,7 +18,7 @@ test "demo is ephemeral and cannot delegate to a configured provider or a differ
 }
 
 test "demo tour uses streamed events and keeps simulated usage in memory" {
-    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
         let o = Options { demo: true, interactive: true, control: true, json: true }
         let s = Session {}
         let reply = demo_turn(o, "hello", mut s)
@@ -31,7 +31,7 @@ test "demo tour uses streamed events and keeps simulated usage in memory" {
 }
 
 test "demo approval requires permission before sending any command events" {
-    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
         let o = Options { demo: true, interactive: true, control: true, json: true }
         let s = Session {}
         std.sys.Stdio.Capture.feed_text("deny\n")
