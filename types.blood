@@ -31,6 +31,9 @@ pub struct Call {
 pub struct Message {
     role: str,
     content: str,
+    // Local transcript metadata, excluded from provider requests.
+    @std.Json(omit_empty)
+    timestamp: Option<u64> = .None,
     @std.Json(omit_empty)
     tool_calls: Vec<Call> = [],
     @std.Json(omit_empty)

@@ -242,12 +242,16 @@ priv fn render_live(mut p: LivePane, text: str, source: str = "") needs { std.sy
     if p.paging { p.held.push(raw) } else { send_output(raw) }
 }
 
-priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys.Env } {
+priv fn finish_delta(mut p: LivePane, o: Options) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     if !p.streamed { return }
     clear_panel(mut p)
     let tail = live_markdown(mut p.state, "", true)
     render_live(mut p, tail)
-    if p.screen.enabled { save_snippets(mut p.screen, mut p.state.markdown) }
+    if p.screen.writing {
+        save_snippets(mut p.screen, mut p.state.markdown)
+        let last = p.screen.blocks.len() - 1
+        p.screen.blocks[last].time = reply_time(now_seconds())
+    }
     p.screen.writing = false
     p.state = StreamState { markdown: markdown_for(o) }
     p.streamed = false
@@ -310,7 +314,7 @@ priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs {
 }
 
 priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms: u64)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } {
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Clock } {
     if msg.kind == "summary" {
         if msg.content.is_empty() { return }
         if p.note.is_empty() {
@@ -390,7 +394,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
     }
     finish_delta(mut p, o)
     if p.screen.enabled && msg.kind == "progress" {
-        screen_answer(mut p.screen, o, msg.content)
+        screen_answer(mut p.screen, o, msg.content, now_seconds())
         return
     }
     let name = visible(msg.name).replace("\n", " ")

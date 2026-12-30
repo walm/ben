@@ -1,15 +1,24 @@
 namespace ben
 
+// Request button motion as a fallback for terminals that don't implement
+// all-motion reporting. Release both modes before handing off the terminal.
+priv fn mouse_mode(enabled: bool, color: bool) -> str {
+    if !enabled { return "\x1b[?1003l\x1b[?1002l\x1b[?1006l" }
+    if color { "\x1b[?1002h\x1b[?1003h\x1b[?1006h" } else { "\x1b[?1002h\x1b[?1006h" }
+}
+
 priv fn screen_enter(mut s: Screen) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if !s.enabled { return }
     s.previous.clear()
     s.drag = .None
-    let mouse = if s.mouse { "\x1b[?1002h\x1b[?1006h" } else { "" }
+    s.pointer_x = 0
+    s.pointer_y = 0
+    let mouse = if s.mouse { mouse_mode(true, s.color) } else { "" }
     std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?1049h\x1b[H\x1b[2J$mouse")?
 }
 
 priv fn screen_leave(mouse: bool) needs { std.sys.Stdio } {
-    let release = if mouse { "\x1b[?1002l\x1b[?1006l" } else { "" }
+    let release = if mouse { mouse_mode(false, false) } else { "" }
     std.sys.Stdio.write_err_bytes_no_sigpipe("$release\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l") ?? return
 }
 
@@ -130,22 +139,26 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
     for k in 0..s.blocks.len() {
         let b = s.blocks[k]
         if b.start >= stop { break }
-        let bottom = b.start + b.lines.len()
+        let body_end = b.start + b.lines.len()
+        let bottom = b.start + block_rows(b)
+        let writing = s.writing && b.kind == "ben" && bottom + 1 == end
         if bottom < s.top { continue }
         for y in std.num.max(s.top, b.start)..std.num.min(stop, bottom + 1) {
             let at = y - b.start
-            let writing = s.writing && b.kind == "ben" && bottom + 1 == end && at == 0
-            let row = if y == bottom { "" }
-                else if writing && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
+            let row = if y >= body_end { "" }
+                else if writing && at == 0 && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
                 else { screen_message_row(b, at, s.width, s.color) }
-            let offset = if y < bottom { b.lines[at] } else { 0 }
+            let offset = if y < body_end { b.lines[at] } else { 0 }
             s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
-            if s.mouse && !asking && b.kind == "ben" && y < bottom {
-                let reply = at == 0 && !writing && !b.markdown.is_empty()
+            if b.kind == "ben" && y < bottom {
+                let reply = y == body_end && !writing
                 let code = snippet_at(b.snippets, offset)
-                if (reply || code.is_some()) && copy_button(mut row, s.width, s.icons, s.color,
-                    y - s.top + 2, k, code) is .Some(button) {
+                if s.mouse && !asking && (reply || code.is_some())
+                    && copy_button(mut row, s, y - s.top + 2, k, code) is .Some(button) {
                     s.buttons.push(button)
+                }
+                if reply && !b.time.is_empty() && std.text.str_width(plain_cells(row, 1, s.width)) + 2 + b.time.len() <= s.width {
+                    row.push("  ${tint(b.time, "2", s.color)}")
                 }
             }
             out.push(move row)

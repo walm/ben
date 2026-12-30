@@ -1,9 +1,9 @@
 namespace ben
 
 // The Markdown parser supplies both the source and the position of the
-// heading in rendered text. A box-drawing character in prose isn't a fence.
+// closing border. A box-drawing character in prose isn't a fence.
 priv struct CodeSnippet {
-    offset: u64,
+    offset: u64 = 0,
     text: str = "",
 }
 
@@ -32,22 +32,26 @@ priv fn copy_icons() -> bool needs { std.sys.Env } {
     true
 }
 
-priv fn copy_button(mut row: str, width: u64, icons: bool, color: bool,
-    y: u64, block: u64, snippet: Option<u64>) -> Option<CopyButton> {
-    let label = if icons { "⧉" } else { "Copy" }
-    let size = std.text.str_width(label)
-    let room = width.saturating_sub(size + 2)
-    if room < 7 { return .None }
-    row = screen_fit(row, room, false, color)
-    let cells = std.text.str_width(plain_cells(row, 1, room))
-    row.push("  ${tint(label, "1;36", color)}")
-    // Include one cell on either side to make a one-cell icon easy to hit.
-    .Some(CopyButton { row: y, col: cells + 2, width: size + 2, block, snippet })
+priv fn over_copy(hit: CopyButton, x: u64, y: u64) -> bool {
+    y == hit.row && x >= hit.col && x < hit.col + hit.width
 }
 
-priv fn finish_code(mut md: Markdown) {
+priv fn copy_button(mut row: str, s: Screen, y: u64, block: u64, snippet: Option<u64>) -> Option<CopyButton> {
+    let label = if s.icons { "⧉" } else { "Copy" }
+    let size = std.text.str_width(label)
+    let cells = std.text.str_width(plain_cells(row, 1, s.width))
+    if cells + size + 2 > s.width { return .None }
+    // Include one cell on either side to make a one-cell icon easy to hit.
+    let hit = CopyButton { row: y, col: cells + 2, width: size + 2, block, snippet }
+    let hover = s.drag.is_none() && over_copy(hit, s.pointer_x, s.pointer_y)
+    row.push("  ${tint(label, if hover { "1;36" } else { "90" }, s.color)}")
+    .Some(hit)
+}
+
+priv fn finish_code(mut md: Markdown, offset: u64) {
     if move std.mem.replace(mut md.capture, .None) is .Some(code) {
         if code.text.is_empty() { return }
+        code.offset = offset
         // The newline separating the code from its closing fence is not
         // part of the snippet. Keep all other whitespace, including tabs.
         code.text = code.text[..code.text.len() - 1].clone()
@@ -57,9 +61,9 @@ priv fn finish_code(mut md: Markdown) {
 
 priv fn record_code(mut md: Markdown, inside: bool, line: str, offset: u64) {
     if md.fence.is_empty() {
-        if inside { finish_code(mut md) }
+        if inside { finish_code(mut md, offset) }
     } else if !inside {
-        md.capture = .Some(CodeSnippet { offset })
+        md.capture = .Some(CodeSnippet {})
     } else if move std.mem.replace(mut md.capture, .None) is .Some(code) {
         code.text.push(line)
         code.text.push("\n")
@@ -77,13 +81,14 @@ priv fn save_snippets(mut s: Screen, mut md: Markdown) {
     }
 }
 
-priv fn screen_answer(mut s: Screen, o: Options, source: str) needs { std.sys.Env } {
+priv fn screen_answer(mut s: Screen, o: Options, source: str, seconds: u64) needs { std.sys.Env, std.sys.Clock } {
     let md = markdown_for(o)
     let text = md_feed(mut md, source)
     text.push(md_finish(mut md))
     screen_add(mut s, "ben", text)
     let i = s.blocks.len() - 1
     s.blocks[i].markdown = source.clone()
+    s.blocks[i].time = reply_time(seconds)
     save_snippets(mut s, mut md)
 }
 

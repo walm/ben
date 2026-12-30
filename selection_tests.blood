@@ -46,17 +46,20 @@ test "copy buttons follow real code fences through streaming, resize and scroll"
         save_snippets(mut s, mut stream.markdown)
     }
     let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
-    assert s.buttons.len() == 2 && s.buttons[0].row == 5
+    assert s.buttons.len() == 2 && s.buttons[0].row == 7
     s.page = 3
     s.width = 26
     let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
-    assert s.buttons.is_empty()
-    scroll_screen(mut s, true, 1)
-    let _ = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
-    assert s.buttons.len() == 1
+    assert s.buttons.len() == 1 && s.buttons[0].row == 3
     let hit = s.buttons[0]
     screen_mouse(mut s, "<0;${hit.col};${hit.row}M", false)
     assert s.copy == "\tlet a = 0;"
+    scroll_screen(mut s, true, 2)
+    let rows = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    assert s.buttons.len() == 1 && s.buttons[0].row == 2
+    assert plain_cells(rows[0], 1, 26) == "  ╰─  ⧉"
+    screen_mouse(mut s, "<0;7;2M", false)
+    assert s.copy == "echo '猫'"
     clear_screen_history(mut s)
     assert s.buttons.is_empty() && last_code(s).is_none()
 }
@@ -74,8 +77,10 @@ test "reply copy uses the original deltas even when Markdown replaces its previe
     assert s.buttons.is_empty()
     screen_delta(mut s, live_markdown(mut stream, "", true))
     s.writing = false
+    s.blocks[0].time = "19:37"
     let rows = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
-    assert s.buttons.len() == 1 && rows[0].ends_with("⧉")
+    assert s.buttons.len() == 1 && rows[0] == "  ✦ Ben"
+    assert rows[rows.len() - 2] == "  ⧉  19:37"
     assert s.blocks[0].body.contains("┼") && !s.blocks[0].body.contains("**Total**")
     let hit = s.buttons[0]
     screen_mouse(mut s, "<0;${hit.col + 1};${hit.row}M", false)

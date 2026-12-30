@@ -203,7 +203,12 @@ priv fn md_finish(mut m: Markdown) -> str {
         md_line(mut m, tail, mut out)
     }
     md_flush_table(mut m, mut out)
-    if m.collect { finish_code(mut m) }
+    // Give an unterminated fence a visual footer in fullscreen chat too.
+    // Neither the copied Markdown nor the snippet includes this border.
+    if m.collect && m.capture.is_some() {
+        finish_code(mut m, m.rendered_bytes + out.len())
+        out.push("${tint("╰─", "2;36", m.color)}\n")
+    }
     m.rendered_bytes += out.len()
     out
 }

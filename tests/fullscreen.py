@@ -145,11 +145,13 @@ class FullscreenTest(unittest.TestCase):
         self.send("code\r")
         for width in (110, 50):
             self.tmux("resize-window", "-x", str(width), "-y", "35")
-            view = self.wait("✦ Ben  ⧉", "╭─ json  ⧉", "╭─ ts  ⧉", "Demo complete.", "Ctrl+Y", "Ctrl+T Tasks")
+            view = self.wait("✦ Ben", "╭─ json", "╭─ ts", "╰─  ⧉", "Demo complete.", "Ctrl+Y", "Ctrl+T Tasks")
             self.assertEqual(view.count("⧉"), 3)
-        self.assertEqual(self.flags("mouse_button_flag", "mouse_sgr_flag"), "11")
+            self.assertEqual(view.count("╰─  ⧉"), 2)
+            self.assertRegex(view, r"Demo complete\.\n  ⧉  \d\d:\d\d")
+        self.assertEqual(self.flags("mouse_all_flag", "mouse_sgr_flag"), "11")
         self.quit()
-        self.assertEqual(self.flags("mouse_button_flag"), "0")
+        self.assertEqual(self.flags("mouse_button_flag", "mouse_all_flag"), "00")
 
     def test_scroll_and_resize_while_editing(self):
         self.start(color=False)

@@ -154,6 +154,9 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session) -> Outco
         if !warning.is_empty() { event(o, "progress", warning) }
         let limit = budget_stop(o, session.totals)
         if !limit.is_empty() { event(o, "progress", limit) }
+        if o.fullscreen && !reply.message.content.is_empty() {
+            reply.message.timestamp = .Some(now_seconds())
+        }
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {
             checkpoint(mut session)?

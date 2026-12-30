@@ -33,7 +33,7 @@ priv fn chat_print(mut screen: Screen, text: str, kind: str = "info") needs { st
     else { std.sys.Stdio.eprintln(text) }
 }
 
-priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.Stdio, std.sys.Env } {
+priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let n = session.messages.len()
     if n == 0 { return }
     chat_print(mut screen, "  Resumed $n messages")
@@ -47,7 +47,7 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
             else { std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}") }
             if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
         } else if msg.role == "assistant" && !msg.content.is_empty() {
-            if screen.enabled { screen_answer(mut screen, o, msg.content) }
+            if screen.enabled { screen_answer(mut screen, o, msg.content, msg.timestamp ?? 0) }
             else { std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}") }
         }
     }
@@ -70,7 +70,9 @@ priv fn respond(o: Options, mut screen: Screen, outcome: Outcome) needs { std.sy
 priv fn modal(mut s: Screen, opening: bool) needs { std.sys.Stdio } {
     if !s.enabled { return }
     s.previous.clear()
-    let mouse = if !s.mouse { "" } else if opening { "\x1b[?1002l\x1b[?1006l" } else { "\x1b[?1002h\x1b[?1006h" }
+    s.pointer_x = 0
+    s.pointer_y = 0
+    let mouse = if s.mouse { mouse_mode(!opening, s.color) } else { "" }
     std.sys.Stdio.write_err_bytes_no_sigpipe("$mouse\x1b[2J\x1b[H") ?? return
 }
 
@@ -229,7 +231,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 else { submit(o, text, mut session)? }
             o.images.clear()
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
-                if o.fullscreen { return screen_answer(mut pending.screen, o, result.content) }
+                if o.fullscreen { return screen_answer(mut pending.screen, o, result.content, now_seconds()) }
                 let answer = "${model_display(o, result.content)}\n"
                 advance_hint(mut pending.expand, answer)
                 return send_output(answer)

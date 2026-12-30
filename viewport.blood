@@ -6,6 +6,7 @@ priv struct ScreenBlock {
     kind: str,
     body: str,
     markdown: str = "",
+    time: str = "",
     snapshot: str = "",
     number: u64 = 0,
     expanded: bool = false,
@@ -36,6 +37,8 @@ priv struct Screen {
     previous: Vec<str> = [],
     targets: Vec<u64> = [],
     buttons: Vec<CopyButton> = [],
+    pointer_x: u64 = 0,
+    pointer_y: u64 = 0,
     copy: str = "",
     feedback: str = "",
     drag: Option<Drag> = .None,
@@ -46,6 +49,8 @@ priv fn clear_screen_history(mut s: Screen) {
     s.blocks.clear()
     s.targets.clear()
     s.buttons.clear()
+    s.pointer_x = 0
+    s.pointer_y = 0
     s.copy = ""
     s.drag = .None
     s.wraps.clear()
@@ -125,6 +130,12 @@ priv fn block_line(b: ScreenBlock, row: u64) -> str {
     b.body[start..end].clone()
 }
 
+// A reply reserves a footer below the text. Keep it out of the rendered
+// body so neither reflow nor copying changes the original Markdown.
+priv fn block_rows(b: ScreenBlock) -> u64 {
+    b.lines.len() + if b.markdown.is_empty() { 0 } else { 1 }
+}
+
 priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
     s.writing = false
     if text.is_empty() && kind != "ben" { return }
@@ -133,7 +144,7 @@ priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
     if s.blocks.len() >= 512 {
         s.buttons.clear()
         if s.blocks.try_remove(0) is .Some(old) {
-            s.top = s.top.saturating_sub(old.lines.len() + 1)
+            s.top = s.top.saturating_sub(block_rows(old) + 1)
         }
     }
     let body = text.replace("\t", "  ")
@@ -250,7 +261,7 @@ priv fn index_screen(mut s: Screen, panels: PanelHistory, width: u64) -> u64 {
         }
         index_block(mut s.blocks[i], width)
         s.blocks[i].start = pos
-        pos += s.blocks[i].lines.len() + 1
+        pos += block_rows(s.blocks[i]) + 1
     }
     pos
 }
@@ -284,6 +295,13 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
     let x = std.num.parse_u64(coords[1]) ?? return
     let y = std.num.parse_u64(coords[2]) ?? return
     if asking { s.drag = .None }
+    if coords[0] == "35" {
+        if !asking && seq.ends_with("M") {
+            s.pointer_x = x
+            s.pointer_y = y
+        }
+        return
+    }
     if seq.ends_with("m") || coords[0] == "32" {
         if coords[0] == "0" || coords[0] == "32" { update_drag(mut s, x, y, seq.ends_with("m")) }
         return
@@ -304,7 +322,7 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
             else { begin_drag(mut s, x, y) }
         } else {
             for hit in s.buttons {
-                if y == hit.row && x >= hit.col && x < hit.col + hit.width {
+                if over_copy(hit, x, y) {
                     let block = s.blocks[hit.block]
                     s.copy = match hit.snippet {
                         .Some(i) => block.snippets[i].text.clone()
