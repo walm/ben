@@ -172,6 +172,8 @@ With `/verbose on`, parallel file inspections and subagents share the available 
 
 ## Expand finished output
 
+After a successful fullscreen turn, Ben folds two or more Bash commands or thinking summaries into one line, such as **▸ 2 Bash commands · 1 thinking block**. Failed commands are counted there too. Click the line or press **Ctrl+O** to reopen the latest group. Individual panels keep their own expand controls. Approvals, other tools and the reply stay visible.
+
 Click a panel heading or its **[N lines collapsed]** label to expand it. Click again to collapse it. **Ctrl+O** toggles the most recent saved panel, even with text in your draft. Set `BEN_NO_MOUSE=1` to leave mouse handling to your terminal.
 
 For older output, use the number printed beside the collapsed count, such as `[15 lines collapsed]  /expand 2`. Ben toggles the saved text in the original conversation without running the command again or contacting the model. In `--inline` mode, Ben prints the full output below the conversation.

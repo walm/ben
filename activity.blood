@@ -1,0 +1,70 @@
+namespace ben
+
+// Fold only the panels produced by this successful prompt. Leave approvals,
+// assistant prose, subagents and other tool results in their original places.
+priv fn fold_activity(mut s: Screen, mut panels: PanelHistory) {
+    let first = s.blocks.len()
+    let bash: u64 = 0
+    let notes: u64 = 0
+    let failures: u64 = 0
+    // The oldest block will leave the viewport if we need room for a header.
+    let start = std.num.max(s.turn_start, s.blocks.len().saturating_sub(BLOCK_LIMIT - 1))
+    for i in start..s.blocks.len() {
+        match s.blocks[i].kind {
+            "bash" => bash += 1
+            "failed-bash" => { bash += 1; failures += 1 }
+            "note" => notes += 1
+            _ => continue
+        }
+        first = std.num.min(first, i)
+    }
+    if bash + notes < 2 { return }
+    let parts: Vec<str> = []
+    if bash > 0 { parts.push(if bash == 1 { "1 Bash command" } else { "$bash Bash commands" }) }
+    if notes > 0 { parts.push(if notes == 1 { "1 thinking block" } else { "$notes thinking blocks" }) }
+    if failures > 0 { parts.push("$failures failed") }
+    panels.latest += 1
+    let number = panels.latest
+    let label = std.text.join(parts, " · ")
+    let header = ScreenBlock { kind: "activity", body: "", number, snapshot: label }
+    // Move, rather than copy, the following blocks (including any streamed answer).
+    for i in first..s.blocks.len() {
+        let kind = s.blocks[i].kind
+        if kind == "bash" || kind == "failed-bash" || kind == "note" {
+            s.blocks[i].group = number
+            s.blocks[i].hidden = true
+        }
+        header = std.mem.replace(mut s.blocks[i], move header)
+    }
+    make_block_room(mut s)
+    s.blocks.push(move header)
+    s.buttons.clear()
+    s.targets.clear()
+    s.drag = .None
+}
+
+priv fn activity_label(b: ScreenBlock, width: u64, color: bool) -> str {
+    let arrow = if b.expanded { "▾" } else { "▸" }
+    let label = "$arrow ${b.snapshot}"
+    let hint = "  /expand ${b.number}"
+    if std.text.str_width(label) + hint.len() <= width { label.push(hint) }
+    tint(fit_row(label, width), "2;36", color)
+}
+
+priv fn reveal_activity(mut s: Screen, number: u64, open: bool) {
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].group == number { s.blocks[i].hidden = !open }
+        if s.blocks[i].kind == "activity" && s.blocks[i].number == number {
+            s.blocks[i].expanded = open
+            s.blocks[i].width = 0
+        }
+    }
+}
+
+priv fn latest_panel(s: Screen, latest: u64) -> u64 {
+    if latest == 0 { return 0 }
+    for i in 0..s.blocks.len() {
+        if s.blocks[s.blocks.len() - 1 - i].number == latest { return latest }
+    }
+    0
+}

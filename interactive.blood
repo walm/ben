@@ -180,7 +180,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 let id = if rest.is_empty() { pending.panels.latest } else { std.num.parse_u64(rest) ?? 0 }
                 if toggle_panel(mut pending.screen, id) { return }
             }
-            let expanded = expand_panel(pending.panels, rest, terminal_width(2), terminal_color())
+            let expanded = expand_panel(pending.panels, rest, terminal_width(2), terminal_color(), pending.screen)
             return chat_print(mut pending.screen, expanded)
         }
         "/transcript" => transcript_path(session)
@@ -355,7 +355,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             item
         } else {
             let panels = std.mem.replace(mut pending.panels, PanelHistory {})
-            ui.panels = panel_choices(panels)
+            ui.panels = panel_choices(panels, pending.screen)
             ui.screen = std.mem.replace(mut pending.screen, Screen {})
             let input = edit_prompt(prompt, mut history, mut ui, mut pending, panels, bg) ?? break
             if rich { set_mode(mut o, ui.mode) }

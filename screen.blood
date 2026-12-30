@@ -135,6 +135,7 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
     s.buttons.clear()
     for k in 0..s.blocks.len() {
         let b = s.blocks[k]
+        if b.hidden { continue }
         if b.start >= stop { break }
         let body_end = b.start + b.lines.len()
         let bottom = b.start + block_rows(b)
@@ -232,7 +233,7 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
             frame.push(tint(fit_row("  PgUp/Dn review · $range", width), "33", s.color))
         }
     } else if head > 1 {
-        let latest = if history.items.is_empty() { 0u64 } else { history.latest }
+        let latest = latest_panel(s, history.latest)
         frame.push(screen_fit(screen_rule(s, width, latest), width, false, s.color))
     }
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }

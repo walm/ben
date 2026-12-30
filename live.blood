@@ -692,10 +692,12 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     active.mode = .Ask
     let child = start_turn(active, text, session, "", kind, submission)?
     let mode = if kind is .Prompt { approval_mode(o, text) } else { approval_mode(o) }
+    f.screen.turn_start = f.screen.blocks.len()
     let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode, kind, bg) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?
     if info.status != std.sys.Exit.Code(0) { return problem("Turn failed. ${clipped(info.stderr, 500)}") }
+    if kind is .Prompt && o.fullscreen && result.ok { fold_activity(mut f.screen, mut f.panels) }
     result
 }

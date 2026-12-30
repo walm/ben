@@ -116,6 +116,22 @@ class FullscreenTest(unittest.TestCase):
         self.wait("prior answer", "fixture-model", absent=("Select model",))
         self.quit()
 
+    def test_turn_activity_folds_only_after_reply_and_reopens_in_place(self):
+        self.start(color=False)
+        self.send("tour\r")
+        self.wait("Summarize the results.", "test 16 passed", "Inspect parser")
+        label = "1 Bash command · 1 thinking block"
+        view = self.wait("▸ " + label, "Demo complete.", "Review tests", "tok/s",
+                         absent=("test 16 passed", "Summarize the results."))
+        self.assertEqual(view.count(label), 1)
+        self.send("draft\x0f")
+        opened = self.wait("▾ " + label, "draft", "test 16 passed", "Summarize the results.")
+        y = next(i for i, row in enumerate(opened.splitlines(), 1) if label in row)
+        self.send(f"\x1b[<0;5;{y}M\x1b[<0;5;{y}m")
+        self.wait("▸ " + label, "draft", "Demo complete.", absent=("test 16 passed",))
+        self.send("\x15")
+        self.quit()
+
     def test_toggle_in_place_by_keyboard_and_mouse_without_losing_draft(self):
         self.start()
         self.send("command\r")
@@ -259,7 +275,8 @@ class FullscreenTest(unittest.TestCase):
         self.send("approvals\r")
         self.wait("Allow? [y/a/N]", "blood check", "Allow all for this prompt")
         self.send("A\r")
-        self.wait("Demo complete.", "tok/s", "test 16 passed", absent=("Allow? [y/a/N]",))
+        self.wait("Demo complete.", "tok/s", "▸ 2 Bash commands", "Allowed all for this prompt",
+                  absent=("Allow? [y/a/N]", "test 16 passed"))
         self.send("approve\r")
         self.wait("Allow? [y/a/N]", "blood test")
         # A pasted letter must not approve this turn.

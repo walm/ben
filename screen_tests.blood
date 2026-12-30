@@ -91,3 +91,32 @@ test "active highlights respect animation and color preferences" {
     let rows = screen_transcript(mut s, PanelHistory {}, [], 200, true, false)
     assert !std.text.join(rows, "\n").contains("\x1b")
 }
+
+test "fold activity by prompt, retaining warnings and direct access to nested panels" {
+    let s = Screen { page: 30, width: 75, enabled: true }
+    let panels = PanelHistory {}
+    screen_add(mut s, "bash", "prior command")
+    s.turn_start = s.blocks.len()
+    screen_add(mut s, "note", "first thought")
+    fold_activity(mut s, mut panels)
+    assert panels.latest == 0
+    screen_add(mut s, "info", "warning")
+    let job = CommandPanel { title: "check" }
+    command_output(mut job, "early output\nsecond\nthird\nlast\n")
+    complete_panel(mut job, 100, "Exit 1")
+    screen_job(mut s, mut panels, move job, 72)
+    screen_add(mut s, "ben", "answer")
+    fold_activity(mut s, mut panels)
+    let rows = screen_transcript(mut s, panels, [], 0, false, false)
+    let text = std.text.join(rows, "\n")
+    assert text.contains("prior command") && text.contains("warning") && text.contains("answer")
+    assert text.contains("1 Bash command · 1 thinking block · 1 failed")
+    assert !text.contains("first thought") && !text.contains("last")
+    let choices = panel_choices(panels, s)
+    assert choices.len() == 2 && choices[0].value == "/expand 2" && choices[1].value == "/expand 1"
+    assert toggle_panel(mut s, 1)
+    let opened = screen_transcript(mut s, panels, [], 0, false, false)
+    assert std.text.join(opened, "\n").contains("early output")
+    assert toggle_panel(mut s, 2)
+    assert s.blocks[2].hidden && !s.blocks[3].hidden
+}

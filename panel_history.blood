@@ -25,10 +25,23 @@ priv fn finish_panel(mut history: PanelHistory, move job: CommandPanel, width: u
     text
 }
 
-priv fn panel_choices(history: PanelHistory) -> Vec<Suggestion> {
+priv fn panel_choices(history: PanelHistory, screen: Screen = Screen {}) -> Vec<Suggestion> {
     let choices: Vec<Suggestion> = []
-    for i in 0..history.items.len() {
-        let job = history.items[history.items.len() - 1 - i]
+    // Group headers live with the viewport, not in the bounded output cache.
+    let next = history.items.len()
+    let at = screen.blocks.len()
+    while next > 0 || at > 0 {
+        if at > 0 {
+            let block = screen.blocks[at - 1]
+            if block.kind != "activity" { at -= 1; continue }
+            if next == 0 || block.number > history.items[next - 1].number {
+                choices.push(Suggestion { value: "/expand ${block.number}", hint: block.snapshot.clone() })
+                at -= 1
+                continue
+            }
+        }
+        next -= 1
+        let job = history.items[next]
         let hint = "${job.name} · ${row_count(job)} lines"
         if !job.title.is_empty() { hint.push(" · ${job.title}") }
         choices.push(Suggestion { value: "/expand ${job.number}", hint })
@@ -50,15 +63,15 @@ priv fn expanded_panel(job: CommandPanel, color: bool) -> str {
     text
 }
 
-priv fn expand_panel(history: PanelHistory, arg: str, width: u64, color: bool) -> str {
-    if history.items.is_empty() { return "No collapsed output to expand." }
+priv fn expand_panel(history: PanelHistory, arg: str, width: u64, color: bool, screen: Screen = Screen {}) -> str {
     if arg == "list" {
         let lines: Vec<str> = []
-        for choice in panel_choices(history) {
+        for choice in panel_choices(history, screen) {
             lines.push(fit_row("  ${choice.value}  ${choice.hint}", width))
         }
-        return std.text.join(lines, "\n")
+        if !lines.is_empty() { return std.text.join(lines, "\n") }
     }
+    if history.items.is_empty() { return "No collapsed output to expand." }
     let number = if arg.is_empty() { history.latest }
         else { std.num.parse_u64(arg) ?? return "Use /expand, /expand <number> or /expand list." }
     for job in history.items {
