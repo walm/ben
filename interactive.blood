@@ -52,7 +52,7 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
             if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
         } else if msg.role == "assistant" && !msg.content.is_empty() {
             if screen.enabled {
-                screen_answer(mut screen, o, msg.content, ReplyTiming { seconds: msg.timestamp ?? 0, elapsed_ms: msg.elapsed_ms })
+                screen_answer(mut screen, o, msg.content, ReplyTiming { seconds: msg.timestamp ?? 0, elapsed_ms: msg.elapsed_ms, tokens: msg.turn_tokens })
             }
             else { std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}") }
         }

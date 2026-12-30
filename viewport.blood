@@ -8,6 +8,7 @@ priv struct ScreenBlock {
     source: str = "",
     time: str = "",
     done: str = "",
+    tokens: Option<u64> = .None,
     snapshot: str = "",
     number: u64 = 0,
     expanded: bool = false,

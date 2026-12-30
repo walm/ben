@@ -37,6 +37,8 @@ pub struct Message {
     @std.Json(omit_empty)
     elapsed_ms: Option<u64> = .None,
     @std.Json(omit_empty)
+    turn_tokens: Option<u64> = .None,
+    @std.Json(omit_empty)
     original_prompt: str = "",
     @std.Json(omit_empty)
     tool_calls: Vec<Call> = [],

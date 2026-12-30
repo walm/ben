@@ -166,7 +166,14 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
                     }
                     if !b.done.is_empty() && cells + (if clock { 5 } else { 2 }) + b.done.len() <= s.width {
                         let gap = if clock { "  ·  " } else { "  " }
-                        row.push(tint("$gap${b.done}", DONE_STYLE, s.color))
+                        let status = "$gap${b.done}"
+                        if b.tokens is .Some(count) {
+                            let label = "$count tokens"
+                            if cells + std.text.str_width(status) + 5 + label.len() <= s.width {
+                                status.push("  ·  $label")
+                            }
+                        }
+                        row.push(tint(status, DONE_STYLE, s.color))
                     }
                 }
             }

@@ -10,13 +10,14 @@ test "empty history and omitted tool fields serialize cleanly" {
 
 test "prompt sources and reply times survive transcripts and stay out of provider requests" {
     let older = std.json.decode<Message>(r#"{"role":"assistant","content":"legacy"}"#)?
-    assert older.timestamp.is_none()
+    assert older.timestamp.is_none() && older.turn_tokens.is_none()
     let prompt = Message { role: "user", content: "expanded", original_prompt: "/review src" }
-    let reply = Message { role: "assistant", content: "hello", timestamp: .Some(1234567890), elapsed_ms: .Some(2300) }
+    let reply = Message { role: "assistant", content: "hello", timestamp: .Some(1234567890), elapsed_ms: .Some(2300), turn_tokens: .Some(234) }
     let transcript: Vec<Message> = [prompt, reply]
     let saved = std.json.encode(transcript)
     let messages = std.json.decode<Vec<Message>>(saved)?
     assert messages[0].original_prompt == "/review src"
+    assert messages[1].turn_tokens == .Some(234)
     assert messages[1].timestamp == .Some(1234567890) && messages[1].elapsed_ms == .Some(2300)
     for body in [
         chat_request("model", "", messages, []),
@@ -25,6 +26,7 @@ test "prompt sources and reply times survive transcripts and stay out of provide
         anthropic_request("model", "", messages, []),
     ] {
         assert body.contains("expanded") && body.contains("hello") && !body.contains("/review")
+        assert !body.contains("turn_tokens")
         assert !body.contains("timestamp") && !body.contains("elapsed_ms") && !body.contains("original_prompt")
     }
 }

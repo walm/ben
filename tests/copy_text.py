@@ -25,7 +25,7 @@ SOURCE = "".join(PARTS)
 CLIP = re.compile(rb"\x1b]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
 CLOCK = r"(?:[01]\d|2[0-3]):[0-5]\d"
 DURATION = r"Done in (?:<0\.1|\d+(?:\.\d)?)s"
-REPLY = rf"{CLOCK} +· +{DURATION}"
+REPLY = rf"{CLOCK} +· +{DURATION} +· +234 tokens"
 
 
 def mouse(button, x, y, release=False):
@@ -130,6 +130,7 @@ class CopyTest(unittest.TestCase):
         path, = self.provider.parent.rglob("transcript.json")
         user, reply = json.loads(path.read_text())
         self.assertGreater(reply["elapsed_ms"], 0)
+        self.assertEqual(reply["turn_tokens"], 234)
         user["timestamp"] -= 7200
         reply["timestamp"] -= 3600
         reply["elapsed_ms"] = 2300

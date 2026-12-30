@@ -214,7 +214,7 @@ In fullscreen chat, drag across text and release the mouse button to copy the se
 
 Click **⧉** below your message to copy the original prompt, including tabs, line breaks and any skill command you typed. Below Ben’s reply, the same button copies the raw Markdown with its headings, links and code fences.
 
-The dimmed time beside each button shows when you sent the prompt or Ben finished the reply, in local time. **Done in 2s** shows elapsed time from the start of the turn, including tool calls. Saved times survive `/resume` and `/restart`. Older messages without timing information still have a copy button.
+The dimmed time beside each button shows when you sent the prompt or Ben finished the reply, in local time. **Done in 2s** shows elapsed time from the start of the turn, including tool calls. When space permits, **234 tokens** beside the duration shows the input and output tokens reported so far for this turn, including earlier tool rounds. Ben omits the count if usage is incomplete. Saved times and counts survive `/resume` and `/restart`. Older messages without timing information still have a copy button.
 
 Click **⧉** on a code block’s bottom border to copy just that block, including lines outside the viewport. **Ctrl+Y** copies the latest completed code block, even with the mouse disabled. Both preserve indentation and tabs and omit the fences, colors and line wrapping. Your draft stays in place. To try both actions offline, run `ben --demo` and type `code`.
 

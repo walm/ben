@@ -4,6 +4,16 @@ namespace ben
 priv struct ReplyTiming {
     seconds: u64,
     elapsed_ms: Option<u64> = .None,
+    tokens: Option<u64> = .None,
+}
+
+// Like elapsed time, count all calls since the prompt, not just the last request.
+priv fn turn_tokens(before: Usage, after: Usage) -> Option<u64> {
+    if after.missing != before.missing { return .None }
+    let input = after.input.saturating_sub(before.input)
+    let output = after.output.saturating_sub(before.output)
+    if input == 0 || output == 0 { return .None }
+    .Some(input.saturating_add(output))
 }
 
 // Use the worker's measurements, excluding the time spent saving the transcript.
@@ -11,7 +21,7 @@ priv fn last_reply_timing(session: Session) -> ReplyTiming needs { std.sys.Clock
     if !session.messages.is_empty() {
         let last = session.messages[session.messages.len() - 1]
         if last.role == "assistant" {
-            return ReplyTiming { seconds: last.timestamp ?? now_seconds(), elapsed_ms: last.elapsed_ms }
+            return ReplyTiming { seconds: last.timestamp ?? now_seconds(), elapsed_ms: last.elapsed_ms, tokens: last.turn_tokens }
         }
     }
     ReplyTiming { seconds: now_seconds() }
@@ -26,6 +36,7 @@ priv fn reply_duration(ms: u64) -> str {
 
 priv fn stamp_reply(mut block: ScreenBlock, timing: ReplyTiming) needs { std.sys.Clock } {
     block.time = reply_time(timing.seconds)
+    block.tokens = timing.tokens
     if timing.elapsed_ms is .Some(ms) { block.done = reply_duration(ms) }
 }
 
@@ -63,4 +74,15 @@ test "reply times use the saved instant, label UTC fallback and omit missing or 
         assert reply_time(86_399) == "05:29"
         assert reply_time(86_461) == "00:01 UTC"
     }
+}
+
+test "reply tokens exclude prior turns and omit incomplete usage" {
+    let totals = Usage { input: 500, output: 100, missing: 1 }
+    let before = totals
+    totals.add(Usage { input: 30, output: 5, cached: 10 })
+    assert turn_tokens(before, totals) == .Some(35)
+    totals.add(Usage { input: 40, output: 7 })
+    assert turn_tokens(before, totals) == .Some(82)
+    totals.add(Usage { missing: 1 })
+    assert turn_tokens(before, totals).is_none()
 }

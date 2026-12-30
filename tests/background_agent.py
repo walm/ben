@@ -179,13 +179,13 @@ class BackgroundAgentTest(unittest.TestCase):
         self.wait("fixture-stdout")
         (self.root / "release").touch()
         view = self.wait("Foreground complete.", "tok/s", absent=("Ctrl+B", "Background task #1"))
-        for reply in ("Running the check.", "Foreground complete."):
+        for reply, count in (("Running the check.", 25), ("Foreground complete.", 50)):
             self.assertEqual(view.count(reply), 1)
-            self.assertRegex(view.split(reply)[1], r"^\n  ⧉  \d\d:\d\d  ·  Done in ")
+            self.assertRegex(view.split(reply)[1], rf"^\n  ⧉  \d\d:\d\d  ·  Done in \S+  ·  {count} tokens")
         self.quit()
         _, finished = self.requests()
         for item in finished["messages"]:
-            self.assertTrue({"timestamp", "elapsed_ms", "original_prompt"}.isdisjoint(item))
+            self.assertTrue({"timestamp", "elapsed_ms", "turn_tokens", "original_prompt"}.isdisjoint(item))
         result = finished["messages"][-1]
         self.assertEqual(result["tool_call_id"], "bash")
         self.assertIn("fixture-stdout", result["content"])

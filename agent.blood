@@ -133,6 +133,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     let stopped = budget_stop(o, session.totals)
     if !stopped.is_empty() { return problem(stopped) }
     let tools = available(o)
+    let before = session.totals
     let remaining: u64 = 4
     let started = std.time.Timer.start()
     session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
@@ -155,9 +156,11 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         let warning = context_warning(prior, session.metrics)
         let limit = budget_stop(o, session.totals)
         if o.fullscreen && !reply.message.content.is_empty() {
-            let timing = ReplyTiming { seconds: now_seconds(), elapsed_ms: .Some(started.elapsed_ms()) }
+            let timing = ReplyTiming { seconds: now_seconds(), elapsed_ms: .Some(started.elapsed_ms()),
+                tokens: turn_tokens(before, session.totals) }
             reply.message.timestamp = .Some(timing.seconds)
             reply.message.elapsed_ms = timing.elapsed_ms
+            reply.message.turn_tokens = timing.tokens
             // End the text before any tool, approval or warning. The final
             // answer normally gets its timing from the returned session.
             if live_chat(o) && (!reply.message.tool_calls.is_empty() ||
