@@ -202,7 +202,7 @@ Type `/expand ` with a space to choose a panel from the completion menu. Ben kee
 
 The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model or current activity follows. On narrow terminals the approval mode takes priority over optional metrics.
 
-**ctx** shows the last completed request's input and output tokens combined. **tok/s** measures output tokens per second, including time to first token and excluding local tool execution. A dash means no measurement is available. See [Context, usage and recovery](reliability.md) for context limits, warnings and spending controls.
+**ctx** shows the last completed request's input and output tokens combined. Use `/context` to check the window or `/compact` to [summarize earlier messages](reliability.md#compact-a-long-chat). **tok/s** measures output tokens per second, including time to first token and excluding local tool execution. A dash means no measurement is available. See [Context, usage and recovery](reliability.md) for context limits, warnings and spending controls.
 
 ## Images
 

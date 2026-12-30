@@ -78,7 +78,8 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
         ]),
         ("Limits and costs", [
             ("--max-turns", "N", "Model calls per task (default 20)"),
-            ("--context-window", "N", "Show usage relative to N tokens"),
+            ("--context-window", "N", "Set the context meter and compaction window"),
+            ("--no-auto-compact", "", "Only summarize older chat with /compact"),
             ("--input-price", "USD", "Input price per million tokens"),
             ("--output-price", "USD", "Output price per million tokens"),
             ("--max-cost", "USD", "Stop before the next request at this estimate"),

@@ -174,6 +174,12 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             if preview && result.ok { return chat_print(mut pending.screen, result.content) }
             return respond(o, mut pending.screen, result)
         }
+        "/compact" => {
+            if !rest.is_empty() { return chat_error(o, mut pending.screen, "Use /compact without arguments.") }
+            let result = if o.markdown_width > 0 { run_live(mut o, "", mut session, mut pending, bg, .Compact)? }
+                else { compact_context(o, mut session)? }
+            return respond(o, mut pending.screen, result)
+        }
         "/context" => context_info(o, session)
         "/expand" => {
             if o.fullscreen && rest != "list" {
@@ -342,6 +348,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             std.sys.Stdio.eprintln("")
             advance_hint(mut pending.expand, "\n")
         }
+        apply_window(mut session.metrics, o)
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
         let notifying = has_notification(pending.screen.sidebar)
         let raw = if notifying {

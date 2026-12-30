@@ -49,7 +49,7 @@ test "catalog limits follow the selected account and model with manual overrides
         std.sys.Fs.create_dir_mode("/user/.ben", 0o700)?
         let account = Account { client_id: "one", access_token: "fixture", model: "a" }
         save_credentials(Credentials { active: 1, accounts: [account.clone()] })?
-        let models = visible_models(r#"{"models":[{"slug":"a","visibility":"list","context_window":12000},{"slug":"b","visibility":"list","context_window":null},{"slug":"c","visibility":"hide","context_window":4000}]}"#)
+        let models = visible_models(r#"{"models":[{"slug":"a","visibility":"list","context_window":12000,"max_context_window":42000},{"slug":"b","visibility":"list","context_window":null},{"slug":"c","visibility":"hide","context_window":4000}]}"#)
         assert models.len() == 2 && catalog_windows(models).len() == 1
         let o = Options { provider: "chatgpt", model: "auto" }
         remember_catalog(1, "stale", models)?
@@ -57,11 +57,11 @@ test "catalog limits follow the selected account and model with manual overrides
         assert o.catalog_window == 0
         remember_catalog(1, "fixture", models)?
         resolve_model(mut o)?
-        assert active_window(o) == 12000
+        assert active_window(o) == 42000 && o.catalog_window == 12000
         o.context_window = 4096
         assert active_window(o) == 4096
         o.model = "b"
         resolve_model(mut o)?
-        assert o.catalog_window == 0
+        assert o.catalog_window == 0 && o.catalog_max == 0
     }
 }

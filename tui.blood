@@ -114,6 +114,7 @@ priv fn status_line(ui: EditorUi, cols: u64) -> str {
     if width == 0 { return mode }
     let count = count_label(ui.metrics.context)
     if ui.metrics.context > 0 && ui.metrics.window > 0 {
+        if ui.metrics.maximum { count.push(" / ${count_label(ui.metrics.window)} max") }
         count.push(" (${context_percent(ui.metrics)}%)")
     }
     let rate = if ui.metrics.speed.is_empty() { "—" } else { ui.metrics.speed.clone() }
@@ -135,7 +136,12 @@ priv fn status_line(ui: EditorUi, cols: u64) -> str {
     let rest = aligned(details, tags, room)
     let padding = std.text.repeat(" ", room - std.text.str_width(rest))
     let label = tint(model, "1;36", ui.color)
+    let pct = context_percent(ui.metrics)
+    let style = if pct >= 95 { "1;31" } else { "1;33" }
     let suffix = tint(rest, "2", ui.color)
+    if ui.color && pct >= 80 && details.contains("ctx ") {
+        suffix = suffix.replace("ctx $count", "\x1b[0m${tint("ctx $count", style, true)}\x1b[2m")
+    }
     "$mode$label$suffix$padding"
 }
 

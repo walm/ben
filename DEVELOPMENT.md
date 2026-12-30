@@ -24,6 +24,7 @@ The fullscreen and background suites use isolated tmux servers to inspect the te
 ```sh
 python3 tests/codemode.py
 python3 tests/changes.py
+python3 tests/compaction.py
 python3 tests/terminal.py
 python3 tests/fullscreen.py
 python3 tests/copy_text.py

@@ -13,6 +13,7 @@ pub struct Session {
     totals: Usage = Usage {},
     edited: bool = false,
     metrics: Metrics = Metrics {},
+    memory: Compaction = Compaction {},
 }
 
 pub fn home() -> str needs { std.sys.Env } {
@@ -62,6 +63,8 @@ priv fn project_dirs() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std
 priv struct SessionInfo {
     project: str,
     totals: Usage,
+    @std.Json(omit_empty) memory: Option<Compaction> = .None,
+    last_context: u64 = 0,
 }
 
 priv fn saved_info(dir: str) -> SessionInfo needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -171,15 +174,22 @@ pub fn refresh(mut session: Session) -> str needs { std.sys.Fs } fails { std.sys
     if !history_ok(messages) { return "Invalid roles or unmatched tool results in ${session.path}" }
     let dir = std.path.parent(session.path) ?? fail std.sys.io(.Invalid, session.path)
     let accepted = disk("$dir/accepted.json")?
-    if std.sys.Fs.exists("$dir/usage.json")? {
-        let latest = saved_info(dir)?.totals
-        if latest.turns >= session.totals.turns { session.totals = latest }
-    }
     session.edited = !accepted.is_empty() && accepted != raw
+    session.memory = Compaction {}
+    session.metrics = Metrics {}
+    if std.sys.Fs.exists("$dir/usage.json")? {
+        let info = saved_info(dir)?
+        if info.totals.turns >= session.totals.turns { session.totals = info.totals }
+        if accepted == raw {
+            session.metrics.context = std.num.min(info.last_context, 2_000_000_000)
+            if move info.memory is .Some(memory) && valid_compaction(memory, messages) {
+                session.memory = move memory
+            }
+        }
+    }
     session.messages = move messages
     session.snapshot = move raw
     session.store = ""
-    session.metrics = Metrics {}
     ""
 }
 
@@ -197,9 +207,27 @@ pub fn checkpoint(mut session: Session) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.write_text(session.path, data)?
     session.snapshot = move data
     session.edited = false
-    let info = SessionInfo { project: session.project.clone(), totals: session.usage() }
-    std.sys.write_text("$dir/usage.json", std.json.encode(info))?
+    save_info(session, dir)?
     std.sys.write_text("$dir/accepted.json", session.snapshot)?
+}
+
+priv fn save_info(s: Session, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = SessionInfo { project: s.project.clone(), totals: s.usage(), last_context: s.metrics.context }
+    if s.memory.through > 0 { info.memory = .Some(s.memory.clone()) }
+    let data = std.json.encode(info)
+    if data.len() > 65_536 { fail std.sys.io(.Invalid, "Session metadata too large") }
+    std.sys.write_text("$dir/usage.json", data)?
+}
+
+// A summary changes only metadata. Check the same transcript snapshot under
+// the same lock as checkpoint, but never rewrite transcript.json for /compact.
+priv fn save_compaction(s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.path.is_empty() { return }
+    let dir = std.path.parent(s.path) ?? fail std.sys.io(.Invalid, s.path)
+    let lock = std.sys.Fs.lock_path(s.path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    if disk(s.path)? != s.snapshot { fail std.sys.io(.Invalid, "Transcript changed during compaction. Preserved ${s.path}") }
+    save_info(s, dir)?
 }
 
 // A rejected edit must never dispatch a stored tool or discard concurrent edits.
@@ -221,6 +249,7 @@ priv fn rollback_edit(mut s: Session) -> str needs { std.sys.Fs } fails { std.sy
     s.edited = false
     s.metrics = Metrics {}
     s.store = ""
+    s.memory = Compaction {}
     "Restored the last checkpoint. Rejected edit saved at $rejected. Review before continuing."
 }
 

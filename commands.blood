@@ -33,6 +33,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/skills", hint: "List available skills" },
         Suggestion { value: "/plugins", args: "[action name]", hint: "List, init, info, enable or disable plugins" },
         Suggestion { value: "/clear", hint: "Clear the screen, keep the chat" },
+        Suggestion { value: "/compact", hint: "Summarize older messages and keep recent turns" },
         Suggestion { value: "/context", hint: "Show token limits, edits and instructions" },
         Suggestion { value: "/effort", alias: "/e", args: "[low|medium|high|default]", hint: "Set reasoning effort" },
         Suggestion { value: "/verbose", args: "[on|off]", hint: "Toggle extra tool details" },

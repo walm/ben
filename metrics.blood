@@ -7,14 +7,20 @@ pub struct Metrics {
     context: u64 = 0,
     speed: str = "",
     window: u64 = 0,
+    maximum: bool = false,
     elapsed_ms: u64 = 0,
     cost: str = "",
 }
 
 priv fn active_window(o: Options) -> u64 {
     if o.context_window > 0 { o.context_window }
-    else if o.provider == "chatgpt" { o.catalog_window }
+    else if o.provider == "chatgpt" { std.num.max(o.catalog_window, o.catalog_max) }
     else { 0 }
+}
+
+priv fn apply_window(mut m: Metrics, o: Options) {
+    m.window = active_window(o)
+    m.maximum = o.provider == "chatgpt" && o.context_window == 0 && o.catalog_max > o.catalog_window
 }
 
 pub fn Session.record(mut session: Session, reply: Reply, elapsed_ms: u64, o: Options = Options {}) {
@@ -24,7 +30,8 @@ pub fn Session.record(mut session: Session, reply: Reply, elapsed_ms: u64, o: Op
         turns: 1, elapsed_ms: elapsed_ms, input: input, output: output,
         cached: std.num.min(input, reply.cached),
     }
-    let last = Metrics { window: active_window(o), elapsed_ms: elapsed_ms }
+    let last = Metrics { elapsed_ms }
+    apply_window(mut last, o)
     if input == 0 || output == 0 { data.missing = 1 }
     else if o.input_price == 0 || o.output_price == 0 { data.unpriced = 1 }
     else {
@@ -74,13 +81,14 @@ priv fn context_percent(m: Metrics) -> u64 {
 priv fn context_label(m: Metrics) -> str {
     if m.context == 0 { return "—" }
     if m.window == 0 { return "${m.context} tokens" }
-    "${m.context} / ${m.window} tokens (${context_percent(m)}%)"
+    let unit = if m.maximum { "tokens (catalog max)" } else { "tokens" }
+    "${m.context} / ${m.window} $unit (${context_percent(m)}%)"
 }
 
 priv fn context_warning(before: u64, last: Metrics) -> str {
     let now = context_percent(last)
     if (now >= 95 && before < 95) || (now >= 80 && before < 80) {
-        return "Context $now% full. Use /context to inspect history or start a new session."
+        return "Context $now% full. Use /compact to summarize older messages or /context to inspect history."
     }
     ""
 }
@@ -99,6 +107,11 @@ pub fn context_info(o: Options, s: Session) -> str needs { std.sys.Fs, std.sys.E
     let window = active_window(o)
     if window == 0 { text.push("\nSet --context-window N to show percentage and warnings.") }
     else if s.metrics.context == 0 { text.push("\nContext window · $window tokens") }
+    if o.provider == "chatgpt" && o.catalog_window > 0 && o.catalog_max > o.catalog_window {
+        text.push("\nChatGPT catalog · ${o.catalog_window} default · ${o.catalog_max} maximum")
+    }
+    if o.context_window > 0 && !o.demo { text.push("\nManual window · ${o.context_window} tokens") }
+    if s.memory.through > 0 { text.push("\nCompacted · ${s.memory.through} messages summarized · ${s.messages.len() - s.memory.through} kept verbatim") }
     if s.edited { text.push("\nUsing an edited transcript.") }
     else if !s.path.is_empty() && (disk(s.path) ?? "") != s.snapshot {
         text.push("\nTranscript changed on disk. Ben checks edits before the next task.")

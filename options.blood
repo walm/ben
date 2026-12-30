@@ -25,8 +25,10 @@ pub struct Options {
     worker_depth: u64 = 1,
     parallelism: u64 = 2,
     null_input: bool = false,
+    no_auto_compact: bool = false,
     context_window: u64 = 0,
     catalog_window: u64 = 0,
+    catalog_max: u64 = 0,
     input_price: u64 = 0,
     output_price: u64 = 0,
     max_cost: u64 = 0,
@@ -120,6 +122,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--json" => o.json = true
             "--no-stream" => o.stream = false
             "--no-session" => o.ephemeral = true
+            "--no-auto-compact" => o.no_auto_compact = true
             "--no-config" => o.clean = true
             "-y" | "--yes" | "--mode" => {
                 let mode = if arg == "--mode" {

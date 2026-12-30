@@ -136,18 +136,31 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     let before = session.totals
     let remaining: u64 = 4
     let started = std.time.Timer.start()
-    session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
-        timestamp: submission.timestamp, original_prompt: submission.original.clone() })
-    for turn in 0..o.turns {
-        // Never mix user input into a tool-call/result pair, or ask for
-        // steering when there is no further request in this turn.
-        if turn > 0 && live_chat(o) && o.supervise_steering && !o.worker_job {
+    let compacted = false
+    let begun = false
+    for step in 0..o.turns {
+        // Compaction consumes one model call. Only run at a checkpoint and
+        // leave at least one request for the user's task, even in a tool loop.
+        if !compacted && step + 1 < o.turns && should_compact(o, session) {
+            let result = compact_context(o, mut session)?
+            if !result.ok { return result }
+            event(o, "progress", result.content)
+            compacted = true
+            let limit = budget_stop(o, session.totals)
+            if !limit.is_empty() { return problem(limit) }
+            continue
+        }
+        if !begun {
+            session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
+                timestamp: submission.timestamp, original_prompt: submission.original.clone() })
+        } else if live_chat(o) && o.supervise_steering && !o.worker_job {
             receive_steering(mut session)?
         }
         let timer = std.time.Timer.start()
-        let reply = request(o, system, session.messages, tools)
+        let reply = if session.memory.through == 0 { request(o, system, session.messages, tools) }
+            else { request(o, system, projected_history(session, session.messages.len()), tools) }
         if !reply.error.is_empty() {
-            if turn == 0 {
+            if !begun {
                 let _ = session.messages.pop() ?? return problem(reply.error)
                 if reply.rejected && session.edited {
                     let note = rollback_edit(mut session)?
@@ -156,6 +169,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
             }
             return problem(reply.error)
         }
+        begun = true
         let prior = context_percent(session.metrics)
         session.record(reply, timer.elapsed_ms(), o)
         let warning = context_warning(prior, session.metrics)
