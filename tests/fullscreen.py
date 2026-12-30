@@ -145,10 +145,12 @@ class FullscreenTest(unittest.TestCase):
         self.send("code\r")
         for width in (110, 50):
             self.tmux("resize-window", "-x", str(width), "-y", "35")
-            view = self.wait("✦ Ben", "╭─ json", "╭─ ts", "╰─  ⧉", "Demo complete.", "Ctrl+Y", "Ctrl+T Tasks")
-            self.assertEqual(view.count("⧉"), 3)
+            view = self.wait("✦ Ben", "╭─ json", "╭─ ts", "╰─  ⧉", "Demo complete.",
+                             "Done in", "Ctrl+Y", "Ctrl+T Tasks")
+            self.assertEqual(view.count("⧉"), 4)
             self.assertEqual(view.count("╰─  ⧉"), 2)
-            self.assertRegex(view, r"Demo complete\.\n  ⧉  \d\d:\d\d")
+            self.assertRegex(view, r"❯ You   code *\n  ⧉  \d\d:\d\d\n")
+            self.assertRegex(view, r"Demo complete\.\n  ⧉  \d\d:\d\d +· +Done in \d+(?:\.\d)?s")
         self.assertEqual(self.flags("mouse_all_flag", "mouse_sgr_flag"), "11")
         self.quit()
         self.assertEqual(self.flags("mouse_button_flag", "mouse_all_flag"), "00")
