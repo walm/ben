@@ -432,7 +432,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
 }
 
 priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std.sys.PipeChild, allow: bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let pending = std.mem.replace(mut p.background, .None)
     if !allow || p.mode is .ReadOnly { return child.write_all("deny\n")? }
     if pending is .Some(command) {

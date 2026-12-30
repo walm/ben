@@ -32,23 +32,34 @@ priv fn refresh_background(bg: Background, mut side: Sidebar) -> bool {
     redraw
 }
 
+priv const TASKS_FULL: str = "Eight tasks are running. Stop one in Tasks first."
+
 priv fn start_background(bg: Background, mut side: Sidebar, o: Options, command: str, agent: bool) -> Outcome
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !o.fullscreen || o.demo { return problem("Background commands require fullscreen chat.") }
     if command.is_empty() { return problem("Use /bg <command> to start a background task.") }
     let _ = refresh_background(bg, mut side)
-    if active_background(side) >= 8 { return problem("Eight tasks are running. Stop one in Tasks first.") }
+    if active_background(side) >= 8 { return problem(TASKS_FULL) }
     let denial = shell_denial(command, o)
     if !denial.is_empty() { return problem(denial) }
     let cmd = bash_command(command, o) ?? return problem("Unable to prepare Bash. Check your sandbox settings.")
+    let job = spawn_job(cmd) ?? return problem("Unable to start background Bash.")
+    attach_background(bg, mut side, command, agent, move job)
+}
+
+priv fn attach_background(bg: Background, mut side: Sidebar, command: str, agent: bool, move job: BackgroundJob) -> Outcome
+    needs { std.sys.Process } {
     side.serial += 1
     let id = side.serial
-    if bg.requests.send(BackgroundRequest { id, command: .Some(move cmd), keep_log: agent }).is_err() {
+    job.id = id
+    job.keep_log = agent
+    let output = background_tail(job)
+    if !send_request(bg, .Start { job: move job }) {
         return problem("Background worker is unavailable.")
     }
     let label = if agent { "Agent" } else { "Bash" }
     let title = "#$id $label · ${task_label(command)}"
-    side.recent.push(TaskPreview { title, id, agent, status: "", failed: false })
+    side.recent.push(TaskPreview { title, id, agent, output, status: "", failed: false })
     side.selected = side.recent.len() - 1
     side.open = true
     side.follow = false
@@ -58,18 +69,18 @@ priv fn start_background(bg: Background, mut side: Sidebar, o: Options, command:
     Outcome { ok: true, content: "Background task #$id queued. $hint" }
 }
 
-priv fn stop_selected(bg: Background, side: Sidebar) {
+priv fn stop_selected(bg: Background, side: Sidebar) needs { std.sys.Process } {
     if !side.open || side.selected >= side.recent.len() { return }
     let task = side.recent[side.selected]
     if task.id == 0 || !task.status.is_empty() { return }
-    let _ = bg.requests.send(BackgroundRequest { id: task.id })
+    let _ = send_request(bg, .Stop { id: task.id })
 }
 
-priv fn forget_agent_jobs(bg: Background, mut side: Sidebar) {
+priv fn forget_agent_jobs(bg: Background, mut side: Sidebar) needs { std.sys.Process } {
     let tasks = std.mem.replace(mut side.recent, [])
     for task in move tasks {
         if task.agent {
-            if task.status.is_empty() { let _ = bg.requests.send(BackgroundRequest { id: task.id }) }
+            if task.status.is_empty() { let _ = send_request(bg, .Stop { id: task.id }) }
         } else { side.recent.push(move task) }
     }
 }

@@ -19,6 +19,10 @@ test "agent logs are paged by byte offset without splitting UTF-8 output" {
 }
 
 test "background updates coalesce, notify once and never expose local task output" {
+    provide { std.sys.Host } { check_background_updates() }
+}
+
+priv fn check_background_updates() needs { std.sys.Process } {
     let bg = open_background()
     defer close_background(move bg)
     let side = Sidebar { serial: 2 }
