@@ -58,7 +58,9 @@ priv fn shimmer(text: str, ms: u64, enabled: bool) -> str {
 }
 
 priv fn screen_header(s: Screen, width: u64) -> str {
-    let tasks = if width >= 32 { " Ctrl+T Tasks " } else { " Tasks " }
+    let running = active_background(s.sidebar)
+    let tasks = if width >= 48 && running > 0 { " $running running   Ctrl+T Tasks " }
+        else if width >= 32 { " Ctrl+T Tasks " } else { " Tasks " }
     let name = tint(" Ben ", "1;30;46", s.color)
     let room = width.saturating_sub(5 + tasks.len())
     let title = fit_row("  ${s.title}", room)

@@ -430,7 +430,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
     render_live(mut p, "$text\n")
 }
 
-priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind)
+priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind, bg: Background)
     -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let p = LivePane { state: StreamState { markdown: markdown_for(o) }, mode,
@@ -472,7 +472,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     f.consent = ""
                 }
             }
-            let action = poll_keys(mut f, mut p.mode, mut p.screen)?
+            let action = poll_keys(mut f, mut p.mode, mut p.screen, bg)?
             if p.asking && !action.is_empty() {
                 p.screen.following = true
                 let decision = approval_decision(action, p.state.markdown.color)
@@ -505,6 +505,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             paint = 0
         }
         if now >= paint {
+            let _ = refresh_background(bg, mut p.screen.sidebar)
             draw_panel(mut p, mut f, stdin, now)?
             paint = now + if p.animate && !f.approval && !p.paging { 100 } else { 250 }
         }
@@ -540,7 +541,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 if msg.kind == "approval" {
                     let automatic = auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))
                     while input_ready(0)? {
-                        if poll_keys(mut f, mut p.mode, mut p.screen)? == "cancel" {
+                        if poll_keys(mut f, mut p.mode, mut p.screen, bg)? == "cancel" {
                             child.close_stdin()
                             p.stopped = true
                             f.queue.clear()
@@ -568,7 +569,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
     }
 }
 
-priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, kind: TurnKind = .Prompt) -> Outcome
+priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, bg: Background, kind: TurnKind = .Prompt) -> Outcome
     needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
@@ -582,7 +583,7 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     active.mode = .Ask
     let child = start_turn(active, text, session, "", kind)?
     let mode = if kind is .Prompt { approval_mode(o, text) } else { approval_mode(o) }
-    let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode, kind) catch {
+    let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode, kind, bg) catch {
         e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?

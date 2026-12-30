@@ -1,0 +1,108 @@
+namespace ben
+
+priv fn active_background(side: Sidebar) -> u64 {
+    let count: u64 = 0
+    for task in side.recent {
+        if task.id > 0 && task.status.is_empty() { count += 1 }
+    }
+    count
+}
+
+// Merge by stable id. A new task, sidebar selection change or eviction can
+// change any row's position between a stream read and the next paint.
+priv fn refresh_background(bg: Background, mut side: Sidebar) -> bool {
+    let updates = bg.updates.with { mut queue => std.mem.replace(mut queue, []) }
+    let redraw = false
+    for update in move updates {
+        for i in 0..side.recent.len() {
+            if side.recent[i].id != update.id { continue }
+            let finished = !update.status.is_empty()
+            redraw = redraw || finished || side.open
+            side.recent[i].output = move update.output
+            side.recent[i].status = move update.status
+            side.recent[i].failed = update.failed
+            if finished && side.recent[i].agent {
+                side.recent[i].log = move update.log
+                side.recent[i].notify = true
+            }
+            break
+        }
+    }
+    if redraw { trim_tasks(mut side) }
+    redraw
+}
+
+priv fn start_background(bg: Background, mut side: Sidebar, o: Options, command: str, agent: bool) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !o.fullscreen || o.demo { return problem("Background commands require fullscreen chat.") }
+    if command.is_empty() { return problem("Use /bg <command> to start a background task.") }
+    let _ = refresh_background(bg, mut side)
+    if active_background(side) >= 8 { return problem("Eight tasks are running. Stop one in Tasks first.") }
+    let denial = shell_denial(command, o)
+    if !denial.is_empty() { return problem(denial) }
+    let cmd = bash_command(command, o) ?? return problem("Unable to prepare Bash. Check your sandbox settings.")
+    side.serial += 1
+    let id = side.serial
+    if bg.requests.send(BackgroundRequest { id, command: .Some(move cmd) }).is_err() {
+        return problem("Background worker is unavailable.")
+    }
+    let title = "#$id · ${task_label(command)}"
+    side.recent.push(TaskPreview { title, id, agent, status: "", failed: false })
+    side.selected = side.recent.len() - 1
+    side.open = true
+    side.follow = false
+    side.back = 0
+    let hint = if agent { "Ben will notify you when it finishes. Read its log with task_output({id: $id})." }
+        else { "Ctrl+X stops it in Tasks." }
+    Outcome { ok: true, content: "Background task #$id queued. $hint" }
+}
+
+priv fn stop_selected(bg: Background, side: Sidebar) {
+    if !side.open || side.selected >= side.recent.len() { return }
+    let task = side.recent[side.selected]
+    if task.id == 0 || !task.status.is_empty() { return }
+    let _ = bg.requests.send(BackgroundRequest { id: task.id })
+}
+
+priv fn forget_agent_jobs(bg: Background, mut side: Sidebar) {
+    let tasks = std.mem.replace(mut side.recent, [])
+    for task in move tasks {
+        if task.agent {
+            if task.status.is_empty() { let _ = bg.requests.send(BackgroundRequest { id: task.id }) }
+        } else { side.recent.push(move task) }
+    }
+}
+
+priv fn has_notification(side: Sidebar) -> bool {
+    for task in side.recent { if task.notify { return true } }
+    false
+}
+
+priv fn take_notifications(mut side: Sidebar) -> str {
+    let notes: Vec<str> = []
+    for i in 0..side.recent.len() {
+        if !side.recent[i].notify { continue }
+        side.recent[i].notify = false
+        notes.push("Background task #${side.recent[i].id} finished · ${side.recent[i].status}")
+    }
+    std.text.join(notes, "\n")
+}
+
+@derive(Copy, std.Json)
+priv struct OutputRequest { id: u64, offset: u64 = 0, limit: u64 = 32000 }
+
+priv fn read_task_output(side: Sidebar, arguments: str) -> Outcome {
+    let req = std.json.decode<OutputRequest>(arguments) ?? return problem("Expected {id: number, offset?: number, limit?: number}.")
+    for item in side.recent {
+        if !item.agent || item.id != req.id { continue }
+        let done = !item.status.is_empty()
+        let status = if done { item.status.clone() } else { "Running · latest output" }
+        let log = if done { item.log[..] } else { item.output[..] }
+        if req.offset > log.len() { return problem("Offset exceeds the ${log.len()} bytes available.") }
+        let start = log.floor_char_boundary(req.offset)
+        let end = log.floor_char_boundary(std.num.min(log.len(), start + std.num.clamp(req.limit, 4, 32000)))
+        let next = if end < log.len() { " · next offset $end" } else { "" }
+        return Outcome { ok: true, content: "Background task #${item.id} · $status$next\n${log[start..end]}" }
+    }
+    problem("No agent background task with this ID in the current chat.")
+}

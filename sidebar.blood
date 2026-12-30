@@ -7,9 +7,14 @@ priv struct TaskPreview {
     status: str,
     failed: bool,
     output: str = "",
+    id: u64 = 0,
+    agent: bool = false,
+    notify: bool = false,
+    log: str = "",
 }
 
 priv struct Sidebar {
+    serial: u64 = 0,
     open: bool = false,
     recent: Vec<TaskPreview> = [],
     count: u64 = 0,
@@ -43,12 +48,25 @@ priv fn task_preview(job: CommandPanel, output: bool) -> TaskPreview {
 
 priv fn save_task(mut side: Sidebar, job: CommandPanel) {
     if job.prose { return }
-    if side.recent.len() >= 8 {
-        let _ = side.recent.try_remove(0)
-        if side.selected == 0 { side.back = 0 }
-        side.selected = side.selected.saturating_sub(1)
-    }
     side.recent.push(task_preview(job, true))
+    trim_tasks(mut side)
+}
+
+priv fn trim_tasks(mut side: Sidebar) {
+    let done: u64 = 0
+    let first = side.recent.len()
+    for i in 0..side.recent.len() {
+        let task = side.recent[i]
+        if task.id > 0 && (task.status.is_empty() || task.notify) { continue }
+        first = std.num.min(first, i)
+        done += 1
+    }
+    if done <= 8 { return }
+    let _ = side.recent.try_remove(first)
+    if side.selected == first { side.back = 0 }
+    if side.selected >= first { side.selected = side.selected.saturating_sub(1) }
+    // Several commands can complete between two paints.
+    if done > 9 { trim_tasks(mut side) }
 }
 
 priv fn sidebar_select(mut side: Sidebar, index: u64) {
@@ -79,7 +97,7 @@ priv fn sidebar_click(mut side: Sidebar, row: u64) {
 
 priv fn task_line(item: TaskPreview, selected: bool, width: u64, color: bool) -> str {
     let cursor = if selected { "›" } else { " " }
-    let mark = if item.failed { "✗" } else if item.status.is_empty() { "●" } else { "✓" }
+    let mark = if item.status == "Stopped" { "■" } else if item.failed { "✗" } else if item.status.is_empty() { "●" } else { "✓" }
     let style = if item.failed { "1;31" } else if selected { "1;36" } else if item.status.is_empty() { "35" } else { "2" }
     tint(fit_row("$cursor $mark ${item.title}", width), style, color)
 }
@@ -113,7 +131,11 @@ priv fn sidebar_rows(mut side: Sidebar, jobs: Vec<CommandPanel>, width: u64, hei
         }
     }
     if rows.len() >= height { return rows }
-    let item = if index < side.recent.len() { side.recent[index].clone() }
+    let item = if index < side.recent.len() {
+        let r = side.recent[index]
+        // Avoid cloning the full tool log on every paint.
+        TaskPreview { title: r.title.clone(), status: r.status.clone(), failed: r.failed, id: r.id, output: r.output.clone() }
+    }
         else { task_preview(jobs[live[index - side.recent.len()]], true) }
     // Reflow only when the text or width changes. While reviewing previous
     // lines, keep them in view as the live command appends more output.
@@ -144,7 +166,9 @@ priv fn sidebar_rows(mut side: Sidebar, jobs: Vec<CommandPanel>, width: u64, hei
     }
     if footer {
         while rows.len() + 1 < height { rows.push("") }
-        rows.push(tint(fit_row("↑↓ task · PgUp/Dn · Esc close", width), "2", color))
+        if item.id > 0 && item.status.is_empty() {
+            rows.push(tint(fit_row("Ctrl+X stop · ↑↓ task · PgUp/Dn", width), "1;33", color))
+        } else { rows.push(tint(fit_row("↑↓ task · PgUp/Dn · Esc close", width), "2", color)) }
     }
     rows
 }

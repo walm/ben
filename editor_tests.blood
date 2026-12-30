@@ -1,5 +1,13 @@
 namespace ben
 
+priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let bg = open_background()
+    defer close_background(move bg)
+    let initial = Followups {}
+    edit_prompt(prompt, mut history, mut ui, mut initial, PanelHistory {}, bg)
+}
+
 // Use captured I/O and marker writes to verify raw mode is paired with restore.
 priv layer EditorTty: std.sys.Tty needs { std.sys.Stdio } {
     fn winsize(_fd: std.os.Fd) -> std.sys.Winsize {

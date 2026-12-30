@@ -1,0 +1,180 @@
+namespace ben
+
+// The terminal owns the task list. One scoped worker owns all the process
+// handles and drains output even while a modal or an external editor is open.
+// Each id has at most one unread update, regardless of the volume of output.
+priv struct Background {
+    requests: std.sync.Channel<BackgroundRequest>,
+    updates: std.sync.Mutex<Vec<BackgroundUpdate>>,
+}
+
+priv struct BackgroundRequest {
+    id: u64,
+    command: Option<std.sys.Command> = .None,
+}
+
+priv struct BackgroundUpdate {
+    id: u64,
+    output: str = "",
+    log: str = "",
+    status: str = "",
+    failed: bool = false,
+}
+
+priv struct BackgroundJob {
+    id: u64,
+    child: std.sys.IoChild,
+    started: u64,
+    last_update: u64 = 0,
+    tail: std.bytes.Bytes = std.bytes.Bytes.new(),
+    truncated: bool = false,
+    dirty: bool = false,
+    eof: bool = false,
+}
+
+priv fn open_background() -> Background {
+    Background { requests: std.sync.Channel.new(0), updates: std.sync.Mutex.new([]) }
+}
+
+priv fn close_background(move bg: Background) {
+    std.sync.Channel.release(move bg.requests)
+    let _ = std.sync.Mutex.into_inner(move bg.updates)
+}
+
+priv fn publish(bg: Background, move update: BackgroundUpdate) {
+    bg.updates.with { mut queue =>
+        for i in 0..queue.len() {
+            if queue[i].id == update.id {
+                queue[i] = move update
+                return
+            }
+        }
+        queue.push(move update)
+    }
+}
+
+// Limit work per pass so a hot producer cannot starve the stop channel or
+// another command. Keep raw bytes until paint to handle split UTF-8 reads.
+priv fn read_background(mut job: BackgroundJob) -> bool fails { std.sys.IoError } {
+    if job.eof { return false }
+    let before = job.tail.len()
+    while job.tail.len() - before < 65536 {
+        let n = job.child.read_stdout_within(mut job.tail, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => break
+            e => fail e
+        }
+        if n == 0 { job.eof = true; break }
+    }
+    let count = job.tail.len() - before
+    if count > 0 { job.dirty = true }
+    if job.tail.len() > BASH_LIMIT + 65536 {
+        let start = job.tail.len() - BASH_LIMIT
+        let bytes = job.tail.view_of()
+        while start < bytes.len && (bytes[start] & 192) == 128 { start += 1 }
+        let next = std.bytes.Bytes.new()
+        next.push_bytes(bytes[start..])
+        job.tail = move next
+        job.truncated = true
+    }
+    count >= 65536
+}
+
+priv fn background_tail(job: BackgroundJob, limit: u64 = 8192) -> str {
+    let bytes = job.tail.view_of()
+    let end = bytes.len
+    let start = end.saturating_sub(limit)
+    while start < end && (bytes[start] & 192) == 128 { start += 1 }
+    if !job.eof && end > 0 {
+        let i = end - 1
+        while i > 0 && end - i < 4 && (bytes[i] & 192) == 128 { i -= 1 }
+        if std.text.scalar_len(bytes[i]) > end - i { end = i }
+    }
+    let text = std.text.from_utf8_lossy(bytes[start..end]).replace("\r\n", "\n").replace("\r", "\n")
+    let prefix = if job.truncated || start > 0 { "… earlier output omitted\n" } else { "" }
+    "$prefix${visible(text).replace("\t", "  ")}"
+}
+
+priv fn launch_job(bg: Background, id: u64, cmd: std.sys.Command, now: u64, mut jobs: Vec<BackgroundJob>)
+    needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch {
+        std.sys.IoError { kind, .. } => {
+            publish(bg, BackgroundUpdate { id, status: "Failed · ${kind.message()}", failed: true })
+            return
+        }
+    }
+    jobs.push_linear(BackgroundJob { id, child, started: now })
+}
+
+// EOF alone does not mean exit (a server may close its output and keep
+// running). Never block waiting for a particular process to finish.
+priv fn update_job(bg: Background, mut job: BackgroundJob, now: u64, stop: bool) -> (bool, bool) {
+    let status = ""
+    let failed = false
+    let more = false
+    if stop {
+        status = "Stopped"
+    } else {
+        try {
+            more = read_background(mut job)?
+            if job.eof && job.child.try_wait()? is .Some(exit) {
+                let elapsed = command_time(now.saturating_sub(job.started))
+                status = match exit {
+                    .Code(0) => "Done in $elapsed"
+                    .Code(n) => "Exit $n · $elapsed"
+                    _ => "Terminated · $elapsed"
+                }
+                failed = exit != std.sys.Exit.Code(0)
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                status = "Failed · ${kind.message()}"
+                failed = true
+            }
+        }
+    }
+    let finished = !status.is_empty()
+    if finished || (job.dirty && now >= job.last_update + 50) {
+        let log = if finished { background_tail(job, BASH_LIMIT) } else { "" }
+        publish(bg, BackgroundUpdate { id: job.id, output: background_tail(job), log, status, failed })
+        job.dirty = false
+        job.last_update = now
+    }
+    (finished, more)
+}
+
+priv fn collect_background(bg: Background) needs { std.sys.Process, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let jobs = Vec.new_linear<BackgroundJob>()
+    let more = false
+    loop {
+        let stop: u64 = 0
+        let timeout: u64 = if jobs.len() == 0 { 60_000_000_000 } else if more { 0 } else { 20_000_000 }
+        match bg.requests.recv_timeout(timeout) {
+            .Err(.Closed) => break
+            .Err(.Timeout) => ()
+            .Ok(request) => {
+                if request.command is .Some(cmd) { launch_job(bg, request.id, cmd, timer.elapsed_ms(), mut jobs) }
+                else { stop = request.id }
+            }
+        }
+        let now = timer.elapsed_ms()
+        more = false
+        let active = Vec.new_linear<BackgroundJob>()
+        for job in move jobs {
+            let stopping = job.id == stop
+            let (finished, busy) = update_job(bg, mut job, now, stopping)
+            if finished {
+                // Also reap any remaining members of the owned process group.
+                std.sys.IoChild.abort(move job.child)
+            } else {
+                if busy { more = true }
+                active.push_linear(move job)
+            }
+        }
+        jobs = move active
+    }
+    for job in move jobs { std.sys.IoChild.abort(move job.child) }
+}

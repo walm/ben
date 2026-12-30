@@ -37,6 +37,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/verbose", args: "[on|off]", hint: "Toggle extra tool details" },
         Suggestion { value: "/expand", args: "[number|list]", hint: "Toggle saved output" },
         Suggestion { value: "/tasks", hint: "Toggle the fullscreen task sidebar" },
+        Suggestion { value: "/bg", args: "<command>", hint: "Run Bash in the background and open Tasks" },
         Suggestion { value: "/sandbox", args: "[on|off]", hint: "Limit Bash writes to the workspace" },
         Suggestion { value: "/mcp", args: "<action>", hint: "Manage servers and tools · /mcp help" },
         Suggestion { value: "/image", alias: "/view", args: "[path|clear]", hint: "Attach an image to the next message" },

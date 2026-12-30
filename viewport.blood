@@ -36,7 +36,12 @@ priv struct Screen {
 priv fn clear_screen_history(mut s: Screen) {
     s.blocks.clear()
     s.targets.clear()
-    s.sidebar = Sidebar {}
+    let keep = Sidebar { serial: s.sidebar.serial }
+    let tasks = std.mem.replace(mut s.sidebar.recent, [])
+    for item in move tasks {
+        if item.id > 0 && (item.agent || item.status.is_empty()) { keep.recent.push(move item) }
+    }
+    s.sidebar = move keep
     s.top = 0
     s.following = true
     s.writing = false
