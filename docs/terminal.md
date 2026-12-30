@@ -92,7 +92,7 @@ Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/pr
 
 ## Settings and themes
 
-Click **Settings** beside Help at the prompt or open `/settings` in fullscreen chat to edit the theme, reasoning effort, verbose tool output, automatic compaction and animation. **Classic** keeps the original colors. **Blood** previews rose accents and dark red message backgrounds. `NO_COLOR` disables styling in either theme. Set `BEN_NO_ICONS=1` to display **Copy** instead of the copy icon.
+Click **Settings** beside Help at the prompt or open `/settings` in fullscreen chat to edit the theme, reasoning effort, verbose tool output, automatic compaction, animation and the maximum model calls per task. **Classic** keeps the original colors. **Blood** previews rose accents and dark red message backgrounds. `NO_COLOR` disables styling in either theme. Set `BEN_NO_ICONS=1` to display **Copy** instead of the copy icon.
 
 Use **↑/↓** to select a row and **←/→** or **Space** to change it, or click a row. **Tab** cycles the save destination. **Enter** applies the changes; **Esc** or a click outside cancels the preview.
 
@@ -118,6 +118,8 @@ The selection applies to this chat. Start with `/models --save` to make the sele
 | `/undo` | Restore every file in that turn to its previous contents. Remove files created by the turn. |
 | `/diff --redo` | Preview the changes you can reapply. |
 | `/redo` | Reapply the last undone changes. A new file change clears the redo stack. |
+
+Fullscreen chat shows a numbered diff after a turn edits files. Green rows mark additions and red rows mark deletions. Click a folded file heading or use **Ctrl+O** to expand the latest collapsed panel. Previews are bounded independently of undo history.
 
 These are local commands. They work without Git or a provider. Ben records its direct `write` and `edit` calls, including any successful ones before a script fails. All changes to the same file in one prompt count as a single edit. Bash, external tools and separate worker worktrees are outside this history. Undo leaves any new parent directories in place.
 
@@ -212,6 +214,12 @@ For older output, use the number printed beside the collapsed count, such as `[1
 
 Type `/expand ` with a space to choose a panel from the completion menu. Ben keeps the last eight expandable panels in memory. Each tool's usual output limit applies. The saved panels are cleared by `/clear`, `/new`, switching chats with `/resume`, or quitting Ben.
 
+## Task turn limits
+
+Each task gets up to **100 model calls** by default. Change **Max turns** in `/settings` or start Ben with `--max-turns N` (1–200). A response can contain multiple tool calls. Automatic compaction uses one model call. Workers keep their separate five-call cap.
+
+The working status shows `turn 3/100`. During the last five calls Ben reminds the model to finish and verify its work. If the task hits the cap, review the results and type `/continue` in the same chat to grant a fresh task budget, or send a different request. This does not reset cost limits, replay the original request, or carry over one-time tool approvals. Read-only skills stay read-only.
+
 ## Read the status bar
 
 The first item shows the approval mode. Press **Shift+Tab** to [switch modes](tools.md#review-an-action) at the prompt or during a turn. Ben shows **auto edits** in amber and **full** in red. Read-only mode stays locked. The model and reasoning effort follow, even while Ben works. `default` means the provider chooses the effort. In fullscreen chat, activity can move to a second line to keep the controls visible. On narrow terminals the approval mode takes priority over optional metrics.
@@ -222,7 +230,7 @@ The first item shows the approval mode. Press **Shift+Tab** to [switch modes](to
 
 At the idle prompt, press **Ctrl+V** to attach an image from the local clipboard without submitting your draft. On macOS, use **Control+V**, not **Command+V**. Ben reads PNG or TIFF and converts TIFF to PNG. On Linux, PNG paste uses `wl-paste` on Wayland or `xclip` on X11. Normal terminal text paste is unchanged. Ben skips clipboard reads over SSH, in demo mode and with `BEN_CLIPBOARD=osc52`.
 
-Press **Ctrl+P** at the fullscreen prompt to preview queued attachments. **←/→** browse and **Esc** returns to the draft. Kitty and Ghostty preview PNG; iTerm2 and WezTerm use inline images. Other terminals, tmux and screen keep a text indicator. During a turn **Ctrl+P** still opens the follow-up queue. Use `/image clear` to remove pending images.
+Click the image count beside **You** at the fullscreen prompt to preview a sent message’s saved attachments, including after resuming. The original file is not needed. Press **Ctrl+P** at the fullscreen prompt to preview queued attachments. **←/→** browse and **Esc** returns to the draft. Kitty and Ghostty preview PNG; iTerm2 and WezTerm use inline images. Other terminals, tmux and screen keep a text indicator. During a turn **Ctrl+P** still opens the follow-up queue. Use `/image clear` to remove pending images.
 
 Use `/image path/to/screenshot.png` before your question or repeat `--image PATH` on the command line. Choose a model that accepts the supplied format. Ben accepts up to four PNG, JPEG, GIF or WebP images totaling 4 MiB per message.
 

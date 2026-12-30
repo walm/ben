@@ -360,7 +360,9 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 continue
             }
             16 if ui.screen.enabled && !ui.demo => {
-                preview_images(mut keys, stdin, mut ui)?
+                if ui.images.is_empty() { ui.image_notice = "No image attached · Ctrl+V to paste"; continue }
+                ui.screen.previous.clear()
+                preview_images(mut keys, stdin, ui.images, ui.protocol)?
                 continue
             }
             20 => { let _ = screen_key(mut ui.screen, "tasks", panels.latest); continue }
@@ -412,7 +414,13 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
                 }
                 let menu = files.open || (!picker.hidden && c.text.starts_with("/") && c.at == c.text.len())
                 let menu_key = seq == "A" || seq == "B" || seq == "esc"
-                if !(menu && menu_key) && input_screen(mut ui.screen, seq, panels.latest) { continue }
+                if !(menu && menu_key) && input_screen(mut ui.screen, seq, panels.latest) {
+                    if std.mem.replace(mut ui.screen.preview, .None) is .Some(i) && i < ui.screen.blocks.len() {
+                        ui.screen.previous.clear()
+                        preview_images(mut keys, stdin, ui.screen.blocks[i].images, ui.protocol)?
+                    }
+                    continue
+                }
                 if seq.starts_with("<") || seq.ends_with("R") {
                     let number = expand_report(mut expand, seq, stdin)?
                     if number > 0 { show_expansion(mut expand, panels, number, mut rewind, ui.color)? }

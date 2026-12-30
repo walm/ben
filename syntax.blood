@@ -24,7 +24,7 @@ priv fn code_syntax(info: str) -> CodeSyntax {
         "py" | "python" | "python3" | "ruby" | "rb" => .Python
         "sql" | "postgresql" | "sqlite" | "mysql" => .Sql
         "blood" | "rs" | "rust" | "go" | "java" | "c" | "cpp" | "c++" | "csharp" | "cs"
-        | "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "swift" | "kotlin" => .CLike
+        | "js" | "cjs" | "mjs" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "swift" | "kotlin" => .CLike
         _ => .Plain
     }
     CodeSyntax { family }

@@ -49,13 +49,12 @@ priv fn preview_payload(image: Attachment, protocol: str, width: u64, height: u6
     result
 }
 
-priv fn preview_images(mut keys: KeyInput, stdin: std.os.Fd, mut ui: EditorUi)
+priv fn preview_images(mut keys: KeyInput, stdin: std.os.Fd, images: Vec<Attachment>, protocol: str)
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
-    let count = ui.images.len()
-    if count == 0 { ui.image_notice = "No image attached · Ctrl+V to paste"; return }
+    let count = images.len()
+    if count == 0 { return }
     let index = count - 1
-    let clear = if ui.protocol == "kitty" { "$KITTY_REMOVE\x1b[2J\x1b[H" } else { "\x1b[2J\x1b[H" }
-    ui.screen.previous.clear()
+    let clear = if protocol == "kitty" { "$KITTY_REMOVE\x1b[2J\x1b[H" } else { "\x1b[2J\x1b[H" }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("$clear\x1b[?25h") }
     let cols: u64 = 0
     let rows: u64 = 0
@@ -64,10 +63,10 @@ priv fn preview_images(mut keys: KeyInput, stdin: std.os.Fd, mut ui: EditorUi)
         if cols != size.cols.to_u64() || rows != size.rows.to_u64() {
             cols = size.cols.to_u64()
             rows = size.rows.to_u64()
-            let item = ui.images[index]
+            let item = images[index]
             let title = fit_row(" Image ${index + 1}/$count · ${item.mime} · ←→ browse · Esc close", cols.saturating_sub(1))
             let body = if cols < 8 || rows < 5 { "" } else {
-                let payload = preview_payload(item, ui.protocol, cols - 3, rows - 4)
+                let payload = preview_payload(item, protocol, cols - 3, rows - 4)
                 if payload.is_empty() { fit_row("Preview unavailable · image still attached", cols - 3) } else { move payload }
             }
             std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?25l$clear$title\x1b[3;2H$body")?

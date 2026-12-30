@@ -1,0 +1,139 @@
+namespace ben
+
+// Keep display work bounded independently of undo snapshots. The plain
+// unified diff remains available to scripts and inline terminals.
+priv struct DiffView {
+    title: str = "",
+    body: str = "",
+    rows: u64 = 0,
+    added: u64 = 0,
+    removed: u64 = 0,
+    truncated: bool = false,
+}
+
+priv fn numbered_row(mut rendered: DiffView, mut syntax: CodeSyntax, n: u64, sign: str, raw: str, color: bool) {
+    if rendered.truncated { return }
+    if rendered.body.len() + raw.len() > 65_536 || raw.len() > 8192 {
+        rendered.body.push("\n  … [diff truncated]")
+        rendered.truncated = true
+        return
+    }
+    let final = !raw.ends_with("\n")
+    let end = if final { raw.len() } else { raw.len() - 1 }
+    let code = visible(raw[..end].clone().replace("\r", "\\r")).replace("\t", "  ")
+    if color { code = highlight_code(mut syntax, code) }
+    let number = "$n"
+    let gutter = "${std.text.repeat(" ", 5 - number.len())}$number $sign "
+    let style = match sign { "+" => "1;32", "-" => "1;31", _ => "2" }
+    rendered.body.push("\n${tint(gutter, style, color)}$code")
+    rendered.rows += 1
+    if final { rendered.body.push("\n        \\ No newline at end of file"); rendered.rows += 1 }
+}
+
+priv fn diff_view(c: FileChange, color: bool) -> DiffView {
+    let verb = if c.before.is_none() { "Created" } else { "Updated" }
+    let path = visible(c.path).replace("\n", " ").replace("\t", " ")
+    let rendered = DiffView { title: tint("$verb $path", "1", color) }
+    let a = diff_lines(c.before ?? "")
+    let b = diff_lines(c.after)
+    if a.len() > 32_768 || b.len() > 32_768 {
+        rendered.body = "\n  Preview omitted · over 32,768 lines"
+        return rendered
+    }
+    let extension = if (try path.rfind(".")) is .Ok(at) { path[at + 1..].clone() } else { "" }
+    let syntax = code_syntax(extension)
+    let x = a.len()
+    let y = b.len()
+    while x > 0 && y > 0 && a[x - 1] == b[y - 1] { x -= 1; y -= 1 }
+    let i: u64 = 0
+    let j: u64 = 0
+    let shown: u64 = 0
+    while i < x || j < y {
+        while i < x && j < y && a[i] == b[j] { i += 1; j += 1 }
+        if i == x && j == y { break }
+        let begin = j.saturating_sub(3)
+        if shown < begin && !rendered.truncated {
+            if shown > 0 { rendered.body.push("\n    …"); rendered.rows += 1 }
+            syntax = code_syntax(extension)
+        }
+        for k in std.num.max(shown, begin)..j { numbered_row(mut rendered, mut syntax, k + 1, " ", b[k], color) }
+        let (l, r) = diff_match(a, b, i, j, x, y)
+        rendered.removed += l - i
+        rendered.added += r - j
+        let old = syntax.clone()
+        for k in i..l { numbered_row(mut rendered, mut old, k + 1, "-", a[k], color) }
+        for k in j..r { numbered_row(mut rendered, mut syntax, k + 1, "+", b[k], color) }
+        i = l
+        j = r
+        shown = j
+        while j < b.len() && i < a.len() && j < r + 3 && a[i] == b[j] {
+            numbered_row(mut rendered, mut syntax, j + 1, " ", b[j], color)
+            i += 1
+            j += 1
+            shown = j
+        }
+    }
+    if rendered.added > 0 { rendered.title.push(" ${tint("+${rendered.added}", "32", color)}") }
+    if rendered.removed > 0 { rendered.title.push(" ${tint("-${rendered.removed}", "31", color)}") }
+    rendered
+}
+
+// Paint after wrapping so the fill reaches the current pane edge, including
+// continuation rows, without padding the stored text or coloring Tasks.
+priv fn diff_screen_row(b: ScreenBlock, index: u64, content: str, width: u64) -> str {
+    let start = b.lines[index]
+    while start > 0 && b.body.byte(start - 1) != 10 { start -= 1 }
+    let line = b.body[start..]
+    let style = if line.starts_with("\x1b[1;32m") { "48;5;22" }
+        else if line.starts_with("\x1b[1;31m") { "48;5;52" } else { return "  $content" }
+    let padded = screen_fit(content, width.saturating_sub(2), true, false)
+    let fill = "\x1b[${style}m"
+    "  $fill${padded.replace("\x1b[0m", "\x1b[0m$fill")}\x1b[0m"
+}
+
+priv fn show_edits(mut s: Screen, mut panels: PanelHistory, batch: EditBatch) {
+    let bytes: u64 = 0
+    for file in batch.files {
+        if bytes >= 65_536 {
+            screen_add(mut s, "info", "… More changes · /diff")
+            break
+        }
+        let rendered = diff_view(file, s.color)
+        bytes += rendered.body.len()
+        if rendered.rows <= 14 && rendered.body.len() < 4096 {
+            screen_add(mut s, "diff", "${rendered.title}${rendered.body}")
+        } else {
+            panels.latest += 1
+            let short = "▸ ${rendered.title}  /expand ${panels.latest}"
+            screen_add(mut s, "diff", short, panels.latest)
+            s.blocks[s.blocks.len() - 1].snapshot = "▾ ${rendered.title}${rendered.body}"
+        }
+    }
+}
+
+test "inline diff numbers both sides, skips gaps and isolates row backgrounds" {
+    let gap = std.text.repeat("middle\n", 8)
+    let change = FileChange { path: "test.cjs", before: .Some("old\n$gap-tail\n"), after: "const x = 1\n$gap+tail\n" }
+    let plain = diff_view(change, false)
+    assert plain.title == "Updated test.cjs +2 -2" && !plain.body.contains("\x1b")
+    assert plain.body.contains("1 - old") && plain.body.contains("10 + +tail") && plain.body.contains("…")
+    let s = Screen { color: true, width: 42, page: 20 }
+    let panels = PanelHistory {}
+    show_edits(mut s, mut panels, EditBatch { files: [change] })
+    let rows = screen_transcript(mut s, panels, [], 0, false, false)
+    assert rows[1].contains("48;5;52m") && rows[2].contains("48;5;22m")
+    assert std.text.str_width(plain_cells(rows[2], 1, 100)) == 42
+    assert !rows[3].contains("48;5;")
+}
+
+test "large inline diff expands and collapses independently of command history" {
+    let s = Screen { enabled: true, width: 64, page: 40 }
+    let panels = PanelHistory {}
+    let change = FileChange { path: "new", before: .None, after: std.text.repeat("test\n", 20) }
+    show_edits(mut s, mut panels, EditBatch { files: [change] })
+    assert index_screen(mut s, panels, 64) == 2 && panels.latest == 1
+    assert panel_choices(panels, s)[0].hint.contains("Created new +20")
+    assert screen_key(mut s, "expand", panels.latest)
+    assert index_screen(mut s, panels, 64) == 22 && s.blocks[0].body.contains("20 + test")
+    assert toggle_panel(mut s, 1) && index_screen(mut s, panels, 64) == 2
+}

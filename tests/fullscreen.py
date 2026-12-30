@@ -157,6 +157,47 @@ class FullscreenTest(unittest.TestCase):
         self.send("/q\r")
         self.wait("exit-code 0", "restored")
 
+    def test_turn_counter_and_explicit_continuation(self):
+        import json
+        fixture = terminal.TerminalTest.fixture(self, "--no-session", "--no-stream", "--max-turns", "1", read_only=False)
+        root = Path(fixture["cwd"])
+        tool = dict(id="one", type="function", function=dict(name="list", arguments='{"path":"."}'))
+        first = dict(role="assistant", content="", tool_calls=[tool])
+        last = dict(role="assistant", content="Continued successfully")
+        def reply(message):
+            return shlex.quote(json.dumps(dict(choices=[dict(message=message, finish_reason="tool_calls" if "tool_calls" in message else "stop")])) + "\n200")
+        (root / "curl").write_text('#!/bin/sh\n/bin/cat >> requests\n/bin/sleep 0.4\n'
+                                   f'if [ -e called ]; then printf %s {reply(last)}; '
+                                   f'else : > called; printf %s {reply(first)}; fi\n')
+        self.start(fixture)
+        self.send("/review inspect\r")
+        self.wait("turn 1/1", "read only")
+        self.wait("Turn limit reached", "/continue", "tok/s")
+        self.assertIn("Final model call", (root / "requests").read_text())
+        self.send("/continue\r")
+        self.wait("turn 1/1", "read only")
+        self.wait("Continued successfully", "tok/s")
+        requests = (root / "requests").read_text()
+        self.assertEqual(requests.count("data-binary ="), 2)
+        self.assertIn("Continue the interrupted task", requests)
+        self.send("/continue\r")
+        self.wait("Use /continue after")
+        self.quit()
+
+    def test_inline_diff_and_history(self):
+        fixture = terminal.TerminalTest.fixture(self, "--no-session", "--yes", "--code-mode", read_only=False, color=True)
+        (Path(fixture["cwd"]) / "file.js").write_text("let x = 1;\n")
+        self.start(fixture)
+        self.send('/code await tools.write({path:"file.js",content:"let x = 2;\\n"})\r')
+        self.wait("Updated file.js +1 -1", "1 - let x = 1;", "1 + let x = 2;")
+        self.send("/diff\r")
+        self.wait("Last file changes", "Updated file.js +1 -1")
+        self.send('/code await tools.write({path:"large",content:"abc\\n".repeat(16)})\r')
+        self.wait("Created large +16", "/expand", absent=("16 + abc",))
+        self.send("\x0f")
+        self.wait("16 + abc")
+        self.quit()
+
     def test_default_chat_streams_markdown_and_restores_terminal(self):
         self.start(terminal.TerminalTest.fixture(self, "--no-session", color=True))
         self.send("hello\r")
@@ -348,7 +389,7 @@ class FullscreenTest(unittest.TestCase):
         self.send("\x1b[A!")
         self.wait("│ wwww!", "│ wlast")
         (self.root / "release").touch()
-        self.wait("Done in", "fixture-model", "│ wwww!", "│ wlast")
+        self.wait("Done in", "tok/s", "│ wwww!", "│ wlast")
         self.send("\x05\x15")
         self.quit()
 
@@ -365,7 +406,7 @@ class FullscreenTest(unittest.TestCase):
         self.send("\x1b[5~")
         self.wait("step-01", "Running…")
         (self.root / "release").touch()
-        self.wait("step-01", "Done in", "meeting notes", "fixture-model")
+        self.wait("step-01", "Done in", "meeting notes", "tok/s")
         self.send("\x1b")
         self.wait("meeting notes", "step-32", absent=("bash · printf", "step-01"))
         self.send("\x15")

@@ -77,14 +77,18 @@ priv fn diff_file(mut out: str, c: FileChange, color: bool) {
     }
 }
 
-priv fn batch_diff(batch: EditBatch, color: bool, redo: bool) -> str needs { std.sys.Fs } {
+priv fn batch_diff(batch: EditBatch, color: bool, redo: bool, pretty: bool = false) -> str needs { std.sys.Fs } {
     let title = if redo { "Next redo" } else { "Last file changes" }
     let unit = if batch.files.len() == 1 { "file" } else { "files" }
     let out = "$title · ${batch.files.len()} $unit · Bash changes are untracked.\n"
     for c in batch.files {
         let issue = verify_change(c, redo)
         if !issue.is_empty() { out.push("${tint(visible(issue), "33", color)}\n") }
-        diff_file(mut out, c, color)
+        if pretty {
+            let rendered = diff_view(c, color)
+            out.push("\n${rendered.title}${rendered.body}\n")
+            if out.len() > 65_536 { return "$out… [diff truncated]" }
+        } else { diff_file(mut out, c, color) }
         if out.len() > 65_536 {
             let reset = if color { "\x1b[0m" } else { "" }
             return "${out[..out.floor_char_boundary(65_536)]}$reset\n… [diff truncated]"

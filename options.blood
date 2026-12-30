@@ -54,7 +54,7 @@ pub struct Options {
     prompt_file: str = "",
     append: str = "",
     resume: str = "",
-    turns: u64 = 20,
+    turns: u64 = 100,
     files: bool = false,
     code: bool = false,
     workers: bool = false,

@@ -4,6 +4,7 @@ namespace ben
 // it launched, sanitizes untrusted text, and renders Markdown once per reply.
 priv struct LivePane {
     model: str = "",
+    turn_count: str = "",
     effort: str = "default",
     background: Option<str> = .None,
     approved_bash: Option<str> = .None,
@@ -191,8 +192,12 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
         else if foreground { "$activity · ${ms / 1000}s · Ctrl+B background · Esc stop" }
         else if f.can_steer && !f.draft.text.is_empty() { "$activity · ${ms / 1000}s · Enter queue · Ctrl+R steer" }
         else if p.screen.enabled { "$activity · ${ms / 1000}s · Esc stop" }
+        else if !f.queue.is_empty() { "$activity · ${f.queue.len()} queued · Esc stop" }
         else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
-        else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
+        else { "$activity · ${ms / 1000}s · Esc stop · Enter queue" }
+    if !p.turn_count.is_empty() && !p.stopped && !f.view.open && f.notice.is_empty() {
+        info.push(" · turn ${p.turn_count}")
+    }
     let stacked = false
     let status = if p.stopped { fit_row(info, width) }
         else {
@@ -357,6 +362,7 @@ priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs {
 
 priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms: u64)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Clock } {
+    if msg.kind == "turn-count" { p.turn_count = visible(msg.content); return }
     if msg.kind == "summary" {
         if msg.content.is_empty() { return }
         if p.note.is_empty() {

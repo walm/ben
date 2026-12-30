@@ -15,6 +15,7 @@ priv struct CopyButton {
     block: u64,
     // A button without a snippet copies the original prompt or Markdown.
     snippet: Option<u64>,
+    images: bool = false,
 }
 
 // Terminals don't report the selected font's glyph coverage. Prefer the
@@ -45,6 +46,16 @@ priv fn copy_button(mut row: str, s: Screen, y: u64, block: u64, snippet: Option
     let hit = CopyButton { row: y, col: cells + 2, width: size + 2, block, snippet }
     let hover = s.drag.is_none() && over_copy(hit, s.pointer_x, s.pointer_y)
     row.push("  ${tint(label, if hover { "1;36" } else { DONE_STYLE }, s.color)}")
+    .Some(hit)
+}
+
+priv fn attachment_button(mut row: str, s: Screen, y: u64, block: u64, count: u64) -> Option<CopyButton> {
+    let label = if count == 1 { "[1 image]" } else { "[$count images]" }
+    let cells = std.text.str_width(row)
+    if cells + label.len() + 2 > s.width { return .None }
+    let hit = CopyButton { row: y, col: cells + 2, width: label.len() + 2, block, snippet: .None, images: true }
+    let style = if s.editing && over_copy(hit, s.pointer_x, s.pointer_y) { "1;4;36" } else { "1;36" }
+    row.push("  ${tint(label, style, s.color)}")
     .Some(hit)
 }
 
@@ -81,7 +92,7 @@ priv fn save_snippets(mut s: Screen, mut md: Markdown) {
     }
 }
 
-priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80) needs { std.sys.Clock } {
+priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80, images: Vec<Attachment> = []) needs { std.sys.Clock } {
     if source.is_empty() { return }
     let md = Markdown { width, color: s.color, collect: true }
     // Backticks and other Markdown punctuation are literal in local commands.
@@ -96,6 +107,7 @@ priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80)
     screen_add(mut s, "user", "❯ You\n$text")
     let i = s.blocks.len() - 1
     s.blocks[i].source = source.clone()
+    s.blocks[i].images = images.clone()
     s.blocks[i].time = reply_time(seconds)
     save_snippets(mut s, mut md)
 }

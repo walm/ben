@@ -158,7 +158,7 @@ priv fn move_batch(mut source: Vec<EditBatch>, mut target: Vec<EditBatch>, redo:
 
 // The active stack lives only in memory for --no-session. Saved chats use
 // a separate, locked file so editing a transcript cannot add undo actions.
-priv fn edit_action(mut log: EditHistory, action: str, move batch: EditBatch, color: bool) -> Outcome
+priv fn edit_action(mut log: EditHistory, action: str, move batch: EditBatch, color: bool, pretty: bool = false) -> Outcome
     needs { std.sys.Fs } {
     if action == "record" {
         record_batch(mut log, move batch)
@@ -169,7 +169,7 @@ priv fn edit_action(mut log: EditHistory, action: str, move batch: EditBatch, co
     let redo = action == "preview"
     let items = if redo { log.undone.view_of() } else { log.done.view_of() }
     let note = if redo { "Nothing to redo." } else { "No recorded file changes. Bash changes are untracked." }
-    let text = if items.is_empty() { note } else { batch_diff(items[items.len() - 1], color, redo) }
+    let text = if items.is_empty() { note } else { batch_diff(items[items.len() - 1], color, redo, pretty) }
     Outcome { ok: true, content: text }
 }
 
@@ -183,14 +183,14 @@ priv fn check_stack(items: Vec<EditBatch>) -> bool {
     bytes <= HISTORY_BYTES
 }
 
-priv fn edit_command(session_path: str, mut memory: EditHistory, action: str, move batch: EditBatch, color: bool)
+priv fn edit_command(session_path: str, mut memory: EditHistory, action: str, move batch: EditBatch, color: bool, pretty: bool = false)
     -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
-    if session_path.is_empty() { return edit_action(mut memory, action, move batch, color) }
+    if session_path.is_empty() { return edit_action(mut memory, action, move batch, color, pretty) }
     let dir = std.path.parent(session_path) ?? fail std.sys.io(.Invalid, session_path)
     let path = "$dir/edits.json"
     if action != "record" && !std.sys.Fs.exists(path)? {
         let empty = EditHistory {}
-        return edit_action(mut empty, action, move batch, color)
+        return edit_action(mut empty, action, move batch, color, pretty)
     }
     let lock = std.sys.Fs.lock_path(path)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -205,7 +205,7 @@ priv fn edit_command(session_path: str, mut memory: EditHistory, action: str, mo
         }
         if !check_stack(log.done) || !check_stack(log.undone) { fail std.sys.io(.Invalid, path) }
     }
-    let result = edit_action(mut log, action, move batch, color)
+    let result = edit_action(mut log, action, move batch, color, pretty)
     if result.ok && action != "/diff" && action != "preview" {
         std.sys.write_text(path, std.json.encode(log)) catch {
             e => {

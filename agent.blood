@@ -125,6 +125,15 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
     }
 }
 
+priv fn turn_instructions(system: str, left: u64) -> str {
+    if left > 5 { return system.clone() }
+    let notice = if left == 1 { "Final model call for this task. Report results and any unfinished work now; avoid further tools." }
+        else { "Only $left model calls remain for this task, including this one. Prioritize finishing, verification and a final response." }
+    "$system\n\n[Ben task budget] $notice"
+}
+
+priv fn turn_limit_message(turns: u64) -> str { "Reached the $turns turn limit. Check results before continuing." }
+
 pub fn task(o: Options, system: str, prompt: str, mut session: Session, submission: Submission = Submission {}) -> Outcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
@@ -139,6 +148,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     let compacted = false
     let begun = false
     for step in 0..o.turns {
+        if live_chat(o) { send_event(Event { kind: "turn-count", content: "${step + 1}/${o.turns}" }) }
         // Compaction consumes one model call. Only run at a checkpoint and
         // leave at least one request for the user's task, even in a tool loop.
         if !compacted && step + 1 < o.turns && should_compact(o, session) {
@@ -157,8 +167,9 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
             receive_steering(mut session)?
         }
         let timer = std.time.Timer.start()
-        let reply = if session.memory.through == 0 { request(o, system, session.messages, tools) }
-            else { request(o, system, projected_history(session, session.messages.len()), tools) }
+        let instructions = turn_instructions(system, o.turns - step)
+        let reply = if session.memory.through == 0 { request(o, instructions, session.messages, tools) }
+            else { request(o, instructions, projected_history(session, session.messages.len()), tools) }
         if !reply.error.is_empty() {
             if !begun {
                 let _ = session.messages.pop() ?? return problem(reply.error)
@@ -211,5 +222,11 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         checkpoint(mut session)?
         if interrupted(o) { return problem("Interrupted.") }
     }
-    problem("Reached the ${o.turns} turn limit. Check results before continuing.")
+    problem(turn_limit_message(o.turns))
+}
+
+test "model turn warning counts the current call without changing earlier instructions" {
+    assert turn_instructions("base", 6) == "base"
+    assert turn_instructions("base", 5).contains("5 model calls remain")
+    assert turn_instructions("base", 1).contains("Final model call")
 }

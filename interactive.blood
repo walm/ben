@@ -46,10 +46,10 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
             }
             if screen.enabled {
                 let prompt = if msg.original_prompt.is_empty() { msg.content } else { msg.original_prompt }
-                screen_prompt(mut screen, prompt, msg.timestamp ?? 0, o.markdown_width)
+                screen_prompt(mut screen, prompt, msg.timestamp ?? 0, o.markdown_width, msg.images)
             }
             else { std.sys.Stdio.eprintln("\n❯ ${visible(msg.content)}") }
-            if !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
+            if !screen.enabled && !msg.images.is_empty() { chat_print(mut screen, "  ${msg.images.len()} image(s)") }
         } else if msg.role == "assistant" && !msg.content.is_empty() {
             if screen.enabled {
                 screen_answer(mut screen, o, msg.content, ReplyTiming { seconds: msg.timestamp ?? 0, elapsed_ms: msg.elapsed_ms, tokens: msg.turn_tokens })
@@ -175,8 +175,8 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 return chat_error(o, mut pending.screen, "Piped undo and redo require --yes.")
             }
             let action = if rest == "--redo" { "preview" } else { command.clone() }
-            let result = edit_command(session.path, mut edits, action, EditBatch {}, terminal_color())?
-            if preview && result.ok { return chat_print(mut pending.screen, result.content) }
+            let result = edit_command(session.path, mut edits, action, EditBatch {}, terminal_color(), o.fullscreen)?
+            if preview && result.ok { return chat_print(mut pending.screen, result.content, "diff") }
             return respond(o, mut pending.screen, result)
         }
         "/compact" => {
@@ -209,6 +209,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             let error = refresh(mut next)?
             if !error.is_empty() { return chat_error(o, mut pending.screen, error) }
             o.images.clear()
+            pending.screen.continuation = ""
             session = move next
             edits = EditHistory {}
             pending.panels.items.clear()
@@ -245,9 +246,23 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 return respond(o, mut pending.screen, shell(text[1..].clone(), o))
             }
             if !o.fullscreen && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
+            if o.fullscreen && !o.images.is_empty() && !pending.screen.blocks.is_empty() {
+                let last = pending.screen.blocks.len() - 1
+                if pending.screen.blocks[last].kind == "user" { pending.screen.blocks[last].images = o.images.clone() }
+            }
+            pending.screen.continuation = ""
             let result = if o.markdown_width > 0 { run_live(mut o, text, mut session, mut pending, bg, .Prompt, submission)? }
                 else { submit(o, text, mut session)? }
             o.images.clear()
+            if !result.ok && result.content == turn_limit_message(o.turns) && !o.notification {
+                let prefix = ""
+                if text.starts_with("/") || text.starts_with("$") {
+                    let (name, _) = split_command(text[1..].clone())
+                    if read_only_skill(name) { prefix = "/$name " }
+                }
+                pending.screen.continuation = "${prefix}Continue the interrupted task from the last tool results. Check what is already complete before taking further action."
+                return chat_print(mut pending.screen, "Turn limit reached (${o.turns}/${o.turns}). Review the results, then type /continue for another task budget or send a new request.")
+            }
             if o.markdown_width > 0 && result.ok && !result.content.is_empty() {
                 if o.fullscreen { return screen_answer(mut pending.screen, o, result.content, last_reply_timing(session)) }
                 let answer = "${model_display(o, result.content)}\n"
@@ -401,6 +416,13 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         let text = expand_command(raw.trim())
         if text.is_empty() { continue }
         if text == "/quit" { break }
+        if command_word(text) == "/continue" {
+            if text != "/continue" || pending.screen.continuation.is_empty() {
+                chat_print(mut pending.screen, "Use /continue after reaching a task turn limit.")
+                continue
+            }
+            text = pending.screen.continuation.clone()
+        }
         if command_word(text) == "/restart" {
             let _ = refresh_background(bg, mut pending.screen.sidebar)
             let count = active_background(pending.screen.sidebar)
@@ -445,6 +467,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         }
         o.notification = false
         if notifying { o.images = move images }
+        if fullscreen { show_edits(mut pending.screen, mut pending.panels, session.changes) }
         remember_changes(o, mut session, mut edits)
     }
     .Done(0)

@@ -103,8 +103,9 @@ priv fn screen_rule(s: Screen, width: u64) -> str {
     tint("──$hint$line", if !s.feedback.is_empty() || s.drag.is_some() { "36" } else { "33" }, s.color)
 }
 
-priv fn screen_message_row(b: ScreenBlock, index: u64, color: bool) -> str {
+priv fn screen_message_row(b: ScreenBlock, index: u64, color: bool, width: u64 = 80) -> str {
     let content = block_line(b, index)
+    if b.kind == "diff" && color { return diff_screen_row(b, index, content, width) }
     if b.kind == "approval" { return content }
     if b.kind == "user" && index == 0 { return " $content" }
     if b.kind == "tool" { return tint("  $content", "2;35", color) }
@@ -152,7 +153,7 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
             let at = y - b.start
             let row = if y >= body_end { "" }
                 else if writing && at == 0 && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
-                else { screen_message_row(b, at, s.color) }
+                else { screen_message_row(b, at, s.color, s.width) }
             let offset = if y < body_end { b.lines[at] } else { 0 }
             s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
             if (b.kind == "ben" || b.kind == "user") && y < bottom {
@@ -161,6 +162,10 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
                 if s.mouse && !asking && (footer || code.is_some())
                     && copy_button(mut row, s, y - s.top + 2, k, code) is .Some(button) {
                     s.buttons.push(button)
+                }
+                if at == 0 && !b.images.is_empty()
+                    && attachment_button(mut row, s, y - s.top + 2, k, b.images.len()) is .Some(hit) {
+                    if s.mouse && !asking { s.buttons.push(hit) }
                 }
                 if b.kind == "user" && !footer {
                     // Measure copy controls before padding. Restore the prompt

@@ -33,9 +33,13 @@ priv fn panel_choices(history: PanelHistory, screen: Screen = Screen {}) -> Vec<
     while next > 0 || at > 0 {
         if at > 0 {
             let block = screen.blocks[at - 1]
-            if block.kind != "activity" { at -= 1; continue }
+            if block.kind != "activity" && !(block.kind == "diff" && block.number > 0) { at -= 1; continue }
             if next == 0 || block.number > history.items[next - 1].number {
-                choices.push(Suggestion { value: "/expand ${block.number}", hint: block.snapshot.clone() })
+                let hint = if block.kind == "diff" {
+                    let end = block.body.find("\n") ?? block.body.len()
+                    plain_cells(block.body[..end].clone(), 1, 120)
+                } else { block.snapshot.clone() }
+                choices.push(Suggestion { value: "/expand ${block.number}", hint })
                 at -= 1
                 continue
             }

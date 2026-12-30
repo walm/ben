@@ -6,6 +6,7 @@ priv struct ScreenBlock {
     kind: str,
     body: str,
     source: str = "",
+    images: Vec<Attachment> = [],
     time: str = "",
     done: str = "",
     tokens: Option<u64> = .None,
@@ -32,6 +33,7 @@ priv struct Screen {
     sidebar: Sidebar = Sidebar {},
     blood_theme: bool = false,
     editing: bool = false,
+    continuation: str = "",
     settings: SettingsPane = SettingsPane {},
     help_open: bool = false,
     help: HelpPane = HelpPane { width: 0, page: 0, x: 1, y: 1 },
@@ -50,6 +52,7 @@ priv struct Screen {
     buttons: Vec<CopyButton> = [],
     pointer_x: u64 = 0,
     pointer_y: u64 = 0,
+    preview: Option<u64> = .None,
     copy: str = "",
     feedback: str = "",
     drag: Option<Drag> = .None,
@@ -265,7 +268,7 @@ priv fn index_screen(mut s: Screen, panels: PanelHistory, width: u64) -> u64 {
         s.blocks[i].start = pos
         if s.blocks[i].kind == "activity" {
             if s.blocks[i].width != width { s.blocks[i].body = activity_label(s.blocks[i], width, s.color) }
-        } else if number > 0 {
+        } else if number > 0 && s.blocks[i].kind != "diff" {
             let expired = panels.items.is_empty() || number < panels.items[0].number
             if expired {
                 s.blocks[i].number = 0
@@ -305,6 +308,11 @@ priv fn toggle_panel(mut s: Screen, number: u64) -> bool {
         if s.blocks[i].hidden {
             let group = s.blocks[i].group
             reveal_activity(mut s, group, true)
+        }
+        if s.blocks[i].kind == "diff" {
+            if !s.blocks[i].expanded { s.top = start }
+            let next = std.mem.replace(mut s.blocks[i].snapshot, "")
+            s.blocks[i].snapshot = std.mem.replace(mut s.blocks[i].body, move next)
         }
         s.blocks[i].expanded = !s.blocks[i].expanded
         s.blocks[i].width = 0
@@ -355,6 +363,11 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
         } else {
             for hit in s.buttons {
                 if over_copy(hit, x, y) {
+                    if hit.images {
+                        if s.editing { s.preview = .Some(hit.block) }
+                        else { s.feedback = "Preview available at the prompt" }
+                        return
+                    }
                     let block = s.blocks[hit.block]
                     s.copy = match hit.snippet {
                         .Some(i) => block.snippets[i].text.clone()

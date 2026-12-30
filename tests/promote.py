@@ -159,7 +159,7 @@ class PromoteTest(unittest.TestCase):
         self.send("\x02")
         self.wait("Ctrl+X", "fixture-model", "Script done")
         (self.root / "release").touch()
-        self.wait("Exit 7", "finished pid", "fixture-model")
+        self.wait("Exit 7", "finished pid", "tok/s")
         self.quit()
         self.assertFalse((self.root / "provider").exists())
         self.assertEqual((self.root / "hooks").read_text().splitlines(), ["bash report"])
@@ -177,7 +177,7 @@ class PromoteTest(unittest.TestCase):
         self.send("\x02")
         self.wait("Eight tasks are running.", "started pid", "fixture-model · default", absent=("tok/s",))
         (self.root / "release").touch()
-        self.wait("Exit 7", "finished pid", "fixture-model")
+        self.wait("Exit 7", "finished pid", "tok/s")
         self.quit()
         self.assert_reaped(pids)
 

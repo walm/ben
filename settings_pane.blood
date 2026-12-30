@@ -9,6 +9,7 @@ priv struct PanelChanges {
     verbose: Option<bool> = .None,
     no_auto_compact: Option<bool> = .None,
     reduce_motion: Option<bool> = .None,
+    turns: Option<u64> = .None,
 }
 
 priv fn project_settings_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -30,6 +31,7 @@ priv fn apply_panel(mut o: Options, changes: PanelChanges) {
     if changes.effort is .Some(v) { o.effort = v.clone() }
     if changes.verbose is .Some(v) { o.verbose = v }
     if changes.no_auto_compact is .Some(v) { o.no_auto_compact = v }
+    if changes.turns is .Some(v) { o.turns = v }
     if changes.reduce_motion is .Some(v) { o.reduce_motion = v }
 }
 
@@ -39,6 +41,7 @@ priv struct PanelValues {
     verbose: bool = false,
     no_auto_compact: bool = false,
     reduce_motion: bool = false,
+    turns: u64 = 100,
 }
 
 priv struct SettingsPane {
@@ -54,7 +57,7 @@ priv struct SettingsPane {
 
 priv fn settings_pane(o: Options) -> SettingsPane {
     let initial = PanelValues { blood_theme: o.blood_theme, effort: o.effort.clone(), verbose: o.verbose,
-        no_auto_compact: o.no_auto_compact, reduce_motion: o.reduce_motion }
+        no_auto_compact: o.no_auto_compact, reduce_motion: o.reduce_motion, turns: o.turns }
     SettingsPane { open: true, clean: o.clean, draft: initial.clone(), initial }
 }
 
@@ -64,6 +67,7 @@ priv fn panel_changes(p: SettingsPane) -> PanelChanges {
     if p.draft.effort != p.initial.effort { c.effort = .Some(p.draft.effort.clone()) }
     if p.draft.verbose != p.initial.verbose { c.verbose = .Some(p.draft.verbose) }
     if p.draft.no_auto_compact != p.initial.no_auto_compact { c.no_auto_compact = .Some(p.draft.no_auto_compact) }
+    if p.draft.turns != p.initial.turns { c.turns = .Some(p.draft.turns) }
     if p.draft.reduce_motion != p.initial.reduce_motion { c.reduce_motion = .Some(p.draft.reduce_motion) }
     c
 }
@@ -77,6 +81,7 @@ priv fn save_panel(p: SettingsPane) needs { std.sys.Env, std.sys.Fs } fails { st
         if c.effort.is_some() { saved.effort = c.effort.clone() }
         if c.verbose.is_some() { saved.verbose = c.verbose }
         if c.no_auto_compact.is_some() { saved.no_auto_compact = c.no_auto_compact }
+        if c.turns.is_some() { saved.turns = c.turns }
         if c.reduce_motion.is_some() { saved.reduce_motion = c.reduce_motion }
         let path = project_settings_path()?
         std.sys.Fs.make_dir_all("${home()}/projects")?
@@ -87,6 +92,7 @@ priv fn save_panel(p: SettingsPane) needs { std.sys.Env, std.sys.Fs } fails { st
         if c.effort is .Some(v) { saved.effort = v.clone() }
         if c.verbose is .Some(v) { saved.verbose = v }
         if c.no_auto_compact is .Some(v) { saved.no_auto_compact = v }
+        if c.turns is .Some(v) { saved.turns = v }
         if c.reduce_motion is .Some(v) { saved.reduce_motion = v }
         save_settings(saved)?
     }
@@ -94,12 +100,12 @@ priv fn save_panel(p: SettingsPane) needs { std.sys.Env, std.sys.Fs } fails { st
 
 priv fn settings_bounds(cols: u64, rows: u64) -> (u64, u64, u64) {
     let width = std.num.min(62, cols.saturating_sub(2))
-    (width, (cols - width) / 2 + 1, rows.saturating_sub(10) / 2 + 1)
+    (width, (cols - width) / 2 + 1, rows.saturating_sub(11) / 2 + 1)
 }
 
 priv fn settings_input(mut s: Screen, input: str) needs { std.sys.Fs, std.sys.Env } {
     let key = input.clone()
-    if s.cols < 34 || s.rows < 10 {
+    if s.cols < 34 || s.rows < 11 {
         if input != "esc" { return }
     } else if s.mouse && input.starts_with("<0;") && input.ends_with("M") {
         let coords = input[3..input.len() - 1].clone().split(";")
@@ -107,8 +113,8 @@ priv fn settings_input(mut s: Screen, input: str) needs { std.sys.Fs, std.sys.En
         let col = std.num.parse_u64(coords[0]) ?? return
         let row = std.num.parse_u64(coords[1]) ?? return
         let (width, x, y) = settings_bounds(s.cols, s.rows)
-        if col < x || col >= x + width || row < y || row >= y + 10 { key = "esc" }
-        else if row >= y + 2 && row < y + 8 {
+        if col < x || col >= x + width || row < y || row >= y + 11 { key = "esc" }
+        else if row >= y + 2 && row < y + 9 {
             s.settings.picker.index = row - y - 2
             key = "C"
         } else { return }
@@ -126,9 +132,9 @@ priv fn settings_input(mut s: Screen, input: str) needs { std.sys.Fs, std.sys.En
             s.previous.clear()
             s.feedback = match p.scope { 1 => "Project settings saved", 2 => "Global settings saved", _ => "Settings applied" }
         }
-        "A" | "B" => move_selection(mut p.picker, 6, key == "A")
+        "A" | "B" => move_selection(mut p.picker, 7, key == "A")
         "C" | "D" | "tab" | "shift-tab" => {
-            let row = if key == "tab" || key == "shift-tab" { 5 } else { p.picker.index }
+            let row = if key == "tab" || key == "shift-tab" { 6 } else { p.picker.index }
             match row {
                 0 => { p.draft.blood_theme = !p.draft.blood_theme; s.previous.clear() }
                 1 => {
@@ -143,6 +149,14 @@ priv fn settings_input(mut s: Screen, input: str) needs { std.sys.Fs, std.sys.En
                 2 => p.draft.verbose = !p.draft.verbose
                 3 => p.draft.no_auto_compact = !p.draft.no_auto_compact
                 4 => p.draft.reduce_motion = !p.draft.reduce_motion
+                5 => {
+                    let next: u64 = if back { 200 } else { 1 }
+                    for n in [1u64, 5, 10, 20, 50, 75, 100, 150, 200] {
+                        if back && n < p.draft.turns { next = n }
+                        if !back && n > p.draft.turns { next = n; break }
+                    }
+                    p.draft.turns = next
+                }
                 _ if !p.clean => p.scope = (p.scope + if back { 2 } else { 1 }) % 3
                 _ => ()
             }
@@ -152,7 +166,7 @@ priv fn settings_input(mut s: Screen, input: str) needs { std.sys.Fs, std.sys.En
 }
 
 priv fn overlay_settings(s: Screen, mut out: str) {
-    if s.cols < 34 || s.rows < 10 {
+    if s.cols < 34 || s.rows < 11 {
         out.push("\x1b[1;1H${fit_row("Resize for settings · Esc", s.cols.saturating_sub(1))}")
         return
     }
@@ -164,9 +178,10 @@ priv fn overlay_settings(s: Screen, mut out: str) {
         if p.draft.verbose { "On" } else { "Off" },
         if p.draft.no_auto_compact { "Off" } else { "On" },
         if p.draft.reduce_motion { "Off" } else { "On" },
+        "${p.draft.turns}",
         match p.scope { 1 => "Project", 2 => "Global", _ => "Session" },
     ]
-    let labels: Vec<str> = ["Theme", "Effort", "Verbose tools", "Auto compact", "Animation", "Save to"]
+    let labels: Vec<str> = ["Theme", "Effort", "Verbose tools", "Auto compact", "Animation", "Max turns", "Save to"]
     let lines: Vec<str> = []
     for i in 0..labels.len() {
         let selected = i == p.picker.index
@@ -189,30 +204,32 @@ test "settings layer changed fields over global defaults before explicit flags" 
         assert configure(mut o, [])? == ""
         let project = settings_pane(o)
         project.scope = 1
+        project.draft.turns = 50
         project.draft.effort = ""
         project.draft.blood_theme = true
         save_panel(project)?
         let global = settings_pane(o)
         global.scope = 2
+        global.draft.turns = 150
         global.draft.verbose = true
         global.draft.reduce_motion = true
         save_panel(global)?
         let saved = settings()?
-        assert saved.model == "custom" && saved.sandbox && saved.effort == "high" && !saved.blood_theme
+        assert saved.turns == 150 && saved.model == "custom" && saved.sandbox && saved.effort == "high" && !saved.blood_theme
         let read = Options {}
         assert configure(mut read, [])? == ""
-        assert read.effort.is_empty() && read.blood_theme && read.verbose && read.reduce_motion
+        assert read.turns == 50 && read.effort.is_empty() && read.blood_theme && read.verbose && read.reduce_motion
         let cli = Options {}
-        assert configure(mut cli, ["--effort", "low"])? == "" && cli.effort == "low"
+        assert configure(mut cli, ["--effort", "low", "--max-turns", "7"])? == "" && cli.turns == 7 && cli.effort == "low"
         let clean = Options {}
-        assert configure(mut clean, ["--no-config"])? == "" && !clean.blood_theme && !clean.verbose
+        assert configure(mut clean, ["--no-config"])? == "" && clean.turns == 100 && !clean.blood_theme && !clean.verbose
     }
 }
 
 test "settings mouse preview and cancellation respect screen bounds" {
     provide { std.sys.MemFs, std.sys.Env.Empty } {
         let s = Screen { settings: settings_pane(Options {}), cols: 80, rows: 24, mouse: true }
-        settings_input(mut s, "<0;15;10M")
+        settings_input(mut s, "<0;15;9M")
         assert s.settings.draft.blood_theme && s.settings.open
         settings_input(mut s, "<0;1;1M")
         assert !s.settings.accepted && !s.settings.open
