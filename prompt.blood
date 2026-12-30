@@ -105,6 +105,7 @@ priv fn read_only_skill(name: str) -> bool {
 pub fn submit(o: Options, text: str, mut session: Session) -> Outcome
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
+    if o.demo { return demo_turn(o, text, mut session) }
     let active = o.clone()
     let prompt = text.clone()
     if text.starts_with("/") || text.starts_with("$") {

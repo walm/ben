@@ -1,0 +1,51 @@
+namespace ben
+
+test "demo is ephemeral and cannot delegate to a configured provider or a different command" {
+    let o = Options { provider: "chatgpt", model: "custom", base: "http://localhost" }
+    assert parse_options(mut o, ["--inline", "--demo"]) == ""
+    assert o.demo && o.inline_ui && !o.fullscreen && o.clean && o.ephemeral
+    assert o.provider == "demo" && o.model == "fake" && o.base.is_empty()
+    assert skip_settings(["--demo"])
+    assert !skip_settings(["mcp", "add", "x", "--", "server", "--demo"])
+    let bad: Vec<Vec<str>> = [
+        ["--demo", "login"], ["--demo", "code", "script"], ["--demo", "--worktree"],
+        ["--demo", "--image", "x"], ["--demo", "-c"], ["--demo", "--trust"],
+    ]
+    for flags in bad {
+        let options = Options {}
+        assert !parse_options(mut options, flags).is_empty()
+    }
+}
+
+test "demo tour uses streamed events and keeps simulated usage in memory" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test } {
+        let o = Options { demo: true, interactive: true, control: true, json: true }
+        let s = Session {}
+        let reply = demo_turn(o, "hello", mut s)
+        assert reply.ok && reply.content.contains("Demo complete.")
+        assert s.messages.len() == 2 && s.metrics.context > 0 && s.totals.turns == 1
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert log.contains("summary") && log.contains("command-start") && log.contains("test 16 passed")
+        assert log.contains("Inspect parser") && log.contains("job-done") && log.contains("delta")
+    }
+}
+
+test "demo approval requires permission before sending any command events" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test } {
+        let o = Options { demo: true, interactive: true, control: true, json: true }
+        let s = Session {}
+        std.sys.Stdio.Capture.feed_text("deny\n")
+        let declined = demo_turn(o, "approve", mut s)
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert declined.content == "Approval declined." && log.contains("approval") && !log.contains("command-start")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text("allow\n")
+        assert demo_turn(o, "approve", mut s).ok
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("command-start")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text("allow\ndeny\n")
+        assert demo_turn(o, "approvals", mut s).content == "Approval declined."
+        let pair = std.sys.Stdio.Capture.stdout_text()?
+        assert pair.contains("blood check") && pair.contains("blood test") && !pair.contains("test 1 passed")
+    }
+}

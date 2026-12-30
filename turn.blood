@@ -57,6 +57,7 @@ priv fn supervised_turn() -> u8
     o.markdown_width = 0
     let session = job.session
     let outcome = match job.kind {
+        _ if o.demo && !(job.kind is .Prompt) => problem("Local tools are disabled in demo mode.")
         .Bash => shell(job.text, o)
         .Code => code_mode(o, job.text, mut session.store, mut session.changes)
         .Prompt => submit(o, job.text, mut session) catch {

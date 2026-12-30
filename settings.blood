@@ -41,7 +41,7 @@ priv fn skip_settings(args: Vec<str>) -> bool {
     for i in 0..args.len() {
         let arg = args[i]
         if arg == "mcp" && i + 1 < args.len() && args[i + 1] == "add" { break }
-        if arg == "--no-config" || arg == "--help" || arg == "-h" || arg == "--version" { return true }
+        if arg == "--no-config" || arg == "--demo" || arg == "--help" || arg == "-h" || arg == "--version" { return true }
     }
     false
 }

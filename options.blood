@@ -8,6 +8,9 @@ pub struct Options {
     // Set only for a supervised turn. No credentials travel in Options.
     control: bool = false,
     interactive: bool = false,
+    fullscreen: bool = false,
+    inline_ui: bool = false,
+    demo: bool = false,
     worker_job: bool = false,
     verbose: bool = false,
     effort: str = "",
@@ -62,6 +65,8 @@ pub const HELP: str = """
 Ben  ·  terminal coding agent
 
   ben                           Start a conversation in this directory
+  ben --demo                    Try the interface offline with a fake model
+  ben --inline                  Keep chat in the terminal scrollback
   ben -p "task"                 Print one answer (- reads standard input)
   ben run "task"                Same as -p
   ben each [-j N] [-0] "task {}"
@@ -168,6 +173,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             }
             "-0" | "--null" => o.null_input = true
             "--sandbox" => o.sandbox = true
+            "--inline" => o.inline_ui = true
+            "--demo" => o.demo = true
             "--verbose" => o.verbose = true
             "--worktree" => o.worktree = true
             "--worker-writes" => { o.worker_writes = true; o.workers = true }
@@ -305,6 +312,16 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     if !o.effort.is_empty() && o.effort != "low" && o.effort != "medium" && o.effort != "high" {
         return "Choose low, medium, high or default."
     }
+    if o.demo {
+        if o.action != "chat" { return "Use --demo with chat." }
+        if o.worktree || o.trust || !o.image_paths.is_empty() { return "Demo mode skips worktrees, project instructions and images." }
+        o.provider = "demo"
+        o.model = "fake"
+        o.base = ""
+        o.clean = true
+        o.ephemeral = true
+        if o.context_window == 0 { o.context_window = 8192 }
+    }
     let auth = o.action == "login" || o.action == "logout"
     if auth && o.target.is_empty() { o.target = "chatgpt" }
     if (o.new_account || o.no_browser) && (o.action != "login" || o.target != "chatgpt") {
@@ -328,6 +345,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     if o.system != "" && o.prompt_file != "" { return "Choose one base prompt." }
     if requested is .Some(mode) { set_mode(mut o, mode) }
     if o.code || o.read_only { o.files = true }
+    if o.demo { return "" }
     let default_model = match o.provider {
         "chatgpt" => "auto",
         "openai" => "gpt-4.1",

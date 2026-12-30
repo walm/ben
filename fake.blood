@@ -1,0 +1,97 @@
+namespace ben
+
+// Script the same private events as a supervised turn. No file, network
+// or process capabilities are available here. The supervisor closes our
+// input pipe on cancellation, which wakes the simulated delays immediately.
+priv fn demo_wait(ms: u64) -> bool needs { std.sys.Poll } {
+    !(input_ready(ms * 1_000_000) ?? true)
+}
+
+priv fn demo_approved(o: Options, scene: str) -> bool
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    if scene != "approve" && scene != "approvals" { return true }
+    if o.read_only { return false }
+    if scene == "approvals" {
+        if !approve(o, "bash", "blood check") { return false }
+        if live_chat(o) {
+            event(o, "command-start", "blood check")
+            event(o, "command", "ok: check\n")
+            if !demo_wait(200) { return false }
+            event(o, "command-end", "")
+        }
+    }
+    approve(o, "bash", "blood test")
+}
+
+priv fn demo_activity(o: Options, scene: str) -> bool
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    let tour = match scene {
+        "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "long" => false
+        _ => true
+    }
+    if tour || scene == "think" {
+        event(o, "phase", "thinking")
+        for step in ["Review the test plan.", "Identify parser changes.", "Check empty inputs.",
+            "Include Unicode samples.", "Review error messages.", "Compare expected output.", "Summarize the results."] {
+            event(o, "summary", "$step\n")
+            if !demo_wait(110) { return false }
+        }
+        event(o, "phase", "working")
+    }
+    if tour || scene == "command" || scene == "approve" || scene == "approvals" || scene == "fail" {
+        event(o, "command-start", "blood test")
+        for i in 1..17 {
+            let result = if scene == "fail" && i == 16 { "failed" } else { "passed" }
+            event(o, "command", "test $i $result\n")
+            if !demo_wait(50) { return false }
+        }
+        event(o, "command-end", if scene == "fail" { "Exit 1" } else { "" })
+    }
+    if tour || scene == "tasks" {
+        event(o, "job-start", "Inspect parser", "subagent")
+        event(o, "job-start", "Review tests", "subagent")
+        if !demo_wait(450) { return false }
+        event(o, "job-done", "16 cases checked\nEmpty input covered\nUnicode covered\nAll passed", "1")
+        if !demo_wait(450) { return false }
+        event(o, "job-done", "Checked token boundaries\nReviewed error paths\nVerified offsets\nNo issues found", "0")
+    }
+    true
+}
+
+priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    let scene = std.text.ascii_lower_str(text.trim())
+    let chunks: Vec<str> = []
+    if !demo_approved(o, scene) {
+        chunks.push("Approval declined.")
+    } else {
+        if live_chat(o) && !demo_activity(o, scene) { return problem("Interrupted.") }
+        if scene == "chat" {
+            chunks.push("## Offline preview\n\n")
+            chunks.push("Try `think` or `tasks` for more examples.\n\n")
+        } else if scene == "long" {
+            for i in 1..81 { chunks.push("- Line $i of the simulated report\n") }
+            chunks.push("\n")
+        }
+        if scene == "fail" {
+            chunks.push("**Demo failure.** ")
+            chunks.push("The simulated test 16 failed.")
+        } else {
+            chunks.push("**Demo complete.**")
+        }
+    }
+    let answer = std.text.join(chunks, "")
+    if live_chat(o) && o.stream {
+        for chunk in chunks {
+            if !demo_wait(if scene == "long" { 15 } else { 150 }) { return problem("Interrupted.") }
+            event(o, "delta", chunk)
+        }
+    }
+    // Synthetic usage exercises the status line and /stats without billing.
+    session.messages.push(Message { role: "user", content: text.clone() })
+    session.messages.push(Message { role: "assistant", content: answer.clone() })
+    let input = session.metrics.context + text.len() / 4 + 1
+    let output = answer.len() / 4 + 1
+    session.record(Reply { input, output }, 100 + output * 20, o)
+    Outcome { ok: true, content: answer }
+}

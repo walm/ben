@@ -25,6 +25,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     let o = options()
     let error = configure(mut o, std.os.args())?
     if !error.is_empty() { return fatal(error) }
+    if o.demo && o.action == "chat" { return chat(mut o)? }
     let images = o.image_paths.clone()
     for path in images { attach(mut o, path)? }
     o.image_paths.clear()
