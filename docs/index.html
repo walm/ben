@@ -32,16 +32,13 @@
         <img class="computer" src="assets/terminal.svg" width="640" height="556" alt="Red halftone illustration of a vintage computer showing a terminal prompt">
         <div class="quickstart">
           <div class="tabs" role="group" aria-label="Get started" hidden>
-            <button type="button" aria-pressed="true" aria-controls="build">Install</button>
+            <button type="button" aria-pressed="true" aria-controls="install">Install</button>
             <button type="button" aria-pressed="false" aria-controls="login">Sign in</button>
             <button type="button" aria-pressed="false" aria-controls="run">Run</button>
           </div>
-          <section id="build" aria-label="Install from source">
-            <pre><code><span>git clone <b>https://github.com/walm/ben.git</b></span>
-<span>cd ben</span>
-<span>./scripts/build.sh &amp;&amp; ./install.sh</span>
-<span>export PATH="$HOME/.local/bin:$PATH"</span></code></pre>
-            <p>Requires Blood and Clang 16+. <a href="getting-started.html#build-from-source">Setup guide ↗</a></p>
+          <section id="install" aria-label="Install Ben">
+            <pre><code><span>curl -fsSL <b>https://ben.walm.dev/install.sh</b> | sh</span></code></pre>
+            <p>Apple silicon Macs and Linux (x86-64 or ARM64). <a href="getting-started.html#install-ben">Setup guide ↗</a></p>
           </section>
           <section id="login" aria-label="Sign in with ChatGPT">
             <pre><code><span>ben login</span></code></pre>

@@ -2,29 +2,36 @@
 
 Ben works in the directory where you start it. Use a ChatGPT account or a provider API key. To try it without signing in, run `ben --demo` after installation.
 
+## Install Ben
+
+On an Apple silicon Mac or Linux (x86-64 or ARM64), run:
+
+```sh
+curl -fsSL https://ben.walm.dev/install.sh | sh
+```
+
+The [installer](install.sh) downloads the latest [GitHub release](https://github.com/walm/ben/releases/latest), checks its SHA-256 checksum and installs `ben` in `~/.local/bin`. Run it again to update. No compiler or `sudo` needed.
+
+If your shell can’t find `ben`, add this line to your shell profile and run it in your current terminal:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
 ## Build from source
 
-On Apple silicon Macs or supported Linux systems, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Clang 16+, Git, Bash and curl. ChatGPT sign-in also needs OpenSSL.
+If you prefer to compile Ben, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Clang 16+, Git, Bash and curl.
 
 ```sh
 git clone https://github.com/walm/ben.git
 cd ben
 ./scripts/build.sh
-```
-
-## Install Ben
-
-```sh
 ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
-ben --version
 ```
-
-If `~/.local/bin` isn’t already on your `PATH`, add the `export` line to your shell profile. To skip installation, use `./ben` from the checkout instead.
 
 ## Sign in with ChatGPT
 
-Run `ben login`. Open the link on this computer and grant access to your ChatGPT plan. Availability depends on your plan and workspace policy. Prefer a key? [Choose an API provider](#api-keys).
+Run `ben login` with OpenSSL installed. Open the link on this computer and grant access to your ChatGPT plan. Availability depends on your plan and workspace policy. Prefer a key? [Choose an API provider](#api-keys).
 
 ## Ask your first question
 
