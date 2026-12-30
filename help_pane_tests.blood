@@ -35,3 +35,20 @@ test "floating help scrolls independently and consumes mouse actions" {
     assert help_key(mut pane, "<0;1;1M", true)
     assert help_key(mut pane, "esc", true)
 }
+
+test "fullscreen help has its own header target and leaves no shortcut strip" {
+    let s = Screen { enabled: true, mouse: true, cols: 80, rows: 24, page: 20, total: 20 }
+    assert screen_rule(s, 79) == std.text.repeat("─", 79)
+    s.total = 30
+    assert screen_rule(s, 79).contains("↓ 10 below")
+    s.feedback = "Copied"
+    assert screen_rule(s, 79).contains("Copied")
+    assert screen_header(s, 79).ends_with(" Tasks  (?) ")
+    screen_mouse(mut s, "<0;77;1M", true)
+    assert !s.help_open
+    screen_mouse(mut s, "<0;77;1M", false)
+    assert s.help_open && !s.sidebar.open
+    help_input(mut s, "esc")
+    screen_mouse(mut s, "<0;70;1M", false)
+    assert s.sidebar.open && !s.help_open
+}

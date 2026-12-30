@@ -103,7 +103,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         // Help is built entirely from Ben's own labels and styles. Keep
         // other command replies on the sanitized output path below.
         "/help" | "/" => {
-            if o.fullscreen { return floating_help(mut pending.screen)? }
+            if o.fullscreen { return toggle_help(mut pending.screen) }
             return chat_print(mut pending.screen, command_help(terminal_width(2), terminal_color()))
         }
         "/bg" => {
@@ -348,8 +348,10 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             let notes = take_notifications(mut pending.screen.sidebar)
             screen_add(mut pending.screen, "tool", notes)
             "[Ben task notification]\n$notes\nReview results with task_output as needed. Report on the original request. If the user stopped a task, leave it stopped."
-        } else if !pending.queue.is_empty() {
-            let item = pending.queue.try_remove(0) ?? break
+        } else if queued_count(pending) > 0 {
+            // No further tool boundary: steer before ordinary follow-ups.
+            let item = if pending.steering.is_empty() { pending.queue.try_remove(0) ?? break }
+                else { pending.steering.try_remove(0) ?? break }
             if !fullscreen { std.sys.Stdio.eprintln("$prompt${visible(item)}") }
             remember_input(mut history, item)
             item

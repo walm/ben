@@ -139,6 +139,11 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
         timestamp: submission.timestamp, original_prompt: submission.original.clone() })
     for turn in 0..o.turns {
+        // Never mix user input into a tool-call/result pair, or ask for
+        // steering when there is no further request in this turn.
+        if turn > 0 && live_chat(o) && o.supervise_steering && !o.worker_job {
+            receive_steering(mut session)?
+        }
         let timer = std.time.Timer.start()
         let reply = request(o, system, session.messages, tools)
         if !reply.error.is_empty() {

@@ -245,3 +245,48 @@ test "Ctrl J adds a hard break and wrapping adds none to the submitted prompt" {
         assert edit_line("❯ ", mut history, mut ui) == .Some("$long\nnext")
     }
 }
+
+test "queue selection, scrolling, promotion and deletion preserve the draft and order" {
+    let f = Followups { can_steer: true }
+    let _ = busy_key(mut f, "text:later")
+    let _ = busy_key(mut f, "return")
+    let _ = busy_key(mut f, "text:line one\nline two\nline three\nline four\nline five")
+    let _ = busy_key(mut f, "return")
+    let _ = busy_key(mut f, "text:first")
+    let _ = busy_key(mut f, "steer")
+    let _ = busy_key(mut f, "text:draft")
+    assert queue_key(mut f, "queue") && f.view.open
+    assert queue_key(mut f, "B") && queue_key(mut f, "B")
+    let top = queue_rows(mut f, 42, 6, false)
+    assert top.len() == 6 && top[4] == "line one"
+    assert queue_key(mut f, "6~")
+    let bottom = queue_rows(mut f, 42, 6, false)
+    assert bottom[4] == "line three"
+    assert queue_key(mut f, "steer") && f.steering.len() == 2
+    assert f.steering[0] == "first" && f.steering[1].starts_with("line one") && f.queue[0] == "later"
+    assert queue_key(mut f, "remove") && queued_count(f) == 2
+    assert queue_key(mut f, "esc") && !f.view.open && f.draft.text == "draft"
+    clear_followups(mut f)
+    assert queued_count(f) == 0 && f.draft.text == "draft"
+}
+
+test "steering shares the follow-up limit and cannot submit commands or approve tools" {
+    let f = Followups { can_steer: true }
+    for input in ["!echo hello", "/quit", "$$review check"] {
+        f.draft = Composer { index: 0 }
+        let _ = busy_key(mut f, "text:$input")
+        let _ = busy_key(mut f, "steer")
+        assert queued_count(f) == 0 && f.draft.text == input
+    }
+    f.draft = Composer { index: 0 }
+    for i in 0..16 {
+        let _ = busy_key(mut f, "text:message $i")
+        let _ = busy_key(mut f, if i % 2 == 0 { "steer" } else { "return" })
+    }
+    let _ = busy_key(mut f, "text:y")
+    let _ = busy_key(mut f, "steer")
+    assert f.notice == "Queue full" && f.draft.text == "y"
+    f.approval = true
+    assert busy_key(mut f, "steer") == "" && busy_key(mut f, "return") == "deny"
+    assert f.draft.text == "y" && queued_count(f) == 16
+}

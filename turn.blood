@@ -55,13 +55,7 @@ priv fn supervised_turn() -> u8
     needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.sys.Poll }
     fails { std.sys.IoError } {
     if std.sys.Stdio.is_tty(0) { return 1 }
-    let n = std.num.parse_u64((line("") ?? return 1).trim()) ?? return 1
-    if n == 0 || n > TURN_LIMIT { return 1 }
-    let raw = std.bytes.Bytes.new()
-    while raw.len() < n {
-        let left = n - raw.len()
-        if std.sys.Stdio.read_in_max(mut raw, std.num.min(left, 65536))? == 0 { return 1 }
-    }
+    let raw = read_turn_frame()?
     let job = std.json.decode_bytes<TurnJob>(raw.view_of()) ?? return 1
     let o = job.options
     o.control = true
@@ -122,4 +116,24 @@ priv fn controlled_read(o: Options, mut child: std.sys.PipeChild, mut bytes: std
         return count
     }
     fail std.sys.io(.TimedOut, "Child timed out")
+}
+
+// Like the initial job, steering can contain newlines and exceed the line
+// reader's cap after JSON escaping. Only read when a reply was requested.
+priv fn read_turn_frame() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n = std.num.parse_u64((line("") ?? fail std.sys.io(.Invalid, "Turn frame")).trim()) ?? fail std.sys.io(.Invalid, "Turn frame")
+    if n == 0 || n > TURN_LIMIT { fail std.sys.io(.Invalid, "Turn frame") }
+    let raw = std.bytes.Bytes.new()
+    while raw.len() < n {
+        let left = n - raw.len()
+        if std.sys.Stdio.read_in_max(mut raw, std.num.min(left, 65536))? == 0 { fail std.sys.io(.Invalid, "Turn frame") }
+    }
+    move raw
+}
+
+priv fn receive_steering(mut session: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    send_event(Event { kind: "steering", content: "" })
+    let raw = read_turn_frame()?
+    let messages = std.json.decode_bytes<Vec<Message>>(raw.view_of()) ?? fail std.sys.io(.Invalid, "Steering messages")
+    for message in move messages { session.messages.push(move message) }
 }

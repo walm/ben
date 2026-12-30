@@ -60,11 +60,3 @@ priv fn reveal_activity(mut s: Screen, number: u64, open: bool) {
         }
     }
 }
-
-priv fn latest_panel(s: Screen, latest: u64) -> u64 {
-    if latest == 0 { return 0 }
-    for i in 0..s.blocks.len() {
-        if s.blocks[s.blocks.len() - 1 - i].number == latest { return latest }
-    }
-    0
-}

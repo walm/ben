@@ -31,6 +31,16 @@ def mock_curl():
         else:
             reply = "Log request received."
         message = dict(role="assistant", content=reply)
+    elif last["content"] == "wait then finish":
+        import time
+        Path("waiting").touch()
+        for _ in range(500):
+            if Path("release").exists():
+                break
+            time.sleep(.02)
+        message = dict(role="assistant", content="Finished without tools.")
+    elif last["content"] == "check again":
+        message = call("bash", command="echo should-not-run > unexpected")
     elif last["content"] == "launch job":
         message = call("bash", command="bash job.sh", background=True)
     elif last["content"] == "run in foreground":
@@ -85,6 +95,106 @@ class BackgroundAgentTest(unittest.TestCase):
         self.send("run in foreground\r" if foreground else "launch job\r")
         self.wait("Bash command" if foreground else "Background Bash", "bash job.sh", "Allow? [y/a/N]")
         self.assertFalse((self.root / "started").exists())
+
+    def test_help_stays_open_as_foreground_command_and_turn_finish(self):
+        self.propose(foreground=True)
+        self.send("y\r")
+        self.wait("fixture-stdout")
+        self.send("unfinished draft\x1bOP")
+        self.wait("Ben help", "Esc close")
+        self.send("\x1b[F")
+        self.wait("Ben help", "Shortcuts", "Ctrl+R")
+        (self.root / "release").touch()
+        self.wait("Ben help", "Shortcuts", "tok/s")
+        self.assertEqual(len(self.requests()), 2)
+        self.send("\x1bOP")
+        self.wait("Foreground complete.", "unfinished draft", absent=("Ben help",))
+        self.send("\x15")
+        self.quit()
+
+    def test_approval_displaces_live_help_without_consuming_help_input(self):
+        self.propose(foreground=True)
+        self.send("y\r")
+        self.wait("fixture-stdout")
+        self.send("check again\x12\x1bOP")
+        self.wait("Ben help")
+        self.send("y")
+        (self.root / "release").touch()
+        self.wait("Allow? [y/a/N]", "should-not-run", absent=("Ben help",))
+        self.send("\x1bOP\r")
+        self.wait("Launch declined.", "tok/s")
+        self.assertFalse((self.root / "unexpected").exists())
+        self.quit()
+
+    def test_steer_after_tool_batch_before_queued_followup(self):
+        self.propose(foreground=True)
+        self.send("y\r")
+        self.wait("fixture-stdout")
+        self.send("chat while running\ruse the new plan\x12draft\x10")
+        self.wait("Queue", "use the new plan", "chat while running", "draft", "Steer")
+        self.assertEqual(len(self.requests()), 1)
+        self.send("\x1b")
+        self.wait("fixture-stdout", "draft", absent=("use the new plan",))
+        (self.root / "release").touch()
+        self.wait("Still available.", "draft", "tok/s")
+        initial, steered, followup = self.requests()
+        self.assertEqual(steered["messages"][-2]["role"], "tool")
+        self.assertEqual(steered["messages"][-1], dict(role="user", content="use the new plan"))
+        self.assertNotIn("chat while running", json.dumps(steered))
+        self.assertEqual(followup["messages"][-1]["content"], "chat while running")
+        self.assertNotIn("draft", json.dumps(followup["messages"][1:]))
+        self.send("\x15")
+        self.quit()
+
+    def test_empty_draft_steers_last_queued_and_queue_can_pick_an_earlier_message(self):
+        self.propose(foreground=True)
+        self.send("y\r")
+        self.wait("fixture-stdout")
+        hint = "Ctrl+R to send last queued now"
+        self.send("chat while running\rsecond\rlast\r")
+        self.wait(hint, "3 queued")
+        self.send("\x12draft")
+        self.wait("1 steering", "draft", absent=(hint,))
+        self.send("\x10\x1b[B\x1b[B")
+        self.wait("› Later  second", "Enter", "draft")
+        self.send("\r")
+        self.wait("› Steer  second", "Steer  last", "Later  chat while running", "draft")
+        (self.root / "release").touch()
+        self.wait("Still available.", "draft", "tok/s")
+        _, steered, followup = self.requests()
+        self.assertEqual(steered["messages"][-3]["role"], "tool")
+        self.assertEqual([m["content"] for m in steered["messages"][-2:]], ["last", "second"])
+        self.assertEqual(followup["messages"][-1]["content"], "chat while running")
+        self.send("\x15")
+        self.quit()
+
+    def test_promoted_followup_goes_first_if_the_request_finishes_without_tools(self):
+        self.send("wait then finish\r")
+        self.wait("Esc stop")
+        self.send("chat while running\rremove me\rpriority\rkeep draft\x10")
+        self.wait("Queue", "Later  priority", "remove me", "keep draft")
+        self.send("\x1b[B\x18\x12")
+        self.wait("Steer  priority", "Later  chat while running", absent=("remove me",))
+        (self.root / "release").touch()
+        self.wait("Still available.", "keep draft", "tok/s")
+        self.assertEqual([r["messages"][-1]["content"] for r in self.requests()],
+                         ["wait then finish", "priority", "chat while running"])
+        self.send("\x15")
+        self.quit()
+
+    def test_steering_ends_temporary_approval_and_never_approves_a_request(self):
+        self.propose(foreground=True)
+        self.send("a\r")
+        self.wait("fixture-stdout")
+        self.send("check again\x12y")
+        self.wait("1 steering")
+        (self.root / "release").touch()
+        self.wait("Allow? [y/a/N]", "should-not-run")
+        self.send("\x12\x10\r")
+        self.wait("Launch declined.", "tok/s")
+        self.assertFalse((self.root / "unexpected").exists())
+        self.send("\x15")
+        self.quit()
 
     def test_completion_wakes_agent_without_disclosing_logs_or_consuming_draft(self):
         self.propose()

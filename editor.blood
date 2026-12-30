@@ -62,8 +62,11 @@ priv fn input_ready(timeout: u64) -> bool needs { std.sys.Poll } fails { std.sys
     std.sys.Poll.wait(mut queue, mut events, .Some(timeout))? > 0
 }
 
-// Only recognize Shift+Tab in CSI sequences, including modified Tab events.
+// F1 may use SS3, CSI or the extended keyboard protocol.
 priv fn escape_key(prefix: u8, move key: str) -> str {
+    if (prefix == 79 && key == "P") || (prefix == 91 && (key == "11~" || key == "1P" || key == "57364u")) {
+        return "help"
+    }
     if prefix == 91 && (key == "Z" || key == "1;2Z" || key == "9;2u" || key == "27;2;9~") {
         return "shift-tab"
     }
@@ -202,7 +205,8 @@ priv fn Composer.paint_input(c: Composer, prompt: str, ui: EditorUi, picker: Pic
     let out = "\r\x1b[J${draft.body}"
     let width = cols.saturating_sub(1)
     if c.text.is_empty() && cols >= 16 {
-        let ghost = if cols >= 80 && !(ui.mode is .ReadOnly) {
+        let ghost = if ui.screen.enabled { "Ask Ben anything" }
+            else if cols >= 80 && !(ui.mode is .ReadOnly) {
                 "Ask Ben anything · @ files · / commands · Ctrl+G editor · Shift+Tab approvals"
             }
             else if cols >= 65 { "Ask Ben anything  ·  @ files  ·  / commands  ·  Ctrl+G editor" }
@@ -303,6 +307,15 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
         let prior = dirty
         dirty = true
         let b = key_byte(mut keys)?
+        if ui.screen.help_open {
+            if b == 27 {
+                let seq = key_escape(mut keys)?
+                if seq == "200~" { let _ = key_paste(mut keys)? }
+                else if seq.starts_with("<35;") { dirty = prior }
+                else { help_input(mut ui.screen, seq) }
+            } else { help_byte(mut ui.screen, b) }
+            continue
+        }
         if b != 27 {
             release_expand(mut expand)
             ui.screen.drag = .None
@@ -417,6 +430,9 @@ priv struct Followups {
     // A single prompt can revisit the previous turn's bounded output.
     recent: str = "",
     queue: Vec<str> = [],
+    steering: Vec<str> = [],
+    view: QueueView = QueueView {},
+    can_steer: bool = false,
     draft: Composer = Composer { index: 0 },
     files: FileMenu = FileMenu {},
     approval: bool = false,
@@ -467,14 +483,23 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
     }
     f.notice = ""
     if key == "editor" && f.scroll == 0 { return "editor" }
-    if key == "return" {
+    if key == "return" || key == "steer" {
         let prompt = f.draft.text.trim()
-        if prompt.is_empty() { return "" }
+        if prompt.is_empty() {
+            if key == "steer" && f.draft.text.is_empty() {
+                let last = queued_count(f).saturating_sub(1)
+                promote_queued(mut f, last)
+            }
+            return ""
+        }
         if prompt.starts_with("!") || prompt.starts_with("/") {
             f.notice = "Submit commands after the current turn."
-        } else if f.queue.len() >= 16 { f.notice = "Queue full" }
+        } else if key == "steer" && (!f.can_steer || !steerable(prompt)) {
+            f.notice = "Steer with plain text during a model turn."
+        } else if queued_count(f) >= 16 { f.notice = "Queue full" }
         else {
-            f.queue.push(f.draft.text.clone())
+            if key == "steer" { f.steering.push(f.draft.text.clone()) }
+            else { f.queue.push(f.draft.text.clone()) }
             f.draft = Composer { index: 0 }
             f.files = FileMenu {}
         }
@@ -507,7 +532,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             let paste = std.text.from_utf8_lossy(buf[from..i]).replace("\r\n", "\n").replace("\r", "\n")
             i += end.len()
             f.pasting = false
-            if !f.approval {
+            if !f.approval && !screen.help_open {
                 f.files.open = false
                 let _ = busy_key(mut f, "text:$paste")
             }
@@ -515,6 +540,7 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
         }
         let b = buf[i]
         i += 1
+        if screen.help_open && b != 27 { help_byte(mut screen, b); continue }
         let key = ""
         match b {
             2 => { if screen.enabled && !f.approval { promote = true }; continue }
@@ -522,7 +548,12 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             7 => key = "editor"
             15 => key = "expand"
             20 => key = "tasks"
-            24 => { if !f.approval { stop_selected(bg, screen.sidebar) }; continue }
+            16 => { if screen.enabled && !f.approval { key = "queue" } else { continue } }
+            18 => { if screen.enabled && !f.approval { key = "steer" } else { continue } }
+            24 => {
+                if f.view.open && !f.approval { key = "remove" }
+                else { if !f.approval { stop_selected(bg, screen.sidebar) }; continue }
+            }
             25 => { if !f.approval { key = "copy" } else { continue } }
             9 => key = "tab"
             10 => key = if f.approval { "return" } else { "newline" }
@@ -554,8 +585,17 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             }
             _ => continue
         }
+        if screen.help_open {
+            if key.starts_with("<35;") { dirty = prior }
+            else { help_input(mut screen, key) }
+            continue
+        }
         if screen.enabled && key.starts_with("<35;") {
             dirty = hover_changed(mut screen, key, f.approval) || prior
+            continue
+        }
+        if !f.approval && queue_key(mut f, key) {
+            if f.view.open { screen.sidebar.open = false }
             continue
         }
         let menu = !f.approval && f.files.open && (key == "A" || key == "B" || key == "esc")

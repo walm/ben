@@ -10,6 +10,8 @@ pub struct Options {
     interactive: bool = false,
     fullscreen: bool = false,
     supervise_bash: bool = false,
+    // Older supervisors do not answer steering requests after a binary swap.
+    supervise_steering: bool = false,
     notification: bool = false,
     inline_ui: bool = false,
     demo: bool = false,

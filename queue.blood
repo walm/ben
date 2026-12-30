@@ -1,0 +1,129 @@
+namespace ben
+
+// Steering is a separate FIFO. At a tool boundary the worker can take it
+// without consuming a normal follow-up or touching the unfinished draft.
+priv struct QueueView {
+    open: bool = false,
+    selected: u64 = 0,
+    offset: u64 = 0,
+    step: u64 = 1,
+    detail: ScreenBlock = ScreenBlock { kind: "queue", body: "" },
+}
+
+priv fn queued_count(f: Followups) -> u64 { f.steering.len() + f.queue.len() }
+
+priv fn queued_text(f: Followups, index: u64, limit: u64 = INPUT_BYTES) -> str {
+    if index < f.steering.len() { return clipped(f.steering[index], limit) }
+    clipped(f.queue[index - f.steering.len()], limit)
+}
+
+priv fn clear_followups(mut f: Followups) {
+    f.queue.clear()
+    f.steering.clear()
+    f.view = QueueView {}
+}
+
+priv fn steerable(text: str) -> bool {
+    let input = text.trim_start_view()
+    !input.starts_with("!") && !input.starts_with("/") && !input.starts_with("$")
+}
+
+// The last follow-up and the selected row use the same display indices.
+priv fn can_promote(f: Followups, index: u64) -> bool {
+    f.can_steer && index >= f.steering.len() && index < queued_count(f)
+        && steerable(f.queue[index - f.steering.len()])
+}
+
+priv fn promote_queued(mut f: Followups, index: u64) {
+    if !can_promote(f, index) { return }
+    let text = f.queue.try_remove(index - f.steering.len()) ?? return
+    if f.view.open { f.view.selected = f.steering.len() }
+    f.steering.push(move text)
+}
+
+priv fn queue_key(mut f: Followups, key: str) -> bool {
+    if key == "queue" {
+        f.view = QueueView { open: !f.view.open }
+        f.notice = ""
+        f.files.open = false
+        return true
+    }
+    if !f.view.open { return false }
+    let count = queued_count(f)
+    let i = f.view.selected
+    match key {
+        "esc" => f.view = QueueView {}
+        "A" | "B" => {
+            f.view.selected = if key == "A" { i.saturating_sub(1) } else { std.num.min(i + 1, count.saturating_sub(1)) }
+            f.view.offset = 0
+            f.view.detail = ScreenBlock { kind: "queue", body: "" }
+        }
+        "5~" => f.view.offset = f.view.offset.saturating_sub(f.view.step)
+        "6~" => f.view.offset = f.view.offset.saturating_add(f.view.step)
+        "remove" if i < count => {
+            if i < f.steering.len() { let _ = f.steering.try_remove(i) }
+            else { let _ = f.queue.try_remove(i - f.steering.len()) }
+            f.view.selected = std.num.min(i, count.saturating_sub(2))
+            f.view.offset = 0
+            f.view.detail = ScreenBlock { kind: "queue", body: "" }
+        }
+        "steer" | "return" => promote_queued(mut f, i)
+        "remove" => ()
+        _ => { f.view = QueueView {}; return false }
+    }
+    true
+}
+
+// Draw above the draft, outside the transcript and its copy/selection targets.
+priv fn queue_rows(mut f: Followups, width: u64, room: u64, color: bool) -> Vec<str> {
+    let rows: Vec<str> = []
+    if !f.view.open || room == 0 { return rows }
+    let count = queued_count(f)
+    let selected = f.view.selected
+    let title = if count == 0 { "Queue empty · Esc close" } else { "Queue · ${selected + 1}/$count · ↑↓ select · PgUp/Dn read · Esc close" }
+    rows.push(tint(fit_row(title, width), "1;36", color))
+    if count == 0 || room == 1 { return rows }
+    let n = std.num.min(count, std.num.max(1, std.num.min(6, room / 2)))
+    let first = std.num.min(selected.saturating_sub(n / 2), count - n)
+    for i in first..first + n {
+        let mark = if i == selected { "›" } else { " " }
+        let label = if i < f.steering.len() { "Steer" } else { "Later" }
+        let preview = visible(queued_text(f, i, width * 4)).replace("\n", " ↵ ").replace("\t", "  ")
+        rows.push(tint(fit_row("$mark $label  $preview", width), if i == selected { "1;36" } else { "2" }, color))
+    }
+    let available = room - rows.len()
+    if available > 0 {
+        // A 1 MiB paste should not be reindexed on every animation tick.
+        if f.view.detail.body.is_empty() {
+            f.view.detail.body = visible(queued_text(f, selected)).replace("\t", "  ")
+        }
+        index_block(mut f.view.detail, width)
+        let total = f.view.detail.lines.len()
+        f.view.step = available
+        f.view.offset = std.num.min(f.view.offset, total.saturating_sub(available))
+        if total > 1 || std.text.str_width(f.view.detail.body) + 9 > width {
+            for i in f.view.offset..std.num.min(total, f.view.offset + available) {
+                rows.push(screen_fit(block_line(f.view.detail, i), width, false, false))
+            }
+        }
+    }
+    rows
+}
+
+// Only the worker asks for a frame. Unsolicited bytes on its control pipe
+// would be interpreted as cancellation or as an answer to a tool approval.
+priv fn send_steering(mut f: Followups, mut s: Screen, mut child: std.sys.PipeChild, width: u64)
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let messages: Vec<Message> = []
+    for text in f.steering {
+        messages.push(Message { role: "user", content: text.clone(), timestamp: .Some(now_seconds()) })
+    }
+    let raw = std.json.encode(messages)
+    child.write_all("${raw.len()}\n")?
+    child.write_all(raw)?
+    if messages.is_empty() { return }
+    f.allow_turn = false
+    f.steering.clear()
+    f.view = QueueView {}
+    for message in messages { screen_prompt(mut s, message.content, message.timestamp ?? 0, width) }
+}

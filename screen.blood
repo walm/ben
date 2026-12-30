@@ -69,31 +69,27 @@ priv fn shimmer(text: str, ms: u64, enabled: bool) -> str {
 
 priv fn screen_header(s: Screen, width: u64) -> str {
     let running = active_background(s.sidebar)
-    let tasks = if width >= 48 && running > 0 { " $running running   Ctrl+T Tasks " }
-        else if width >= 32 { " Ctrl+T Tasks " } else { " Tasks " }
+    let tasks = if width >= 40 && running > 0 { " $running running   Tasks " }
+        else if width >= 17 { " Tasks " } else { "" }
+    let help = tint(" (?) ", if s.help_open { "1;30;46" } else { "36" }, s.color)
+    if width < 10 { return help }
     let name = tint(" Ben ", "1;30;46", s.color)
-    let room = width.saturating_sub(5 + tasks.len())
+    let room = width.saturating_sub(10 + tasks.len())
     let title = fit_row("  ${s.title}", room)
     let left = tint(title, "2", s.color)
     let right = tint(tasks, if s.sidebar.open { "1;30;46" } else { "1;36" }, s.color)
-    "$name$left${std.text.repeat(" ", room - std.text.str_width(title))}$right"
+    "$name$left${std.text.repeat(" ", room - std.text.str_width(title))}$right$help"
 }
 
-priv fn screen_rule(s: Screen, width: u64, latest: u64) -> str {
+priv fn screen_rule(s: Screen, width: u64) -> str {
     let gap = s.total.saturating_sub(s.top + s.page)
-    let labels: Vec<str> = []
-    if !s.feedback.is_empty() { labels.push(s.feedback.clone()) }
-    else if s.drag.is_some() { labels.push("Release to copy") }
-    if gap > 0 { labels.push("↓ $gap below · Esc follow") }
-    if latest > 0 { labels.push("Ctrl+O toggle #$latest") }
-    if s.feedback.is_empty() && s.drag.is_none() && last_code(s).is_some() { labels.push("Ctrl+Y copy code") }
-    if s.sidebar.open { labels.push("Esc close tasks") }
-    else if s.total > s.page { labels.push("PgUp/Dn scroll") }
-    if gap == 0 && !s.sidebar.open { labels.push("/h help · /q quit") }
-    let hint = fit_row(" ${std.text.join(labels, "   ")} ", width.saturating_sub(2))
+    let label = if !s.feedback.is_empty() { s.feedback.clone() }
+        else if s.drag.is_some() { "Release to copy" }
+        else if gap > 0 { "↓ $gap below" } else { "" }
+    if label.is_empty() { return tint(std.text.repeat("─", width), "2", s.color) }
+    let hint = fit_row(" $label ", width.saturating_sub(2))
     let line = std.text.repeat("─", width.saturating_sub(std.text.str_width(hint) + 2))
-    let style = if !s.feedback.is_empty() || s.drag.is_some() { "36" } else if gap > 0 { "33" } else { "2" }
-    tint("──$hint$line", style, s.color)
+    tint("──$hint$line", if !s.feedback.is_empty() || s.drag.is_some() { "36" } else { "33" }, s.color)
 }
 
 priv fn screen_message_row(b: ScreenBlock, index: u64, color: bool) -> str {
@@ -233,8 +229,7 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
             frame.push(tint(fit_row("  PgUp/Dn review · $range", width), "33", s.color))
         }
     } else if head > 1 {
-        let latest = latest_panel(s, history.latest)
-        frame.push(screen_fit(screen_rule(s, width, latest), width, false, s.color))
+        frame.push(screen_fit(screen_rule(s, width), width, false, s.color))
     }
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
     draw_drag(s, mut frame)
@@ -242,7 +237,9 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
         if !resized && i < s.previous.len() && frame[i] == s.previous[i] { continue }
         out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")
     }
-    out.push("\x1b[${frame.len() + 1};1H\x1b[J$footer\x1b[?25h")
+    out.push("\x1b[${frame.len() + 1};1H\x1b[J$footer")
+    if s.help_open && !asking { overlay_help(mut s, mut out, resized) }
+    else { out.push("\x1b[?25h") }
     s.previous = move frame
     std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
 }

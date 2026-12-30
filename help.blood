@@ -65,6 +65,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         }
     }
     help_group(mut out, "Shortcuts", [
+        Suggestion { value: "F1", hint: "Toggle help, even while Ben works" },
         Suggestion { value: "/", hint: "Commands · ↑↓ select · Tab complete · Esc close" },
         Suggestion { value: "@", hint: "Files · ↑↓ select · Tab/Enter insert · Esc close" },
         Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
@@ -80,6 +81,8 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "Shift+Tab", hint: "Cycle ask → auto edits → full" },
         Suggestion { value: "Ctrl+C", hint: "Clear the draft or stop a running turn" },
         Suggestion { value: "Enter", hint: "Queue a follow-up while Ben works" },
+        Suggestion { value: "Ctrl+P", hint: "Queue · ↑↓ select · Enter steer · Ctrl+X remove" },
+        Suggestion { value: "Ctrl+R", hint: "Steer with the draft, or the last follow-up if empty" },
         Suggestion { value: "Esc", hint: "Close a menu or stop a running turn" },
         Suggestion { value: "PgUp / PgDn", hint: "Browse recent output · ↑↓ lines · Esc return" },
     ], width, color)

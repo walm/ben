@@ -8,6 +8,7 @@ On an interactive terminal, Ben keeps your draft and status bar at the bottom of
 
 | Control | Action |
 | --- | --- |
+| **F1** or **(?)** | Toggle help without losing your draft, even while Ben works. |
 | **PgUp/PgDn** or **Shift+↑/↓** | Scroll the conversation by page. Use the mouse wheel for smaller steps. |
 | **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
 | **Ctrl+O** | Expand or collapse the latest saved panel in place. |
@@ -69,7 +70,7 @@ The demo simulates usage statistics and tool events. It skips model requests, se
 
 ## Find a command
 
-In fullscreen chat, `/help` or `/h` opens a floating reference over the conversation. Scroll with the wheel, arrows or **PgUp/PgDn**. **Home/End** jump to the ends. Press **Esc**, **q** or **Enter** to close it, or click outside. The reference leaves the transcript unchanged. From the shell, `ben --help` groups commands and flags by topic. Redirected help and `NO_COLOR=1` use plain text.
+Press **F1** or click **(?)** in the header to open help. Ben keeps working behind it. If Ben needs approval, help closes so you can review the request. At the prompt, `/help` and `/h` also open help. Scroll with the wheel, arrows or **PgUp/PgDn**. **Home/End** jump to the ends. Press **Esc**, **q** or **Enter** to close it, or click outside. The reference leaves the transcript unchanged. From the shell, `ben --help` groups commands and flags by topic. Redirected help and `NO_COLOR=1` use plain text.
 
 Type `/` at the start of a prompt and keep typing to filter commands and available skills. Use **↑** and **↓** to select a match. **Tab** fills in the draft. Try typing `/t enable c` and pressing **Tab** to complete `/t enable codemode`.
 
@@ -147,7 +148,20 @@ Save and exit (in Vim, `:wq`) to return to the prompt. Press **Enter** in Ben wh
 
 ## While Ben works
 
-Type a follow-up and press **Enter** to queue it. Up to 16 prompts run in order. Slash and shell commands stay in the draft until you submit them at the idle prompt. Tool approvals have their own input.
+Press **Enter** to queue a follow-up for after the current turn. In fullscreen chat, press **Ctrl+R** instead to steer the running agent. For example, send “Focus on the parser, not the CLI” while a test runs.
+
+| While Ben works | Action |
+| --- | --- |
+| **Ctrl+R** with an empty draft | Send the most recently queued follow-up as steering. |
+| **Ctrl+P** | View pending messages without losing your draft. |
+| **↑/↓** in Queue | Select a message. Use **PgUp/PgDn** to read long messages. |
+| **Enter** or **Ctrl+R** in Queue | Send the selected follow-up as steering without changing your draft. |
+| **Ctrl+X** in Queue | Remove the selected message. |
+| **Esc** in Queue | Close the queue without stopping Ben. |
+
+Ben sends steering messages in order before the next model request, after the current batch of tools finishes. Steering doesn’t interrupt a running command. If the turn finishes first, steering runs ahead of regular follow-ups. A temporary **A + Enter** approval ends when Ben takes steering.
+
+Up to 16 messages can wait at once. Slash and shell commands stay in the draft until you submit them at the idle prompt. Approvals have their own input. Stopping a turn clears both kinds of pending messages.
 
 - An animated indicator shows activity and elapsed time. Ben shows **Thinking** when the provider signals a reasoning phase, **Writing** while text streams and the active tool name during execution. Set `BEN_NO_ANIMATION=1` to disable the spinner and shimmering highlights.
 - Bash commands appear in compact panels by default. Each panel follows up to 10 lines while the command runs. When it finishes, Ben dims the last three lines and shows a count of older lines. Failures keep a red status. Commands run in order.

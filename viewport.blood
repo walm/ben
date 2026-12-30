@@ -29,6 +29,8 @@ priv struct Screen {
     icons: bool = true,
     title: str = "",
     sidebar: Sidebar = Sidebar {},
+    help_open: bool = false,
+    help: HelpPane = HelpPane { width: 0, page: 0, x: 1, y: 1 },
     blocks: Vec<ScreenBlock> = [],
     turn_start: u64 = 0,
     writing: bool = false,
@@ -337,7 +339,8 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
         else { scroll_screen(mut s, up, 3) }
     } else if coords[0] == "0" && !asking {
         if y == 1 {
-            if x >= s.cols.saturating_sub(14) { s.sidebar.open = !s.sidebar.open }
+            if x >= s.cols.saturating_sub(5) { toggle_help(mut s) }
+            else if x >= s.cols.saturating_sub(12) && s.cols >= 18 { s.sidebar.open = !s.sidebar.open }
         } else if side {
             if y > 2 && y - 2 <= s.sidebar.shown { sidebar_click(mut s.sidebar, y - 2) }
             else { begin_drag(mut s, x, y) }
@@ -377,6 +380,7 @@ priv fn screen_key(mut s: Screen, key: str, latest: u64, asking: bool = false) -
     s.drag = .None
     s.feedback = ""
     if !asking {
+        if key == "help" { toggle_help(mut s); return true }
         if key == "copy" { latest_code(mut s); return true }
         if key == "tasks" { s.sidebar.open = !s.sidebar.open; return true }
         if key == "expand" { let _ = toggle_panel(mut s, latest); return true }

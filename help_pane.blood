@@ -77,70 +77,44 @@ priv fn help_key(mut p: HelpPane, key: str, mouse: bool) -> bool {
     false
 }
 
-priv fn floating_help(mut s: Screen) needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
-    let stdin = std.os.from_raw(0)
-    defer { let _ = std.os.into_raw(move stdin) }
-    let saved = std.sys.Tty.raw_mode(stdin)?
-    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
-    defer {
-        s.previous.clear()
-        let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?25h\x1b[?2004l")
+// Help shares the chat event loop. Never wait for terminal input here: the
+// supervisor must keep draining the worker and servicing tool requests.
+priv fn toggle_help(mut s: Screen) {
+    s.help_open = !s.help_open
+    s.drag = .None
+    s.feedback = ""
+    if s.help_open { s.help = help_layout(s.cols, s.rows, s.color) }
+    else { s.previous.clear() }
+}
+
+priv fn help_input(mut s: Screen, key: str) {
+    if key == "help" || help_key(mut s.help, key, s.mouse) { toggle_help(mut s) }
+}
+
+priv fn help_byte(mut s: Screen, b: u8) {
+    let key = match b {
+        3 | 4 | 10 | 13 | 113 => "esc"
+        106 => "B"
+        107 => "A"
+        32 => "6~"
+        _ => return
     }
-    std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h\x1b[?25l")?
-    let keys = KeyInput {}
-    let pane = HelpPane { width: 0, page: 0, x: 1, y: 1 }
-    let cols: u64 = 0
-    let rows: u64 = 0
-    let dirty = true
-    loop {
-        if keys.pos == keys.bytes.len() {
-            let size = std.sys.Tty.winsize(stdin)?
-            let w = if size.cols > 0 { size.cols.to_u64() } else { 80 }
-            let h = if size.rows > 0 { size.rows.to_u64() } else { 24 }
-            let out = ""
-            if w != cols || h != rows {
-                cols = w
-                rows = h
-                let next = help_layout(cols, rows, s.color)
-                let old_end = pane.lines.len().saturating_sub(pane.page)
-                let new_end = next.lines.len().saturating_sub(next.page)
-                next.top = pane.top * new_end / std.num.max(1, old_end)
-                pane = move next
-                // Repaint only on entry or resize. The previous frame
-                // excludes the submitted draft and its completion menu.
-                out.push("\x1b[H\x1b[J")
-                for i in 0..std.num.min(rows, s.previous.len()) {
-                    let row = screen_fit(s.previous[i], cols - 1, false, s.color)
-                    out.push("\x1b[${i + 1};1H${tint(row, "2", s.color)}")
-                }
-                dirty = true
-            }
-            if dirty {
-                let content = help_rows(pane, s.color)
-                for i in 0..content.len() {
-                    // Leave a gutter beside the frame. On narrow screens
-                    // clear the tiny fragments on either side completely.
-                    let row = pane.y + i
-                    if pane.x <= 5 { out.push("\x1b[$row;${pane.x}H\x1b[2K${content[i]}") }
-                    else { out.push("\x1b[$row;${pane.x - 1}H ${content[i]} ") }
-                }
-                std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
-                dirty = false
-            }
-            if !input_ready(180_000_000)? { continue }
-        }
-        let b = key_byte(mut keys)?
-        let key = match b {
-            3 | 4 | 10 | 13 | 113 => return
-            27 => key_escape(mut keys)?
-            106 => "B"
-            107 => "A"
-            32 => "6~"
-            _ => continue
-        }
-        if key == "200~" { let _ = key_paste(mut keys)?; continue }
-        let before = pane.top
-        if help_key(mut pane, key, s.mouse) { return }
-        dirty = dirty || before != pane.top
+    help_input(mut s, key)
+}
+
+priv fn overlay_help(mut s: Screen, mut out: str, resized: bool) {
+    if resized {
+        let next = help_layout(s.cols, s.rows, s.color)
+        let old_end = s.help.lines.len().saturating_sub(s.help.page)
+        let new_end = next.lines.len().saturating_sub(next.page)
+        next.top = s.help.top * new_end / std.num.max(1, old_end)
+        s.help = move next
+    }
+    let content = help_rows(s.help, s.color)
+    let x = s.help.x
+    for i in 0..content.len() {
+        let row = s.help.y + i
+        if x <= 5 { out.push("\x1b[$row;${x}H\x1b[2K${content[i]}") }
+        else { out.push("\x1b[$row;${x - 1}H ${content[i]} ") }
     }
 }

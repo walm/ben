@@ -174,9 +174,21 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
     }
     let activity = activity_text(p, ms)
     let info = if p.stopped { "  Interrupting…" }
+        else if f.view.open {
+            if queued_count(f) == 0 { "Esc close" }
+            else if can_promote(f, f.view.selected) { "Enter or Ctrl+R send now · Ctrl+X remove · Esc close" }
+            else { "Ctrl+X remove · Esc close" }
+        }
         else if !f.notice.is_empty() { "  ${f.notice}" }
-        else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
+        else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${queued_count(f)} queued" }
+        else if p.screen.enabled && queued_count(f) > 0 {
+            let steer = if f.steering.is_empty() { "" } else { " · ${f.steering.len()} steering" }
+            let promote = if foreground { " · Ctrl+B background" } else { "" }
+            "$activity · ${queued_count(f)} queued$steer · Ctrl+P view$promote · Esc stop"
+        }
         else if foreground { "$activity · ${ms / 1000}s · Ctrl+B background · Esc stop" }
+        else if f.can_steer && !f.draft.text.is_empty() { "$activity · ${ms / 1000}s · Enter queue · Ctrl+R steer" }
+        else if p.screen.enabled { "$activity · ${ms / 1000}s · Esc stop" }
         else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
@@ -196,7 +208,17 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
     let extra = draft.above + draft.below
     if p.screen.enabled {
         layout_note(mut p, std.num.max(8, width.saturating_sub(3)))
-        let footer = draft.body.clone()
+        let footer = ""
+        if f.view.open {
+            let lines = queue_rows(mut f, width, height.saturating_sub(6 + extra), p.screen.color)
+            for line in lines { footer.push("$line\r\n") }
+        }
+        footer.push(draft.body)
+        if !p.stopped && !f.view.open && !f.files.open && f.draft.text.is_empty()
+            && can_promote(f, queued_count(f).saturating_sub(1)) {
+            let hint = if width >= 38 { "Press Ctrl+R to send last queued now" } else { "Ctrl+R send last now" }
+            footer.push(tint(fit_row(hint, width.saturating_sub(2)), "2", p.screen.color))
+        }
         let menu = file_panel(f.files, width, height.saturating_sub(6 + extra), p.screen.color)
         for line in menu { footer.push("\r\n$line") }
         footer.push("\r\n$status\x1b[${menu.len() + 1 + draft.below}A\r\x1b[${draft.cursor}C")
@@ -412,6 +434,8 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
             leave_page(mut p)
             f.scroll = 0
             f.consent = ""
+            if p.screen.help_open { toggle_help(mut p.screen) }
+            f.view = QueueView {}
             f.approval = true
             f.blocked = p.screen.enabled
             p.screen.top = 0
@@ -487,6 +511,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         f.recent = if p.had_panels { std.mem.replace(mut p.scrollback, "") } else { "" }
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
         f.approval = false
+        f.view = QueueView {}
+        f.can_steer = false
         f.blocked = false
         f.allow_turn = false
         f.consent = ""
@@ -534,7 +560,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 finish_panels(mut p, mut f.panels, now, true)
                 p.stopped = true
                 f.approval = false
-                f.queue.clear()
+                clear_followups(mut f)
                 f.scroll = 0
                 deadline = now + 2500
             } else if action == "background" {
@@ -601,6 +627,11 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 return result.outcome
             }
             if !p.stopped {
+                if msg.kind == "steering" {
+                    send_steering(mut f, mut p.screen, mut child, o.markdown_width)?
+                    paint = 0
+                    continue
+                }
                 if msg.kind == "foreground" {
                     // A manual ! command is already user-directed. For tools,
                     // bind the start to the exact approved Bash source, once.
@@ -649,7 +680,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                         if key == "cancel" {
                             child.close_stdin()
                             p.stopped = true
-                            f.queue.clear()
+                            clear_followups(mut f)
                             deadline = now + 2500
                             break
                         }
@@ -683,6 +714,7 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     let saved = std.sys.Tty.raw_mode(stdin)?
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     let active = o.clone()
+    active.supervise_steering = o.fullscreen && kind is .Prompt && !o.demo
     active.supervise_bash = o.fullscreen && !o.demo && !o.read_only
     // User-invoked scripts are local and must never wake a provider.
     if !(kind is .Prompt) { active.fullscreen = false }
@@ -692,9 +724,10 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     active.mode = .Ask
     let child = start_turn(active, text, session, "", kind, submission)?
     let mode = if kind is .Prompt { approval_mode(o, text) } else { approval_mode(o) }
+    f.can_steer = active.supervise_steering
     f.screen.turn_start = f.screen.blocks.len()
     let result = drive_turn(mut o, mut session, mut f, mut child, stdin, saved, mode, kind, bg) catch {
-        e => { std.sys.PipeChild.abort(move child); f.queue.clear(); fail e }
+        e => { std.sys.PipeChild.abort(move child); clear_followups(mut f); fail e }
     }
     let info = std.sys.PipeChild.close(move child)?
     if info.status != std.sys.Exit.Code(0) { return problem("Turn failed. ${clipped(info.stderr, 500)}") }

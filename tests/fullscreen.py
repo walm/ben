@@ -58,7 +58,7 @@ class FullscreenTest(unittest.TestCase):
         self.tmux("new-session", "-d", "-x", "110", "-y", "35", "-c", fixture["cwd"],
                   "/bin/sh", "-c", script)
         self.addCleanup(self.tmux, "kill-server", check=False)
-        self.wait("Ben", "Ctrl+T Tasks", "fake" if "--demo" in fixture["args"] else "fixture-model")
+        self.wait("Ben", "Tasks", "(?)", "fake" if "--demo" in fixture["args"] else "fixture-model")
         self.assertEqual(self.flags("alternate_on", "bracket_paste_flag"), "11")
 
     def flags(self, *names):
@@ -162,7 +162,7 @@ class FullscreenTest(unittest.TestCase):
         for width in (110, 50):
             self.tmux("resize-window", "-x", str(width), "-y", "35")
             view = self.wait("✦ Ben", "╭─ json", "╭─ ts", "╰─  ⧉", "Demo complete.",
-                             "Done in", "Ctrl+Y", "Ctrl+T Tasks")
+                             "Done in", "Tasks", "(?)", absent=("Ctrl+Y copy code",))
             self.assertEqual(view.count("⧉"), 4)
             self.assertEqual(view.count("╰─  ⧉"), 2)
             self.assertRegex(view, r"❯ You   code *\n  ⧉  \d\d:\d\d\n")
@@ -170,6 +170,28 @@ class FullscreenTest(unittest.TestCase):
         self.assertEqual(self.flags("mouse_all_flag", "mouse_sgr_flag"), "11")
         self.quit()
         self.assertEqual(self.flags("mouse_button_flag", "mouse_all_flag"), "00")
+
+    def test_minimal_header_and_help_preserve_the_draft(self):
+        self.start(color=False)
+        self.send("command\r")
+        self.wait("Demo complete.", "tok/s")
+        self.send("my draft")
+        view = self.wait("my draft")
+        header = view.splitlines()[0]
+        self.assertIn("(?)", header)
+        for hint in ("Ctrl+O toggle", "PgUp/Dn scroll", "/h help", "Ctrl+T Tasks"):
+            self.assertNotIn(hint, view)
+        x = header.index("?") + 1
+        self.send(f"\x1b[<0;{x};1M\x1b[<0;{x};1m")
+        self.wait("Ben help", "Esc close")
+        self.send("\x1b[200~ignored\x1b[201~\x1bOP")
+        self.assertEqual(self.wait("my draft", absent=("Ben help",)), view)
+        self.send("\x1b[11~")
+        self.wait("Ben help")
+        self.send("\x1b")
+        self.wait("my draft", absent=("Ben help",))
+        self.send("\x15")
+        self.quit()
 
     def test_composer_wraps_scrolls_and_edits_visual_rows(self):
         self.start(color=False)
