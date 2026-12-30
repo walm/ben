@@ -27,6 +27,25 @@ test "selection isolates task output, ignores modifier clicks and never copies a
     assert s.copy.is_empty() && s.drag.is_none()
 }
 
+test "pointer motion redraws only when the hovered copy target changes" {
+    let s = Screen { enabled: true, mouse: true, color: true, feedback: "Copied",
+        buttons: [CopyButton { row: 3, col: 2, width: 3, block: 0, snippet: .None }] }
+    assert !hover_changed(mut s, "<35;21;2M")
+    assert hover_changed(mut s, "<35;3;3M")
+    assert !hover_changed(mut s, "<35;4;3M")
+    assert hover_changed(mut s, "<35;5;3M")
+    assert !hover_changed(mut s, "<35;3;3M", true)
+    assert s.feedback == "Copied" && s.copy.is_empty()
+}
+
+test "an unfinished code fence gets a copy footer without changing its source" {
+    let md = Markdown { collect: true, width: 48 }
+    let text = md_feed(mut md, "~~~sh\necho 'test'")
+    text.push(md_finish(mut md))
+    assert md.snippets.len() == 1 && md.snippets[0].text == "echo 'test'"
+    assert text[md.snippets[0].offset..] == "╰─\n"
+}
+
 test "rendered code keeps its style across soft wraps and resets afterward" {
     let b = ScreenBlock { kind: "ben", body: "\x1b[32mabcdefghi\x1b[0m\nplain" }
     index_block(mut b, 4)

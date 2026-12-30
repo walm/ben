@@ -187,7 +187,8 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
     let side = if !s.sidebar.open { 0u64 } else if width < 78 { width } else { std.num.min(width / 3, 48) }
     s.width = if side == 0 { width } else { width.saturating_sub(side + 3) }
     let right = if side > 0 { sidebar_rows(mut s.sidebar, jobs, side, s.page, s.color) } else { [] }
-    let lines = if s.width > 0 { screen_transcript(mut s, history, jobs, ms, animate, asking) } else { [] }
+    let lines = if s.width > 0 { screen_transcript(mut s, history, jobs, ms, animate, asking) }
+        else { s.buttons.clear(); [] }
     let frame: Vec<str> = []
     if head > 0 { frame.push(screen_fit(screen_header(s, width), width, false, s.color)) }
     let height = if asking { std.num.min(s.page, s.total) } else { s.page }

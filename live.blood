@@ -510,7 +510,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     f.consent = ""
                 }
             }
-            let action = poll_keys(mut f, mut p.mode, mut p.screen, bg)?
+            let (action, dirty) = poll_keys(mut f, mut p.mode, mut p.screen, bg)?
             if p.asking && !action.is_empty() {
                 p.screen.following = true
                 let decision = approval_decision(action, p.state.markdown.color)
@@ -547,7 +547,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
             } else if !action.is_empty() {
                 grant_action(mut p, o, bg, mut child, action == "allow")?
             }
-            paint = 0
+            if dirty { paint = 0 }
         }
         let busy = false
         if current.is_some() {
@@ -637,7 +637,8 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     }
                     let automatic = auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))
                     while input_ready(0)? {
-                        if poll_keys(mut f, mut p.mode, mut p.screen, bg)? == "cancel" {
+                        let (key, _) = poll_keys(mut f, mut p.mode, mut p.screen, bg)?
+                        if key == "cancel" {
                             child.close_stdin()
                             p.stopped = true
                             f.queue.clear()

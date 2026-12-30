@@ -295,13 +295,9 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
     let x = std.num.parse_u64(coords[1]) ?? return
     let y = std.num.parse_u64(coords[2]) ?? return
     if asking { s.drag = .None }
-    if coords[0] == "35" {
-        if !asking && seq.ends_with("M") {
-            s.pointer_x = x
-            s.pointer_y = y
-        }
-        return
-    }
+    s.pointer_x = x
+    s.pointer_y = y
+    if coords[0] == "35" { return }
     if seq.ends_with("m") || coords[0] == "32" {
         if coords[0] == "0" || coords[0] == "32" { update_drag(mut s, x, y, seq.ends_with("m")) }
         return
@@ -335,6 +331,19 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
             begin_drag(mut s, x, y, panel)
         }
     }
+}
+
+// Plain pointer motion can be much more frequent than typing. Repaint
+// only on entering or leaving a control, even with multiple events per read.
+priv fn hover_changed(mut s: Screen, seq: str, asking: bool = false) -> bool {
+    let x = s.pointer_x
+    let y = s.pointer_y
+    screen_mouse(mut s, seq, asking)
+    if asking || !s.color || s.drag.is_some() { return false }
+    for hit in s.buttons {
+        if over_copy(hit, x, y) != over_copy(hit, s.pointer_x, s.pointer_y) { return true }
+    }
+    false
 }
 
 priv fn screen_key(mut s: Screen, key: str, latest: u64, asking: bool = false) -> bool {

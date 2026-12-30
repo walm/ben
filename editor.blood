@@ -295,37 +295,46 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
         if !ui.screen.enabled { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("${rewind}\r\x1b[J$final") }
     }
     defer release_expand(mut expand)
+    let dirty = true
     loop {
         if keys.pos == keys.bytes.len() {
             if (try std.sys.Tty.winsize(stdin)) is .Ok(s) {
+                if cols != s.cols.to_u64() || rows != s.rows.to_u64() { dirty = true }
                 if s.cols > 0 { cols = s.cols.to_u64() }
                 if s.rows > 0 { rows = s.rows.to_u64() }
             }
-            refresh_files(mut files, c)
-            let limit = if ui.screen.enabled { std.num.max(1, rows.saturating_sub(3)) } else { rows }
-            let (frame, next) = c.paint_input(prompt, ui, picker, cols, limit, files, expand)
             if ui.screen.enabled {
-                let _ = refresh_background(bg, mut ui.screen.sidebar)
+                if refresh_background(bg, mut ui.screen.sidebar) { dirty = true }
                 if has_notification(ui.screen.sidebar) { return .Some("") }
-                paint_screen(mut ui.screen, panels, [], cols, rows, frame)?
+            }
+            if dirty {
+                refresh_files(mut files, c)
+                let limit = if ui.screen.enabled { std.num.max(1, rows.saturating_sub(3)) } else { rows }
+                let (frame, next) = c.paint_input(prompt, ui, picker, cols, limit, files, expand)
+                if ui.screen.enabled { paint_screen(mut ui.screen, panels, [], cols, rows, frame)? }
+                else {
+                    let query = if c.text.is_empty() && !files.open { probe_expand(mut expand, cols, rows) } else { "" }
+                    std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame$query")?
+                    rewind = move next
+                }
+                dirty = false
+            }
+            if ui.screen.enabled {
                 let active = active_background(ui.screen.sidebar) > 0
-                let redraw = false
                 while !input_ready(if active { 65_000_000 } else { 180_000_000 })? {
-                    if active && refresh_background(bg, mut ui.screen.sidebar) { redraw = true; break }
+                    if active && refresh_background(bg, mut ui.screen.sidebar) { dirty = true; break }
                     if (try std.sys.Tty.winsize(stdin)) is .Ok(s) {
                         if (s.cols > 0 && s.cols.to_u64() != cols) || (s.rows > 0 && s.rows.to_u64() != rows) {
-                            redraw = true
+                            dirty = true
                             break
                         }
                     }
                 }
-                if redraw { continue }
-            } else {
-                let query = if c.text.is_empty() && !files.open { probe_expand(mut expand, cols, rows) } else { "" }
-                std.sys.Stdio.write_err_bytes_no_sigpipe("$rewind$frame$query")?
-                rewind = move next
+                if dirty { continue }
             }
         }
+        let prior = dirty
+        dirty = true
         let b = key_byte(mut keys)?
         if b != 27 {
             release_expand(mut expand)
@@ -377,6 +386,10 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = key_escape(mut keys)?
+                if ui.screen.enabled && seq.starts_with("<35;") {
+                    dirty = hover_changed(mut ui.screen, seq) || prior
+                    continue
+                }
                 let menu = files.open || (!picker.hidden && c.text.starts_with("/") && c.at == c.text.len())
                 let menu_key = seq == "A" || seq == "B" || seq == "esc"
                 if !(menu && menu_key) && input_screen(mut ui.screen, seq, panels.latest) { continue }
@@ -504,13 +517,16 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
 
 // Never block on an incomplete escape, UTF-8 scalar or paste while a model
 // is running. Keep the unconsumed suffix across ticks.
-priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, bg: Background) -> str needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    if input_ready(0)? && std.sys.Stdio.read_in_max(mut f.pending, 4096)? == 0 { return "cancel" }
-    if f.pending.len() > INPUT_BYTES + 16 { return "cancel" }
+priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, bg: Background) -> (str, bool) needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if input_ready(0)? && std.sys.Stdio.read_in_max(mut f.pending, 4096)? == 0 { return ("cancel", true) }
+    if f.pending.len() > INPUT_BYTES + 16 { return ("cancel", true) }
     let i: u64 = 0
     let response = ""
     let promote = false
+    let dirty = false
     while i < f.pending.len() {
+        let prior = dirty
+        dirty = true
         let buf = f.pending.view_of()
         if f.pasting {
             let end = "\x1b[201~"
@@ -566,6 +582,10 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
             }
             _ => continue
         }
+        if screen.enabled && key.starts_with("<35;") {
+            dirty = hover_changed(mut screen, key, f.approval) || prior
+            continue
+        }
         let menu = !f.approval && f.files.open && (key == "A" || key == "B" || key == "esc")
         if !menu && input_screen(mut screen, key, f.panels.latest, f.approval) { continue }
         if key == "shift-tab" {
@@ -588,9 +608,9 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen, 
         suffix.push_bytes(f.pending.view_of()[i..])
         f.pending = move suffix
     }
-    if !f.approval { refresh_files(mut f.files, f.draft) }
-    if promote && response.is_empty() { return "background" }
-    response
+    if dirty && !f.approval { refresh_files(mut f.files, f.draft) }
+    if promote && response.is_empty() { return ("background", true) }
+    (move response, dirty)
 }
 
 priv fn draft_row(f: Followups, width: u64) -> (str, u64) {
