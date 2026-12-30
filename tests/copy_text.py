@@ -144,6 +144,26 @@ class CopyTest(unittest.TestCase):
         self.click_copy(SOURCE)
         self.quit()
 
+    def test_repeated_restarts_keep_the_typed_skill_command_and_reply(self):
+        prompt = "/review @src/main.blood"
+        self.start(history=True, prompt=prompt.encode())
+        self.click_copy(prompt, prompt=True)
+        path, = self.provider.parent.rglob("transcript.json")
+        before = path.read_bytes()
+        user, reply = json.loads(before)
+        self.assertNotEqual(user["content"], prompt)
+        self.assertEqual(user["original_prompt"], prompt)
+        for _ in range(2):
+            frame = self.send(b"\x15/restart\r")
+            self.assertIn(b"Resumed 2 messages", frame)
+            self.rows.clear()
+            self.update_rows(frame)
+            self.send(b"draft")
+            self.click_copy(prompt, prompt=True)
+            self.click_copy(reply["content"])
+            self.assertEqual(path.read_bytes(), before)
+        self.quit()
+
     def test_streamed_reply_and_earlier_replies_after_resume_copy_raw_markdown(self):
         self.start(history=True)
         self.click_copy(SOURCE)
