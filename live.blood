@@ -281,14 +281,12 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
     p.command_shown = p.jobs[0].name == "bash"
     let jobs = std.mem.replace(mut p.jobs, [])
     for job in move jobs {
-        let hidden = row_count(job).saturating_sub(FINISHED_ROWS)
-        let kind = if job.prose { "note" } else { "command" }
-        if p.screen.enabled { save_task(mut p.screen.sidebar, job) }
-        let text = finish_panel(mut history, move job, width, p.state.markdown.color, ms)
         if p.screen.enabled {
-            screen_add(mut p.screen, kind, text, if hidden > 0 { history.latest } else { 0 })
+            screen_job(mut p.screen, mut history, move job, width)
             continue
         }
+        let hidden = row_count(job).saturating_sub(FINISHED_ROWS)
+        let text = finish_panel(mut history, move job, width, p.state.markdown.color, ms)
         if hidden > 0 { mark_panel(mut p.expand, history.latest, hidden, width) }
         render_live(mut p, text)
     }
@@ -452,9 +450,11 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         f.consent = ""
         f.scroll = 0
     }
-    for i in session.messages.len().saturating_sub(40)..session.messages.len() {
-        let m = session.messages[i]
-        if m.role != "tool" { remember_output(mut p, "${m.role} · ${m.content}\n") }
+    if !p.screen.enabled {
+        for i in session.messages.len().saturating_sub(40)..session.messages.len() {
+            let m = session.messages[i]
+            if m.role != "tool" { remember_output(mut p, "${m.role} · ${m.content}\n") }
+        }
     }
     let timer = std.time.Timer.start()
     let paint: u64 = if p.screen.enabled { 0 } else { 160 }

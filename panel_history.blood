@@ -7,6 +7,11 @@ priv struct PanelHistory {
     items: Vec<CommandPanel> = [],
 }
 
+priv fn retain_panel(mut history: PanelHistory, move job: CommandPanel) {
+    if history.items.len() >= 8 { let _ = history.items.try_remove(0) }
+    history.items.push(move job)
+}
+
 priv fn finish_panel(mut history: PanelHistory, move job: CommandPanel, width: u64, color: bool, ms: u64) -> str {
     if row_count(job) > FINISHED_ROWS {
         history.latest += 1
@@ -16,10 +21,7 @@ priv fn finish_panel(mut history: PanelHistory, move job: CommandPanel, width: u
     let text = "${std.text.join(rows, "\n")}\n"
     // A worker's full review path must stay accessible even in a narrow terminal.
     if !job.worktree.is_empty() { text.push("  ${job.worktree}\n") }
-    if job.number > 0 {
-        if history.items.len() >= 8 { let _ = history.items.try_remove(0) }
-        history.items.push(move job)
-    }
+    if job.number > 0 { retain_panel(mut history, move job) }
     text
 }
 

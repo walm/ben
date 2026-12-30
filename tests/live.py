@@ -322,6 +322,20 @@ class LiveTest(unittest.TestCase):
         self.assertFalse((self.root / "requests.jsonl").exists())
         self.quit_chat()
 
+    def test_allow_prompt_spans_code_tools_and_resets_before_next_script(self):
+        self.send(b"/tools enable codemode\r", b"fixture-model", new_prompt=True)
+        script = (b'/code await tools.bash({command:"echo first"}); '
+                  b'await tools.write({path:"a",content:"changed"}); return "finished"\r')
+        self.send(script, b"Allow once?")
+        result = plain(self.send(b"a\r", b"fixture-model", new_prompt=True))
+        self.assertIn("Allowed all for this prompt", result)
+        self.assertIn("finished", result)
+        self.assertEqual((self.root / "a").read_text(), "changed")
+        self.send(b'/code await tools.write({path:"a",content:"next"})\r', b"Allow once?")
+        self.send(b"\r", b"fixture-model", new_prompt=True)
+        self.assertEqual((self.root / "a").read_text(), "changed")
+        self.quit_chat()
+
     def test_expand_replays_numbered_panels_across_turns_without_rerunning(self):
         self.send(b"/verbose on\r", b"fixture-model", new_prompt=True)
         for number, name in enumerate(("alpha", "beta"), start=1):

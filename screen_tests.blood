@@ -1,0 +1,91 @@
+namespace ben
+
+test "fullscreen layout measures graphemes and skips styling" {
+    let b = ScreenBlock { kind: "ben", body: "${tint("猫", "1", true)}ab👩‍💻\n\nend" }
+    index_block(mut b, 4)
+    assert b.lines.len() == 4
+    assert block_line(b, 0) == "\x1b[1m猫\x1b[0mab"
+    assert block_line(b, 1) == "👩‍💻"
+    assert block_line(b, 2).is_empty()
+    assert block_line(b, 3) == "end"
+    index_block(mut b, 6)
+    assert b.lines.len() == 3 && block_line(b, 0).ends_with("ab👩‍💻")
+    assert screen_fit("abc猫", 4, true, false) == "abc "
+}
+
+test "incremental Markdown reindexes the tail and can retract a preview" {
+    let s = Screen {}
+    screen_delta(mut s, "first\nsecond")
+    let _ = index_screen(mut s, PanelHistory {}, 5)
+    screen_delta(mut s, " line\nEnglish")
+    let _ = index_screen(mut s, PanelHistory {}, 5)
+    assert block_line(s.blocks[0], 3) == "d lin"
+    screen_delta(mut s, "\r\x1b[2KTable\n")
+    let _ = index_screen(mut s, PanelHistory {}, 5)
+    assert !s.blocks[0].body.contains("English")
+    assert !s.blocks[0].body.contains("\x1b")
+    assert s.blocks[0].body.ends_with("line\nTable\n")
+    assert s.blocks.len() == 1
+}
+
+test "toggle a wide command without losing the reply or accepting terminal controls" {
+    let s = Screen { page: 8, width: 35, cols: 36, mouse: true, enabled: true }
+    let history = PanelHistory {}
+    let job = CommandPanel { title: "show" }
+    command_output(mut job, "01234567890123456789012345678901234567890\x1b[2Jend")
+    complete_panel(mut job, 100, "")
+    screen_job(mut s, mut history, move job, 32)
+    screen_add(mut s, "ben", "after")
+    let _ = screen_transcript(mut s, history, [], 0, false, false)
+    assert s.blocks[0].body.contains("[wide output]")
+    assert screen_key(mut s, "<0;3;3M", 1)
+    assert screen_key(mut s, "<0;3;3m", 1)
+    let _ = screen_transcript(mut s, history, [], 0, false, false)
+    assert s.blocks[0].expanded && s.blocks[0].body.contains("�[2Jend")
+    assert s.blocks[1].body.ends_with("after")
+    assert screen_key(mut s, "expand", 1)
+    assert !s.blocks[0].expanded && s.blocks.len() == 2
+}
+
+test "expired panels keep the summary but release the action and expanded text" {
+    let s = Screen { page: 10 }
+    let history = PanelHistory {}
+    for i in 0..9 {
+        let job = CommandPanel { title: "test $i" }
+        command_output(mut job, "early output\nsecond\nthird\nlast\n")
+        complete_panel(mut job, 200, "")
+        screen_job(mut s, mut history, move job, 60)
+        if i == 0 {
+            assert toggle_panel(mut s, 1)
+            let _ = index_screen(mut s, history, 60)
+            assert s.blocks[0].body.contains("early output")
+        }
+    }
+    let _ = index_screen(mut s, history, 60)
+    assert s.blocks[0].body.contains("last") && s.blocks[0].body.contains("Done in")
+    assert !s.blocks[0].body.contains("early output") && !s.blocks[0].body.contains("/expand")
+    assert !toggle_panel(mut s, 1) && toggle_panel(mut s, 2)
+}
+
+test "scrolling while approving stays inside the active request" {
+    let s = Screen { page: 3, width: 60, following: false }
+    screen_add(mut s, "info", "prior request")
+    screen_add(mut s, "approval", "new request\nfirst\nsecond\nthird\nlast")
+    let start = screen_transcript(mut s, PanelHistory {}, [], 0, false, true)
+    assert start[0] == "new request"
+    scroll_screen(mut s, false, 99)
+    let end = screen_transcript(mut s, PanelHistory {}, [], 0, false, true)
+    assert end[2] == "last"
+    scroll_screen(mut s, true, 99)
+    let back = screen_transcript(mut s, PanelHistory {}, [], 0, false, true)
+    assert back[0] == "new request"
+}
+
+test "active highlights respect animation and color preferences" {
+    assert shimmer("Writing", 0, false) == "Writing"
+    assert shimmer("Writing", 0, true) != shimmer("Writing", 300, true)
+    let s = Screen { color: false, page: 12, width: 60 }
+    screen_delta(mut s, "Hello")
+    let rows = screen_transcript(mut s, PanelHistory {}, [], 200, true, false)
+    assert !std.text.join(rows, "\n").contains("\x1b")
+}

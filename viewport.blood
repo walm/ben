@@ -5,8 +5,10 @@ namespace ben
 priv struct ScreenBlock {
     kind: str,
     body: str,
+    snapshot: str = "",
     number: u64 = 0,
     expanded: bool = false,
+    appended: bool = false,
     width: u64 = 0,
     start: u64 = 0,
     lines: Vec<u64> = [],
@@ -49,12 +51,18 @@ priv fn after_sgr(text: str, from: u64) -> u64 {
 }
 
 priv fn index_block(mut b: ScreenBlock, width: u64) {
-    if b.width == width && !b.lines.is_empty() { return }
-    b.width = width
-    b.lines.clear()
-    b.lines.push(0)
-    let cells: u64 = 0
     let i: u64 = 0
+    if b.width == width && !b.lines.is_empty() {
+        if !b.appended { return }
+        // Only the last row can change when more Markdown arrives.
+        i = b.lines[b.lines.len() - 1]
+    } else {
+        b.width = width
+        b.lines.clear()
+        b.lines.push(0)
+    }
+    b.appended = false
+    let cells: u64 = 0
     while i < b.body.len() {
         let c = b.body.byte(i)
         if c == 27 { i = after_sgr(b.body, i); continue }
@@ -96,7 +104,8 @@ priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
     if kind == "ben" { body = "${tint("✦ Ben", "1;36", s.color)}\n$body" }
     else if kind == "user" { body = "❯ You   $body" }
     else if kind == "error" { body = "${tint("! Error", "1;31", s.color)}  $body" }
-    s.blocks.push(ScreenBlock { kind: kind.clone(), body, number })
+    let snapshot = if number == 0 { "" } else { body.clone() }
+    s.blocks.push(ScreenBlock { kind: kind.clone(), body, number, snapshot })
 }
 
 // live_markdown may retract the current one-line preview, e.g. when a
@@ -113,20 +122,45 @@ priv fn screen_delta(mut s: Screen, piece: str) {
     if clean.starts_with(reset) {
         let pos = s.blocks[i].body.rfind("\n") ?? 0
         s.blocks[i].body = s.blocks[i].body[..pos + 1].clone()
+        s.blocks[i].width = 0
         clean = clean[reset.len()..].clone()
     }
     s.blocks[i].body.push(clean)
-    s.blocks[i].width = 0
+    s.blocks[i].appended = true
+}
+
+priv fn job_heading(job: CommandPanel, width: u64, color: bool) -> str {
+    let (label, style) = match job.name {
+        "Thinking" => ("◇ Thinking", "35")
+        "bash" => ("$ Bash", "36")
+        "subagent" => ("↳ Subagent", "1;94")
+        _ => ("› ${job.name}", "36")
+    }
+    let lead = tint(fit_row(label, width), style, color)
+    let room = width.saturating_sub(std.text.str_width(label) + 2)
+    if job.title.is_empty() || room < 2 { return lead }
+    let title = tint(fit_row(job.title, room), "2", color && !job.status.is_empty())
+    "$lead  $title"
 }
 
 priv fn panel_body(job: CommandPanel, expanded: bool, width: u64, color: bool) -> str {
     let rows = command_panel(job, width, FINISHED_ROWS + 3, color, 0)
-    if rows.len() < 3 || job.number == 0 { return std.text.join(rows, "\n") }
+    rows[0] = job_heading(job, width, color)
     let count = row_count(job)
-    let label = if expanded { "▾ [$count lines expanded]" }
-        else { "▸ ${collapsed_label(count - FINISHED_ROWS, 0, width)}" }
-    let hint = if std.text.str_width(label) + 12 <= width { "  /expand ${job.number}" } else { "" }
-    rows[1] = tint(fit_row("$label$hint", width), "36", color)
+    let hidden = count.saturating_sub(FINISHED_ROWS)
+    if job.number > 0 {
+        let unit = if count == 1 { "line" } else { "lines" }
+        let label = if expanded { "▾ [$count $unit expanded]" }
+            else if hidden == 0 { "▸ [wide output]" }
+            else if hidden == 1 { "▸ [1 line collapsed]" }
+            else { "▸ [$hidden lines collapsed]" }
+        let hint = if std.text.str_width(label) + 12 <= width { "  /expand ${job.number}" } else { "" }
+        let action = tint(fit_row("$label$hint", width), "36", color)
+        if hidden == 0 && !expanded { rows[0].push("\n$action") }
+        else { rows[1] = move action }
+    } else if hidden > 0 {
+        rows[1] = tint(fit_row("  … $hidden earlier lines", width), "2", color)
+    }
     let body = if expanded {
         let full = expanded_panel(job, color)
         let skip = full.find("\n") ?? full.len()
@@ -134,6 +168,24 @@ priv fn panel_body(job: CommandPanel, expanded: bool, width: u64, color: bool) -
     } else { std.text.join(rows, "\n") }
     if !expanded && !job.worktree.is_empty() { body.push("\n  ${job.worktree}") }
     body
+}
+
+priv fn screen_job(mut s: Screen, mut history: PanelHistory, move job: CommandPanel, width: u64) {
+    save_task(mut s.sidebar, job)
+    let keep = row_count(job) > FINISHED_ROWS
+    if !keep {
+        // One long log line can hide just as much text as a long command.
+        for i in 0..row_count(job) {
+            if std.text.str_width(command_row(job, i).replace("\t", "  ")) + 2 > width { keep = true; break }
+        }
+    }
+    let snapshot = panel_body(job, false, width, s.color)
+    if keep {
+        history.latest += 1
+        job.number = history.latest
+    }
+    screen_add(mut s, if job.prose { "note" } else { "command" }, snapshot, job.number)
+    if keep { retain_panel(mut history, move job) }
 }
 
 priv fn index_screen(mut s: Screen, panels: PanelHistory, width: u64) -> u64 {
@@ -145,10 +197,7 @@ priv fn index_screen(mut s: Screen, panels: PanelHistory, width: u64) -> u64 {
             if expired {
                 s.blocks[i].number = 0
                 s.blocks[i].expanded = false
-                // Keep the summary, remove its now-stale action.
-                let body = s.blocks[i].body
-                let head = body.find("\n") ?? body.len()
-                s.blocks[i].body = "${body[..head]}\n${tint("  Output expired", "2", s.color)}"
+                s.blocks[i].body = std.mem.replace(mut s.blocks[i].snapshot, "")
                 s.blocks[i].width = 0
             } else if s.blocks[i].width != width {
                 for job in panels.items {

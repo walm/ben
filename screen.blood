@@ -67,11 +67,11 @@ priv fn screen_header(s: Screen, width: u64) -> str {
     "$name$left${std.text.repeat(" ", room - std.text.str_width(title))}$right"
 }
 
-priv fn screen_rule(s: Screen, width: u64, expandable: bool) -> str {
+priv fn screen_rule(s: Screen, width: u64, latest: u64) -> str {
     let gap = s.total.saturating_sub(s.top + s.page)
     let labels: Vec<str> = []
     if gap > 0 { labels.push("↓ $gap below · Esc follow") }
-    if expandable { labels.push("Ctrl+O toggle") }
+    if latest > 0 { labels.push("Ctrl+O toggle #$latest") }
     if s.sidebar.open { labels.push("Esc close tasks") }
     else if s.total > s.page { labels.push("PgUp/Dn scroll") }
     if gap == 0 && !s.sidebar.open { labels.push("/h help · /q quit") }
@@ -99,6 +99,7 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
     let live: Vec<str> = []
     for job in jobs {
         let lines = command_panel(job, width, COMMAND_ROWS + 3, s.color, ms)
+        lines[0] = job_heading(job, width, s.color)
         for i in 0..lines.len() {
             if animate && s.color && job.status.is_empty() && i + 1 == lines.len() {
                 let elapsed = command_time(ms.saturating_sub(job.started))
@@ -124,7 +125,10 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
         if bottom < s.top { continue }
         for y in std.num.max(s.top, b.start)..std.num.min(stop, bottom + 1) {
             let at = y - b.start
-            let row = if y == bottom { "" } else { screen_message_row(b, at, s.width, s.color) }
+            let writing = s.writing && b.kind == "ben" && bottom + 1 == end && at == 0
+            let row = if y == bottom { "" }
+                else if writing && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
+                else { screen_message_row(b, at, s.width, s.color) }
             out.push(move row)
             s.targets.push(if at < 2 { b.number } else { 0 })
         }
@@ -170,7 +174,10 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
             let range = "$first–${first + s.page - 1}/${request.lines.len()}"
             frame.push(tint(fit_row("  PgUp/Dn review · $range", width), "33", s.color))
         }
-    } else if head > 1 { frame.push(screen_fit(screen_rule(s, width, !history.items.is_empty()), width, false, s.color)) }
+    } else if head > 1 {
+        let latest = if history.items.is_empty() { 0u64 } else { history.latest }
+        frame.push(screen_fit(screen_rule(s, width, latest), width, false, s.color))
+    }
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
     for i in 0..frame.len() {
         if !resized && i < s.previous.len() && frame[i] == s.previous[i] { continue }
