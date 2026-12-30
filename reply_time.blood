@@ -1,0 +1,30 @@
+namespace ben
+
+// Persist Unix seconds and look up the local offset at the original instant,
+// including any daylight saving change since a conversation was saved.
+priv fn reply_time(seconds: u64) -> str needs { std.sys.Clock } {
+    // Older transcripts have no timestamp. Edited ones may be out of range.
+    if seconds == 0 || seconds > std.i64.MAX.to_u64() / 1_000_000_000 { return "" }
+    let instant = std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000 }
+    let local = std.time.local(instant) ?? return std.time.format_civil(std.time.utc(instant), "%H:%M UTC")
+    std.time.format_civil(local, "%H:%M")
+}
+
+priv layer ReplyClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn sleep(_d: std.time.Duration) {}
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        if t.ns >= 86_400_000_000_000 { fail std.sys.io(.Invalid, "") }
+        19_800
+    }
+}
+
+test "reply times use the saved instant, label UTC fallback and omit missing or invalid values" {
+    provide { ReplyClock } {
+        assert reply_time(0).is_empty() && reply_time(std.u64.MAX).is_empty()
+        assert reply_time(1) == "05:30"
+        assert reply_time(86_399) == "05:29"
+        assert reply_time(86_461) == "00:01 UTC"
+    }
+}
