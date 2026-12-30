@@ -11,6 +11,7 @@ On an interactive terminal, Ben keeps your draft and status bar at the bottom of
 | **PgUp/PgDn** or **Shift+↑/↓** | Scroll the conversation by page. Use the mouse wheel for smaller steps. |
 | **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
 | **Ctrl+O** | Expand or collapse the latest saved panel in place. |
+| **Ctrl+B** | Move a running Bash command to Tasks and keep chatting. |
 | **Ctrl+T** or `/tasks` | Open or close Tasks. You can also click **Tasks** in the header. |
 | **Ctrl+X** in Tasks | Stop the selected background command and its process group. |
 | **Esc** in Tasks | Close the sidebar and return to the conversation. |
@@ -21,6 +22,8 @@ Use `ben --inline` for the original scrolling interface. It keeps output in term
 
 ## Background commands
 
+If a foreground command is taking longer than expected, press **Ctrl+B** when you see the shortcut in the status bar. Ben moves the same process into **Tasks**, keeps its earlier output and leaves your draft and queued prompts intact. The shortcut works for `!command`, Bash calls in `/code` and commands the agent runs. In tmux with its default prefix, press **Ctrl+B** twice to send the shortcut to Ben.
+
 Use `/bg` in fullscreen chat to start a local command and keep typing. Try this from any directory.
 
 ```text
@@ -29,13 +32,13 @@ Use `/bg` in fullscreen chat to start a local command and keep typing. Try this 
 
 Ben opens **Tasks** and selects the new job. Its output includes both standard output and errors. The header shows how many background commands are running. Close Tasks with **Esc** and come back with **Ctrl+T**. Select a command with **↑/↓** or a click, then press **Ctrl+X** to stop it immediately. This leaves your draft, other tasks and the current conversation intact.
 
-You can run up to eight background commands at a time. Use non-interactive commands and leave off the trailing `&`. Ben supplies no terminal input to them. Background commands continue while you chat, read help or edit a prompt externally. Quitting Ben stops all remaining jobs. Read-only, inline and demo sessions disable `/bg`.
+You can run up to eight background commands at a time. When all eight slots are full, **Ctrl+B** leaves the command in the foreground. Stop a task and try again. Use non-interactive commands and leave off the trailing `&`. Ben supplies no terminal input to them. Background commands continue while you chat, read help or edit a prompt externally. Quitting Ben stops all remaining jobs. Background commands require fullscreen chat with Bash enabled.
 
 ### Let the agent run a task
 
 Try asking “Run the test suite in the background. When it finishes, check the log and explain any failures.” Look for **Background Bash** on the approval screen. The agent gets a task number immediately and can continue working. When the task exits or you stop it, Ben sends a status notification to the agent as soon as the current turn and any open dialog finish. The agent can then ask for the [task output](tools.md#background-tools). The notification starts a model turn that can use tokens and the session’s usual permissions.
 
-Commands you start with `/bg` stay local. They never trigger a model call and the agent’s task tool cannot read their logs. Switching conversations with `/new` or `/resume` stops jobs started by the previous agent and drops its saved logs. Your own running commands remain in Tasks.
+When you press **Ctrl+B** on an agent command, the agent receives the task number and gets the same completion notification. Commands you start with `/bg`, `!` or `/code` stay local. They never trigger a model call and the agent’s task tool cannot read their logs. Switching conversations with `/new` or `/resume` stops jobs started by the previous agent and drops its saved logs. Your own running commands remain in Tasks.
 
 ## Try it offline
 

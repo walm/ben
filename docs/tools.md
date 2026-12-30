@@ -51,7 +51,9 @@ File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search 
 
 In fullscreen chat, the agent can request `bash` with `background` set to `true`. The usual Bash permissions, pre-execution hook, environment and sandbox apply. Ben starts an independent process group with no time limit. You can [follow and stop it in Tasks](terminal.md#background-commands).
 
-Ben returns a task ID and automatically notifies the agent of the exit status. Several completions can share one notification. The notification does not include the command output, your draft or queued images. It starts a fresh turn, so a previous **A + Enter** grant has expired. To avoid a loop, notification turns cannot launch more background tasks.
+You can also press **Ctrl+B** while Bash runs in the foreground. The command keeps its original start time and output, and the foreground time and output limits end. The hook runs only once. The waiting caller receives a task ID in place of the final Bash result, so a code mode script may continue before its command finishes.
+
+Ben automatically notifies the agent of the exit status of its tasks. Several completions can share one notification. The notification does not include the command output, your draft or queued images. It starts a fresh turn, so a previous **A + Enter** grant has expired. To avoid a loop, the agent cannot request new background tasks during a notification turn. You can still move a running command with **Ctrl+B** yourself.
 
 The agent can call `task_output` with an integer `id` to read the latest 8 KiB of a running job or the last 1 MiB captured from a finished job. Each read returns up to 32,000 bytes. Use `offset` and `limit` to page through the text. A partial response includes the next byte offset. The tool only serves agent-started jobs retained in the current chat’s Tasks list. Retrieved text becomes part of the provider conversation and can be saved in the transcript.
 

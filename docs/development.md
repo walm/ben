@@ -28,6 +28,7 @@ python3 tests/terminal.py
 python3 tests/fullscreen.py
 python3 tests/background.py
 python3 tests/background_agent.py
+python3 tests/promote.py
 python3 tests/live.py
 python3 tests/thinking.py
 python3 tests/external_editor.py
