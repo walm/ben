@@ -24,12 +24,19 @@ def mock_curl():
     last = request["messages"][-1]
     if last["role"] == "tool":
         if last["tool_call_id"] == "bash":
-            reply = "Launch accepted." if "Background task #1" in last["content"] else "Launch declined."
+            if "fixture-stdout" in last["content"]:
+                reply = "Foreground complete."
+            else:
+                reply = "Launch accepted." if "Background task #1" in last["content"] else "Launch declined."
         else:
             reply = "Log request received."
         message = dict(role="assistant", content=reply)
     elif last["content"] == "launch job":
         message = call("bash", command="bash job.sh", background=True)
+    elif last["content"] == "run in foreground":
+        message = call("bash", command="bash job.sh")
+    elif last["content"] == "chat while running":
+        message = dict(role="assistant", content="Still available.")
     elif "Background task #1" in last["content"] or last["content"] == "read local job":
         message = call("task_output", id=1)
     else:
@@ -59,9 +66,11 @@ class BackgroundAgentTest(unittest.TestCase):
         # Markers live in the script so they cannot leak via the tool arguments.
         (root / "job.sh").write_text(
             "echo started >> started\n"
-            "echo fixture-stdout\n"
+            # Split the UTF-8 bytes of a check mark across the handoff.
+            "printf 'fixture-stdout\\n\\342\\234'\n"
             "for i in {1..1000}; do [ -f release ] && break; /bin/sleep .02; done\n"
             "[ -f release ] || exit 91\n"
+            "printf '\\223\\n'\n"
             # The first marker must survive beyond the 8 KiB sidebar preview.
             "printf '%01024d\\n' {1..10}\n"
             "printf '\\033[95mfixture-stderr\\n' >&2\n")
@@ -71,9 +80,9 @@ class BackgroundAgentTest(unittest.TestCase):
     def requests(self):
         return [json.loads(row) for row in (self.root / "requests.jsonl").read_text().splitlines()]
 
-    def propose(self):
-        self.send("launch job\r")
-        self.wait("Background Bash", "bash job.sh", "Allow? [y/a/N]")
+    def propose(self, *, foreground=False):
+        self.send("run in foreground\r" if foreground else "launch job\r")
+        self.wait("Bash command" if foreground else "Background Bash", "bash job.sh", "Allow? [y/a/N]")
         self.assertFalse((self.root / "started").exists())
 
     def test_completion_wakes_agent_without_disclosing_logs_or_consuming_draft(self):
@@ -117,6 +126,64 @@ class BackgroundAgentTest(unittest.TestCase):
         self.quit()
         self.assertFalse((self.root / "started").exists())
         self.assertIn("Permission denied", self.requests()[1]["messages"][-1]["content"])
+
+    def test_promoted_foreground_bash_keeps_running_and_notifies_agent_once(self):
+        self.propose(foreground=True)
+        self.send("y\r")
+        self.wait("Ctrl+B", "fixture-stdout")
+        self.assertEqual(len(self.requests()), 1)
+
+        # The command is blocked waiting for release. Ctrl+B must return a
+        # task ID to the agent without submitting the partly written draft.
+        self.send("chat while running\x02")
+        self.wait("Launch accepted.", "chat while running", "Ctrl+X", "tok/s")
+        _, launch = self.requests()
+        result = launch["messages"][-1]
+        self.assertEqual(result["tool_call_id"], "bash")
+        self.assertIn("Background task #1", result["content"])
+        self.send("\r")
+        self.wait("Still available.", "Ctrl+X", "tok/s")
+
+        self.send("draft during completion")
+        self.wait("draft during completion")
+        (self.root / "release").touch()
+        self.wait("Log request received.", "draft during completion", "tok/s")
+        self.send("\x15")
+        self.quit()
+        self.assertEqual((self.root / "started").read_text(), "started\n")
+        requests = self.requests()
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(requests[2]["messages"][-1]["content"], "chat while running")
+        self.assertNotIn("draft during completion", json.dumps(requests))
+        notification, output = requests[-2:]
+        self.assertIn("Background task #1 finished", notification["messages"][-1]["content"])
+        result = output["messages"][-1]
+        self.assertEqual(result["tool_call_id"], "task_output")
+        self.assertIn("fixture-stdout\n✓\n", result["content"])
+        for marker in ("fixture-stdout", "fixture-stderr"):
+            self.assertNotIn(marker, json.dumps(requests[:-1]))
+            self.assertEqual(result["content"].count(marker), 1)
+
+    def test_ctrl_b_cannot_approve_a_pending_foreground_command(self):
+        self.propose(foreground=True)
+        self.send("\x02\r")
+        self.wait("Launch declined.", "tok/s")
+        self.quit()
+        self.assertFalse((self.root / "started").exists())
+        self.assertIn("Permission denied", self.requests()[1]["messages"][-1]["content"])
+
+    def test_foreground_agent_bash_still_returns_output_directly_without_ctrl_b(self):
+        self.propose(foreground=True)
+        self.send("y\r")
+        self.wait("fixture-stdout")
+        (self.root / "release").touch()
+        self.wait("Foreground complete.", "tok/s", absent=("Ctrl+B", "Background task #1"))
+        self.quit()
+        _, finished = self.requests()
+        result = finished["messages"][-1]
+        self.assertEqual(result["tool_call_id"], "bash")
+        self.assertIn("fixture-stdout", result["content"])
+        self.assertIn("fixture-stderr", result["content"])
 
     def test_stop_notifies_agent_and_preserves_partial_log_without_a_second_run(self):
         self.propose()
