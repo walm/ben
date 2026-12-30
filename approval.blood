@@ -102,8 +102,9 @@ priv fn approval_preview(name: str, details: str, width: u64, color: bool) -> st
     out
 }
 
-priv fn approval_question(width: u64, consent: str, color: bool) -> (str, u64) {
-    let prompt = if width >= 26 { "  ╰─ Allow once? [y/N] " }
+priv fn approval_question(width: u64, consent: str, color: bool, fullscreen: bool = false) -> (str, u64) {
+    let prompt = if fullscreen { "  ╰─ Allow? [y/a/N] " }
+        else if width >= 26 { "  ╰─ Allow once? [y/N] " }
         else if width >= 17 { "Allow? [y/N] " } else { "[y/N] " }
     let row = fit_row("$prompt${visible(consent)}", width)
     (tint(row, "1;33", color), std.text.str_width(row))
@@ -111,13 +112,14 @@ priv fn approval_question(width: u64, consent: str, color: bool) -> (str, u64) {
 
 // The cursor belongs on the question even though the shortcuts are drawn
 // below it. A redraw can erase both rows from that same anchor.
-priv fn approval_input(width: u64, consent: str, color: bool, mode: ApprovalMode = .Ask) -> str {
-    let (row, cursor) = approval_question(width, consent, color)
+priv fn approval_input(width: u64, consent: str, color: bool, mode: ApprovalMode = .Ask, fullscreen: bool = false) -> str {
+    let (row, cursor) = approval_question(width, consent, color, fullscreen)
     let yes = approval_yes(consent)
     let hint = if approval_all(consent) {
         tint(fit_row("  Enter  Allow all for this prompt", width), "1;33", color)
     } else if consent.is_empty() && width >= 72 {
-        "  ${tint("y + Enter", "1", color)}  Allow once   ${tint("a + Enter", "1;33", color)}  Allow all for prompt   ${tint("Enter", "1", color)}  Deny"
+        let stop = if width >= 82 { "   Esc  Stop" } else { "" }
+        "  ${tint("y + Enter", "1", color)}  Once   ${tint("a + Enter", "1;33", color)}  Allow all for this prompt   ${tint("Enter", "1", color)}  Deny$stop"
     } else if consent.is_empty() && width >= 27 {
         let keys = if width >= 54 { "  y  Once   a  All for prompt   Enter  Deny   Esc Stop" }
             else { "  y Once   a All for prompt" }
@@ -130,8 +132,7 @@ priv fn approval_input(width: u64, consent: str, color: bool, mode: ApprovalMode
         }
         text
     } else {
-        let keys = if width >= 33 && consent.is_empty() { "  y ↵ Allow   ↵ Deny   Esc Stop" }
-            else if yes { "  Enter to allow" } else { "  Enter to deny" }
+        let keys = if yes { "  Enter to allow" } else { "  Enter to deny" }
         if width < std.text.str_width(keys) { "" } else { tint(keys, "2", color) }
     }
     if mode is .Auto || mode is .Full {
@@ -142,7 +143,7 @@ priv fn approval_input(width: u64, consent: str, color: bool, mode: ApprovalMode
         let gap = room - std.text.str_width(note)
         if gap >= cursor + 2 {
             row.push("${std.text.repeat(" ", gap - cursor)}$note$label")
-        } else {
+        } else if !fullscreen {
             hint = "${std.text.repeat(" ", gap)}$note$label"
         }
     }

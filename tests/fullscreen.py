@@ -210,14 +210,28 @@ class FullscreenTest(unittest.TestCase):
     def test_approval_is_mocked_and_scoped_to_one_prompt(self):
         self.start()
         self.send("approvals\r")
-        self.wait("Allow once? [y/N]", "blood check")
+        self.wait("Allow? [y/a/N]", "blood check", "Allow all for this prompt")
         self.send("A\r")
-        self.wait("Demo complete.", "tok/s", "test 16 passed", absent=("Allow once?",))
+        self.wait("Demo complete.", "tok/s", "test 16 passed", absent=("Allow? [y/a/N]",))
         self.send("approve\r")
-        self.wait("Allow once? [y/N]", "blood test")
+        self.wait("Allow? [y/a/N]", "blood test")
         # A pasted letter must not approve this turn.
         self.send("\x1b[200~A\x1b[201~\r")
-        self.wait("Approval declined.", "tok/s", absent=("Allow once?",))
+        self.wait("Approval declined.", "tok/s", absent=("Allow? [y/a/N]",))
+        self.quit()
+
+    def test_hidden_request_cannot_be_approved(self):
+        self.start()
+        self.send("approve\r")
+        self.wait("Allow? [y/a/N]", "blood test")
+        self.tmux("resize-window", "-x", "80", "-y", "5")
+        self.wait("Resize to review")
+        self.send("a\r")
+        time.sleep(.15)
+        self.tmux("resize-window", "-x", "100", "-y", "25")
+        self.wait("Allow? [y/a/N]", "blood test", absent=("Allowed all",))
+        self.send("\r")
+        self.wait("Approval declined.", "tok/s")
         self.quit()
 
 

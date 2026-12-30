@@ -83,6 +83,7 @@ priv fn screen_rule(s: Screen, width: u64, expandable: bool) -> str {
 
 priv fn screen_message_row(b: ScreenBlock, index: u64, width: u64, color: bool) -> str {
     let content = block_line(b, index)
+    if b.kind == "approval" { return content }
     if b.kind == "user" {
         let body = if index == 0 { content } else { "│ $content" }
         return tint(screen_fit(" $body", width, true, color), "48;5;236;38;5;195", color)
@@ -91,7 +92,7 @@ priv fn screen_message_row(b: ScreenBlock, index: u64, width: u64, color: bool) 
     "  $content"
 }
 
-priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPanel>, ms: u64, animate: bool) -> Vec<str> {
+priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPanel>, ms: u64, animate: bool, asking: bool) -> Vec<str> {
     let out: Vec<str> = []
     let width = std.num.max(4, s.width.saturating_sub(3))
     let end = index_screen(mut s, history, width)
@@ -106,8 +107,14 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
         }
         live.push("")
     }
-    s.total = end + live.len()
+    s.total = if asking { end.saturating_sub(1) } else { end + live.len() }
     let last = s.total.saturating_sub(s.page)
+    // While consenting, keep the current request on screen. For an
+    // oversized preview PgUp can only go as high as its own title.
+    if asking && !s.blocks.is_empty() {
+        let first = s.blocks[s.blocks.len() - 1].start
+        s.top = std.num.max(s.top, std.num.min(first, last))
+    }
     if s.following || s.top >= last { s.top = last; s.following = true }
     let stop = s.top + s.page
     s.targets.clear()
@@ -131,7 +138,7 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
 // The footer is the same caret-aware editor, menu or permission question
 // used in inline mode. Its size determines the scrollable viewport above it.
 priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPanel>, cols: u64, rows: u64,
-    footer: str, ms: u64 = 0, animate: bool = false) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    footer: str, ms: u64 = 0, animate: bool = false, asking: bool = false) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if cols < 2 || rows == 0 { return }
     let width = cols - 1
     let foot = footer.split("\n").len()
@@ -143,10 +150,11 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
     let side = if !s.sidebar.open { 0u64 } else if width < 78 { width } else { std.num.min(width / 3, 48) }
     s.width = if side == 0 { width } else { width.saturating_sub(side + 3) }
     let right = if side > 0 { sidebar_rows(mut s.sidebar, jobs, side, s.page, s.color) } else { [] }
-    let lines = if s.width > 0 { screen_transcript(mut s, history, jobs, ms, animate) } else { [] }
+    let lines = if s.width > 0 { screen_transcript(mut s, history, jobs, ms, animate, asking) } else { [] }
     let frame: Vec<str> = []
     if head > 0 { frame.push(screen_fit(screen_header(s, width), width, false, s.color)) }
-    for i in 0..s.page {
+    let height = if asking { std.num.min(s.page, s.total) } else { s.page }
+    for i in 0..height {
         let row = if i < lines.len() { screen_fit(lines[i], s.width, side > 0, s.color) }
             else if side > 0 { std.text.repeat(" ", s.width) } else { "" }
         if side > 0 {
@@ -155,13 +163,20 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
         }
         frame.push(move row)
     }
-    if head > 1 { frame.push(screen_fit(screen_rule(s, width, !history.items.is_empty()), width, false, s.color)) }
+    if asking && !s.blocks.is_empty() {
+        let request = s.blocks[s.blocks.len() - 1]
+        if request.lines.len() > s.page {
+            let first = s.top.saturating_sub(request.start) + 1
+            let range = "$first–${first + s.page - 1}/${request.lines.len()}"
+            frame.push(tint(fit_row("  PgUp/Dn review · $range", width), "33", s.color))
+        }
+    } else if head > 1 { frame.push(screen_fit(screen_rule(s, width, !history.items.is_empty()), width, false, s.color)) }
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
     for i in 0..frame.len() {
         if !resized && i < s.previous.len() && frame[i] == s.previous[i] { continue }
         out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")
     }
+    out.push("\x1b[${frame.len() + 1};1H\x1b[J$footer\x1b[?25h")
     s.previous = move frame
-    out.push("\x1b[${head + 1};1H\x1b[J$footer\x1b[?25h")
     std.sys.Stdio.write_err_bytes_no_sigpipe(out)?
 }

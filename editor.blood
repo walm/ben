@@ -368,7 +368,9 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
             8 | 127 => c.navigate("backspace", history)
             27 => {
                 let seq = key_escape(mut keys)?
-                if screen_key(mut ui.screen, seq, panels.latest) { continue }
+                let menu = files.open || (!picker.hidden && c.text.starts_with("/") && c.at == c.text.len())
+                let menu_key = seq == "A" || seq == "B" || seq == "esc"
+                if !(menu && menu_key) && screen_key(mut ui.screen, seq, panels.latest) { continue }
                 if seq.starts_with("<") || seq.ends_with("R") {
                     let number = expand_report(mut expand, seq, stdin)?
                     if number > 0 { show_expansion(mut expand, panels, number, mut rewind, ui.color)? }
@@ -428,6 +430,7 @@ priv struct Followups {
     draft: Composer = Composer { index: 0 },
     files: FileMenu = FileMenu {},
     approval: bool = false,
+    blocked: bool = false,
     allow_turn: bool = false,
     consent: str = "",
     notice: str = "",
@@ -441,6 +444,7 @@ priv fn busy_key(mut f: Followups, key: str) -> str {
     if key == "esc" && f.scroll > 0 { f.scroll = 0; return "" }
     if key == "cancel" || key == "esc" { return "cancel" }
     if f.approval {
+        if f.blocked { return "" }
         if key == "return" {
             let yes = approval_yes(f.consent)
             let all = approval_all(f.consent)
@@ -549,7 +553,8 @@ priv fn poll_keys(mut f: Followups, mut mode: ApprovalMode, mut screen: Screen) 
             }
             _ => continue
         }
-        if screen_key(mut screen, key, f.panels.latest, f.approval) { continue }
+        let menu = !f.approval && f.files.open && (key == "A" || key == "B" || key == "esc")
+        if !menu && screen_key(mut screen, key, f.panels.latest, f.approval) { continue }
         if key == "shift-tab" {
             if f.scroll == 0 {
                 f.allow_turn = false

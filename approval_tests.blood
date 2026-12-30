@@ -34,7 +34,7 @@ test "file approval decodes exact replacement blocks and sanitizes their control
 
 test "approval shortcuts describe what Enter will do and return to the answer" {
     let initial = approval_input(79, "", false)
-    assert initial.contains("a + Enter") && initial.contains("Allow all for prompt")
+    assert initial.contains("a + Enter") && initial.contains("Allow all for this prompt")
     assert approval_input(79, "a", false).contains("Allow all for this prompt")
     assert initial.contains("Allow once? [y/N]") && initial.contains("Enter  Deny")
     let typed = approval_input(79, "y", false)

@@ -144,6 +144,16 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
     let size = std.sys.Tty.winsize(stdin) ?? return
     let width = size.cols.to_u64().saturating_sub(1)
+    if f.approval && p.screen.enabled {
+        f.blocked = size.rows < 7 || width < 34
+        if f.blocked {
+            f.consent = ""
+            p.screen.previous.clear()
+            let note = fit_row("Resize to review · Esc stop", width)
+            std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[H\x1b[2J$note")?
+            return
+        }
+    }
     if (size.rows < 3 && !f.approval) || width < 4 { return }
     if !p.paste {
         std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")?
@@ -153,9 +163,9 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     leave_page(mut p)
     clear_panel(mut p)
     if f.approval {
-        let question = approval_input(width, f.consent, p.state.markdown.color, p.mode)
+        let question = approval_input(width, f.consent, p.state.markdown.color, p.mode, p.screen.enabled)
         if p.screen.enabled {
-            paint_screen(mut p.screen, f.panels, p.jobs, width + 1, size.rows.to_u64(), question)?
+            paint_screen(mut p.screen, f.panels, p.jobs, width + 1, size.rows.to_u64(), question, ms, false, true)?
         } else { std.sys.Stdio.write_err_bytes_no_sigpipe(question)? }
         p.asking = true
         return
@@ -164,13 +174,12 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64)
     let info = if p.stopped { "  Interrupting…" }
         else if !f.notice.is_empty() { "  ${f.notice}" }
         else if f.files.open { "$activity · ${ms / 1000}s · Esc close files · ${f.queue.len()} queued" }
-        else if f.allow_turn { "$activity · ${ms / 1000}s · Allow all for this prompt · Esc stop" }
         else if p.has_output { "$activity · ${ms / 1000}s · PgUp output · Esc stop" }
         else { "$activity · ${ms / 1000}s · Esc stop · Enter queue · ${f.queue.len()} queued" }
     let status = if p.stopped || !f.notice.is_empty() { fit_row(info, width) }
         else {
             let (mode, room) = if f.allow_turn && width >= 32 {
-                (tint("  all this prompt · ", "1;33", p.state.markdown.color), width - 20)
+                (tint("  allow all this prompt · ", "1;33", p.state.markdown.color), width - 26)
             } else { status_prefix(p.mode, width, p.state.markdown.color) }
             let line = fit_row(info, room)
             if p.screen.enabled && p.animate && p.screen.color && line.starts_with(activity) {
@@ -383,7 +392,9 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
             f.scroll = 0
             f.consent = ""
             f.approval = true
-            p.screen.following = true
+            f.blocked = p.screen.enabled
+            p.screen.top = 0
+            p.screen.following = false
             p.screen.sidebar.open = false
             approval_preview(name, msg.content, o.markdown_width, p.state.markdown.color)
         }
@@ -436,6 +447,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         f.recent = if p.had_panels { std.mem.replace(mut p.scrollback, "") } else { "" }
         if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
         f.approval = false
+        f.blocked = false
         f.allow_turn = false
         f.consent = ""
         f.scroll = 0
@@ -453,10 +465,22 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         let now = timer.elapsed_ms()
         if p.stopped && now >= deadline { fail std.sys.io(.TimedOut, "Interrupted turn") }
         if !p.stopped && (f.pending.len() > 0 || input_ready(0)?) {
+            if f.approval && p.screen.enabled {
+                let size = std.sys.Tty.winsize(stdin)?
+                if size.cols.to_u64() != p.screen.cols || size.rows.to_u64() != p.screen.rows {
+                    f.blocked = true
+                    f.consent = ""
+                }
+            }
             let action = poll_keys(mut f, mut p.mode, mut p.screen)?
             if p.asking && !action.is_empty() {
+                p.screen.following = true
                 let decision = approval_decision(action, p.state.markdown.color)
-                render_live(mut p, decision)
+                if p.screen.enabled && !p.screen.blocks.is_empty() {
+                    let index = p.screen.blocks.len() - 1
+                    p.screen.blocks[index].body.push("\n$decision")
+                    p.screen.blocks[index].width = 0
+                } else { render_live(mut p, decision) }
             }
             if action == "cancel" {
                 child.close_stdin()
