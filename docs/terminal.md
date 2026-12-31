@@ -28,14 +28,14 @@ Use `ben --inline` for the original scrolling interface. It keeps output in term
 
 ## Message timeline
 
-Once a chat has four messages, a column of ticks appears along its left edge when the conversation is at least 72 columns wide. Each tick is a message. Ticks stay dim, except red `!` for errors, yellow `≡` for context compactions and accented `◆` for bookmarks. A longer tick marks your position.
+Once a chat has four messages, a short column of ticks appears halfway down its left edge when the conversation is at least 72 columns wide. Each tick is a message. Ticks stay dim, except red `!` for errors, yellow `≡` for context compactions and accented `◆` for bookmarks. A longer tick marks your position.
 
 | Control | Action |
 | --- | --- |
 | **Hover** | Preview the message. |
 | **Click** | Jump to it. |
 | **Right-click** | Add or remove a bookmark. |
-| **Wheel** over the ticks, or click **↑/↓** | Reach older or newer ticks. |
+| **Wheel** over the ticks, or click **↑/↓** | Reach older or newer ticks when there are more than fit. |
 | **Ctrl+K** at the prompt | Bookmark the hovered or current message. |
 | **Ctrl+L** at the prompt | Browse with the keyboard, even in a narrow terminal. |
 

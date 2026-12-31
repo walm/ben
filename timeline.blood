@@ -98,7 +98,8 @@ priv fn timeline_layout(mut s: Screen) {
         current = i
     }
     s.timeline.current = current
-    let size = std.num.min(n, s.page - 2)
+    // A compact group in the middle of the screen. The rest scrolls.
+    let size = std.num.min(n, std.num.clamp(s.page * 2 / 5, 4, 15))
     let center = s.timeline.focus ?? current
     let first = s.timeline.offset ?? center.saturating_sub(size / 2)
     s.timeline.first = std.num.min(n - size, first)
@@ -117,11 +118,13 @@ priv fn timeline_tick(s: Screen, y: u64) -> str {
     if y == t.y + t.size && t.first + t.size < t.blocks.len() { return tint(" ↓  ", "2", s.color) }
     let i = tick_at(t, 1, y) ?? return "    "
     let b = s.blocks[t.blocks[i]]
-    let hot = t.focus == .Some(i) || tick_at(t, s.pointer_x, s.pointer_y) == .Some(i)
+    let aim = if t.focus.is_some() { t.focus } else { tick_at(t, s.pointer_x, s.pointer_y) }
+    let hot = aim == .Some(i)
+    let near = if aim is .Some(k) { k + 1 == i || i + 1 == k } else { false }
     let style = if b.marked { "1;36" } else if b.kind == "error" || b.kind == "failed-bash" { "31" }
         else if b.kind == "compact" { "33" } else { "2" }
     let glyph = if b.marked { "◆" } else if style == "31" { "!" } else if style == "33" { "≡" } else { "─" }
-    let tail = if hot { "──" } else if i == t.current { "─ " } else { "  " }
+    let tail = if hot { "──" } else if i == t.current { "─ " } else if near { "╴ " } else { "  " }
     tint(" $glyph$tail", style, s.color)
 }
 

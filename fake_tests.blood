@@ -37,6 +37,8 @@ test "demo timeline covers messages, errors and compaction outside the session" 
         demo_history(o, mut screen)
         timeline_index(mut screen, false)
         assert screen.timeline.blocks.len() == 16 && screen.timeline.width == 4
+        timeline_layout(mut screen)
+        assert screen.timeline.size == 12 && screen.timeline.y == 11 && screen.timeline.first == 4
         let errors: u64 = 0
         for b in screen.blocks { if b.kind == "error" { errors += 1 } }
         assert errors == 1
