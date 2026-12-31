@@ -92,7 +92,34 @@ priv fn screen_header(s: Screen, width: u64) -> str {
     "$name$left$branch${std.text.repeat(" ", space - used - std.text.str_width(title))}$right$preferences$reference"
 }
 
-priv fn screen_rule(s: Screen, width: u64) -> str {
+priv const TO_BOTTOM: str = " ↓ Scroll to bottom "
+
+// First column of the button on the composer's top edge, while scrolled up.
+// The plain line count remains where a click cannot work.
+priv fn bottom_button(s: Screen, width: u64, asking: bool = false) -> Option<u64> {
+    let size = std.text.str_width(TO_BOTTOM)
+    if asking || !s.mouse || s.drag.is_some() || width < size + 4 || s.total <= s.top + s.page { return .None }
+    let col = (width - size) / 2 + 1
+    // Leave a notice such as "Copied" readable in a narrow window.
+    if !s.feedback.is_empty() && std.text.str_width(s.feedback) + 5 > col { return .None }
+    .Some(col)
+}
+
+priv fn over_bottom(s: Screen, asking: bool = false) -> bool {
+    let col = bottom_button(s, s.cols.saturating_sub(1), asking) ?? return false
+    s.pointer_y == s.page + 2 && s.pointer_x >= col && s.pointer_x < col + std.text.str_width(TO_BOTTOM)
+}
+
+priv fn screen_rule(s: Screen, width: u64, asking: bool = false) -> str {
+    if bottom_button(s, width, asking) is .Some(col) {
+        let left = if s.feedback.is_empty() { "" } else { "── ${s.feedback} " }
+        let used = std.text.str_width(left)
+        let size = std.text.str_width(TO_BOTTOM)
+        let before = tint(std.text.repeat("─", col - 1 - used), "2", s.color)
+        let after = tint(std.text.repeat("─", width - size - col + 1), "2", s.color)
+        let button = tint(TO_BOTTOM, if over_bottom(s) { "1;30;46" } else { "48;5;236;38;5;195" }, s.color)
+        return "${tint(left, "36", s.color)}$before$button$after"
+    }
     let gap = s.total.saturating_sub(s.top + s.page)
     let label = if !s.feedback.is_empty() { s.feedback.clone() }
         else if s.drag.is_some() { "Release to copy" }
@@ -251,7 +278,7 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
             frame.push(tint(fit_row("  PgUp/Dn review · $range", width), "33", s.color))
         }
     } else if head > 1 {
-        frame.push(screen_fit(screen_rule(s, width), width, false, s.color))
+        frame.push(screen_fit(screen_rule(s, width, asking), width, false, s.color))
     }
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
     draw_drag(s, mut frame)

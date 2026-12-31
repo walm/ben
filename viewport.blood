@@ -351,8 +351,14 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
         if coords[0] == "0" && seq.ends_with("m") && x <= s.timeline.width { s.pointer_x = 0 }
         return
     }
+    let bottom = coords[0] == "0" && over_bottom(s, asking)
     s.drag = .None
     s.feedback = ""
+    if bottom {
+        s.timeline.offset = .None
+        s.following = true
+        return
+    }
     if x == 0 || x >= s.cols || y == 0 || y > s.page + 1 { return }
     if !asking && y > 1 && x <= s.timeline.width { return timeline_mouse(mut s, coords[0], x, y) }
     let side = s.sidebar.open && x > s.width + s.timeline.width
@@ -398,10 +404,12 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
 priv fn hover_changed(mut s: Screen, seq: str, asking: bool = false) -> bool {
     let x = s.pointer_x
     let y = s.pointer_y
+    let bottom = over_bottom(s, asking)
     screen_mouse(mut s, seq, asking)
     if asking || s.drag.is_some() { return false }
     if tick_at(s.timeline, x, y) != tick_at(s.timeline, s.pointer_x, s.pointer_y) { return true }
     if !s.color { return false }
+    if bottom != over_bottom(s) { return true }
     for hit in s.buttons {
         if over_copy(hit, x, y) != over_copy(hit, s.pointer_x, s.pointer_y) { return true }
     }

@@ -41,9 +41,22 @@ test "fullscreen help has its own header target and leaves no shortcut strip" {
     let s = Screen { enabled: true, editing: true, mouse: true, cols: 80, rows: 24, page: 20, total: 20 }
     assert screen_rule(s, 79) == std.text.repeat("─", 79)
     s.total = 30
+    assert screen_rule(s, 79).contains("─ ↓ Scroll to bottom ─") && std.text.str_width(screen_rule(s, 79)) == 79
+    assert screen_rule(s, 79, true).contains("↓ 10 below") && screen_rule(s, 20).contains("↓ 10 below")
+    s.mouse = false
     assert screen_rule(s, 79).contains("↓ 10 below")
+    s.mouse = true
+    s.following = false
+    screen_mouse(mut s, "<0;5;22M", false)
+    screen_mouse(mut s, "<0;40;22M", true)
+    assert !s.following
+    screen_mouse(mut s, "<0;40;22M", false)
+    assert s.following
     s.feedback = "Copied"
-    assert screen_rule(s, 79).contains("Copied")
+    assert screen_rule(s, 79).contains("Copied") && std.text.str_width(screen_rule(s, 79)) == 79
+    s.feedback = "A longer notice that would reach the button"
+    assert screen_rule(s, 79).contains(s.feedback) && !screen_rule(s, 79).contains("Scroll")
+    s.feedback = "Copied"
     assert screen_header(s, 79).ends_with(" Tasks - Settings - Help ")
     screen_mouse(mut s, "<0;77;1M", true)
     assert !s.help_open

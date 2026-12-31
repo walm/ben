@@ -263,6 +263,23 @@ class FullscreenTest(unittest.TestCase):
         self.wait('Ask Ben anything', absent=('History',))
         self.quit()
 
+    def test_scroll_to_bottom_button(self):
+        self.start()
+        self.send('long\r')
+        self.wait('Demo complete.', absent=('Scroll to bottom',))
+        self.send('draft')
+        self.send('\x1b[<64;50;5M' * 3)
+        view = self.wait('↓ Scroll to bottom', 'draft', absent=('Demo complete.',)).splitlines()
+        y, row = next((y, row) for y, row in enumerate(view, 1) if 'Scroll to bottom' in row)
+        x = row.index('Scroll') + 1
+        # Centered on the composer's top edge.
+        self.assertLessEqual(abs(row.index('↓') - 1 - (len(row) - row.index('bottom') - 7)), 1)
+        self.assertIn('draft', view[y])
+        self.send(f'\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m')
+        self.wait('Demo complete.', 'draft', absent=('Scroll to bottom',))
+        self.send('\x15')
+        self.quit()
+
     def test_timeline_follows_scrolling(self):
         def lit(ticks):
             return [i for i, (_, row) in enumerate(ticks) if '8;5;252m' in row]

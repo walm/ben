@@ -12,7 +12,8 @@ In Git projects, the header shows the current branch beside the path, for exampl
 | --- | --- |
 | **F1** or **Help** | Toggle help without losing your draft, even while Ben works. |
 | **PgUp/PgDn** or **Shift+↑/↓** | Scroll the conversation by page. Use the mouse wheel for smaller steps. |
-| **↑/↓** while scrolled up | Move one line at a time. **Esc** returns to the latest output. |
+| **↑/↓** while scrolled up | Move one line at a time. |
+| **Scroll to bottom** or **Esc** | Return to the latest output. The button appears above the prompt while you are scrolled up. |
 | **Ctrl+O** | Expand or collapse the latest saved panel in place. |
 | **Drag** | Select visible text in the conversation or task output. Release to copy it. |
 | **⧉** or **Copy** | Copy the original prompt, a full Markdown reply or just one code block. |
