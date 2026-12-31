@@ -222,15 +222,21 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
     s.page = head.saturating_sub(2)
     let side = if !s.sidebar.open { 0u64 } else if width < 78 { width } else { std.num.min(width / 3, 48) }
     s.width = if side == 0 { width } else { width.saturating_sub(side + 3) }
+    let prior = s.timeline.width
+    timeline_index(mut s, asking)
+    if prior != s.timeline.width { s.drag = .None }
+    s.width -= s.timeline.width
     let right = if side > 0 { sidebar_rows(mut s.sidebar, jobs, side, s.page, s.color) } else { [] }
     let lines = if s.width > 0 { screen_transcript(mut s, history, jobs, ms, animate, asking) }
         else { s.buttons.clear(); [] }
+    timeline_layout(mut s)
     let frame: Vec<str> = []
     if head > 0 { frame.push(screen_fit(screen_header(s, width), width, false, s.color)) }
     let height = if asking { std.num.min(s.page, s.total) } else { s.page }
     for i in 0..height {
         let row = if i < lines.len() { screen_fit(lines[i], s.width, side > 0, s.color) }
             else if side > 0 { std.text.repeat(" ", s.width) } else { "" }
+        if s.timeline.width > 0 { row = "${timeline_tick(s, i + 2)}$row" }
         if side > 0 {
             if s.width > 0 { row.push(tint(" │ ", "2", s.color)) }
             if i < right.len() { row.push(screen_fit(right[i], side, false, s.color)) }
@@ -250,9 +256,10 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
     let out = if resized { "\x1b[?25l\x1b[H\x1b[2J" } else { "\x1b[?25l" }
     draw_drag(s, mut frame)
     for i in 0..frame.len() {
-        if !resized && i < s.previous.len() && frame[i] == s.previous[i] { continue }
+        if !resized && !s.timeline.popup && i < s.previous.len() && frame[i] == s.previous[i] { continue }
         out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")
     }
+    s.timeline.popup = !asking && !s.settings.open && !s.help_open && timeline_preview(s, mut out)
     out.push("\x1b[${frame.len() + 1};1H\x1b[J$footer")
     if s.settings.open && !asking { overlay_settings(s, mut out) }
     else if s.help_open && !asking { overlay_help(mut s, mut out, resized) }

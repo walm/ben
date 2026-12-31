@@ -19,6 +19,7 @@ pub struct Options {
     verbose: bool = false,
     blood_theme: bool = false,
     reduce_motion: bool = false,
+    hide_timeline: bool = false,
     effort: str = "",
     sandbox: bool = false,
     worktree: bool = false,

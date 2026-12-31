@@ -5,6 +5,7 @@ namespace ben
 @derive(std.Json)
 pub struct Compaction {
     through: u64 = 0,
+    at: u64 = 0,
     summary: str = "",
 }
 
@@ -87,7 +88,7 @@ priv fn compact_context(o: Options, mut s: Session) -> Outcome
     let summary = result.message.content.trim()
     let ok = result.message.tool_calls.is_empty() && !summary.is_empty() && summary.len() <= 8192
     if ok {
-        s.memory = Compaction { through: cut, summary }
+        s.memory = Compaction { through: cut, at: s.messages.len(), summary }
         // Only a subsequent normal request can measure the new token count.
         s.metrics = Metrics {}
     } else { s.metrics = previous.clone() }

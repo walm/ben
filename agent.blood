@@ -154,7 +154,8 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         if !compacted && step + 1 < o.turns && should_compact(o, session) {
             let result = compact_context(o, mut session)?
             if !result.ok { return result }
-            event(o, "progress", result.content)
+            if live_chat(o) && o.fullscreen { send_event(Event { kind: "compacted", content: result.content.clone() }) }
+            else { event(o, "progress", result.content) }
             compacted = true
             let limit = budget_stop(o, session.totals)
             if !limit.is_empty() { return problem(limit) }

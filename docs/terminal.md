@@ -26,6 +26,23 @@ Tasks shows live commands and subagents, plus the eight most recent completed jo
 
 Use `ben --inline` for the original scrolling interface. It keeps output in terminal history and offers a temporary **Ctrl+O** hint after a collapsed panel. **PgUp** opens the recent output viewer there. Piped input, redirected output and `TERM=dumb` keep their plain behavior.
 
+## Message timeline
+
+Once a chat has four messages, a column of ticks appears along its left edge when the conversation is at least 72 columns wide. Each tick is a message. Ticks stay dim, except red `!` for errors, yellow `≡` for context compactions and accented `◆` for bookmarks. A longer tick marks your position.
+
+| Control | Action |
+| --- | --- |
+| **Hover** | Preview the message. |
+| **Click** | Jump to it. |
+| **Right-click** | Add or remove a bookmark. |
+| **Wheel** over the ticks, or click **↑/↓** | Reach older or newer ticks. |
+| **Ctrl+K** at the prompt | Bookmark the hovered or current message. |
+| **Ctrl+L** at the prompt | Browse with the keyboard, even in a narrow terminal. |
+
+While browsing, use **↑/↓** or **Home/End** to select, **B** to bookmark, **N/P** to visit bookmarks, **Enter** to jump and **Esc** to close. Your draft stays in place.
+
+Bookmarks are saved beside the chat and return with `/resume`. They are never sent to the model. Turn the timeline off under **Settings**.
+
 ## Restart after an update
 
 After installing a new version, type `/restart` at the chat prompt. Ben loads the executable from disk in the same terminal and reopens this conversation, even if another chat was saved more recently. It keeps the current approval mode and reuses the launch options. It skips one-time actions such as attaching an image or creating a worktree.
@@ -67,6 +84,7 @@ Start `ben --demo` to use a fake model without signing in. Send any ordinary mes
 | `long` | Scroll a long report while drafting another prompt. |
 | `chat` | Check Markdown headings and inline code. |
 | `code` | Copy the whole Markdown reply or just the JSON or TypeScript example. |
+| `timeline` | Fill the chat with sample messages, an error and a compaction, then try the [message timeline](#message-timeline). |
 
 The demo simulates usage statistics and tool events. It skips model requests, session storage and user settings. Direct shell commands, code mode, account changes and integrations are disabled. The editor and file picker still use your local environment.
 
@@ -92,7 +110,7 @@ Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/pr
 
 ## Settings and themes
 
-Click **Settings** beside Help at the prompt or open `/settings` in fullscreen chat to edit the theme, reasoning effort, verbose tool output, automatic compaction, animation and the maximum model calls per task. **Classic** keeps the original colors. **Blood** previews rose accents and dark red message backgrounds. `NO_COLOR` disables styling in either theme. Set `BEN_NO_ICONS=1` to display **Copy** instead of the copy icon.
+Click **Settings** beside Help at the prompt or open `/settings` in fullscreen chat to edit the theme, reasoning effort, verbose tool output, automatic compaction, animation, the maximum model calls per task and the message timeline. **Classic** keeps the original colors. **Blood** previews rose accents and dark red message backgrounds. `NO_COLOR` disables styling in either theme. Set `BEN_NO_ICONS=1` to display **Copy** instead of the copy icon.
 
 Use **↑/↓** to select a row and **←/→** or **Space** to change it, or click a row. **Tab** cycles the save destination. **Enter** applies the changes; **Esc** or a click outside cancels the preview.
 

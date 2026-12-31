@@ -26,7 +26,7 @@ priv fn demo_approved(o: Options, scene: str) -> bool
 priv fn demo_activity(o: Options, scene: str) -> bool
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
     let tour = match scene {
-        "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "code" | "long" => false
+        "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "code" | "long" | "timeline" => false
         _ => true
     }
     if tour || scene == "think" {
@@ -55,7 +55,28 @@ priv fn demo_activity(o: Options, scene: str) -> bool
         if !demo_wait(450) { return false }
         event(o, "job-done", "Checked token boundaries\nReviewed error paths\nVerified offsets\nNo issues found", "0")
     }
+    if scene == "timeline" && o.fullscreen {
+        if !demo_wait(300) { return false }
+        send_event(Event { kind: "compacted", content: "Context compacted · Simulated" })
+    }
     true
+}
+
+// Fill the transcript with past messages so every kind of timeline tick can
+// be tried without a model. These blocks never enter the session.
+priv fn demo_history(o: Options, mut s: Screen) needs { std.sys.Env, std.sys.Clock } {
+    let topics: Vec<str> = ["Parse empty input", "Handle Unicode offsets", "Report the failing line", "Cache parsed files",
+        "Rename the parser module", "Test nested blocks", "Speed up the lexer", "Document the grammar"]
+    let now = now_seconds()
+    for i in 0..topics.len() {
+        let sent = now.saturating_sub((topics.len() - i) * 420)
+        let topic = topics[i]
+        screen_prompt(mut s, topic, sent, o.markdown_width)
+        if i == 3 { screen_add(mut s, "error", "Simulated connection failure"); continue }
+        let answer = "**$topic** is done.\n\n"
+        for step in 1..i % 4 + 3 { answer.push("- Simulated step $step\n") }
+        screen_answer(mut s, o, answer, ReplyTiming { seconds: sent + 40, elapsed_ms: .Some(40_000) })
+    }
 }
 
 priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
@@ -75,6 +96,10 @@ priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
             chunks.push("~~~json\n{\n  \"project\": \"ben\",\n  \"tests\": 16,\n  \"passed\": true\n}\n~~~\n\n")
             chunks.push("~~~ts\nfunction report(json: string) {\n  const run = JSON.parse(json);\n")
             chunks.push("  return run.passed ? run.tests + \" passed\" : \"Check the log\";\n}\n~~~\n\n")
+        } else if scene == "timeline" {
+            chunks.push(if o.fullscreen {
+                "Hover the ticks on the left and click to jump. **Ctrl+L** browses, **Ctrl+K** or right-click bookmarks.\n\n"
+            } else { "The timeline needs fullscreen chat.\n\n" })
         } else if scene == "long" {
             for i in 1..81 { chunks.push("- Line $i of the simulated report\n") }
             chunks.push("\n")

@@ -8,6 +8,9 @@ priv struct ScreenBlock {
     source: str = "",
     images: Vec<Attachment> = [],
     time: str = "",
+    seconds: u64 = 0,
+    book_id: u64 = 0,
+    marked: bool = false,
     done: str = "",
     tokens: Option<u64> = .None,
     snapshot: str = "",
@@ -31,6 +34,7 @@ priv struct Screen {
     title: str = "",
     git: GitSummary = GitSummary {},
     sidebar: Sidebar = Sidebar {},
+    timeline: Timeline = Timeline {},
     blood_theme: bool = false,
     editing: bool = false,
     continuation: str = "",
@@ -60,6 +64,9 @@ priv struct Screen {
 }
 
 priv fn clear_screen_history(mut s: Screen) {
+    s.timeline.blocks.clear()
+    s.timeline.focus = .None
+    s.timeline.offset = .None
     s.blocks.clear()
     s.targets.clear()
     s.buttons.clear()
@@ -339,12 +346,15 @@ priv fn screen_mouse(mut s: Screen, seq: str, asking: bool) {
     if coords[0] == "35" { return }
     if seq.ends_with("m") || coords[0] == "32" {
         if coords[0] == "0" || coords[0] == "32" { update_drag(mut s, x, y, seq.ends_with("m")) }
+        // Releasing the click that jumped must not reopen the preview.
+        if coords[0] == "0" && seq.ends_with("m") && x <= s.timeline.width { s.pointer_x = 0 }
         return
     }
     s.drag = .None
     s.feedback = ""
     if x == 0 || x >= s.cols || y == 0 || y > s.page + 1 { return }
-    let side = s.sidebar.open && x > s.width
+    if !asking && y > 1 && x <= s.timeline.width { return timeline_mouse(mut s, coords[0], x, y) }
+    let side = s.sidebar.open && x > s.width + s.timeline.width
     if coords[0] == "64" || coords[0] == "65" {
         let up = coords[0] == "64"
         if side { let _ = sidebar_key(mut s.sidebar, if up { "wheel-up" } else { "wheel-down" }) }
@@ -388,7 +398,9 @@ priv fn hover_changed(mut s: Screen, seq: str, asking: bool = false) -> bool {
     let x = s.pointer_x
     let y = s.pointer_y
     screen_mouse(mut s, seq, asking)
-    if asking || !s.color || s.drag.is_some() { return false }
+    if asking || s.drag.is_some() { return false }
+    if tick_at(s.timeline, x, y) != tick_at(s.timeline, s.pointer_x, s.pointer_y) { return true }
+    if !s.color { return false }
     for hit in s.buttons {
         if over_copy(hit, x, y) != over_copy(hit, s.pointer_x, s.pointer_y) { return true }
     }
@@ -400,6 +412,8 @@ priv fn screen_key(mut s: Screen, key: str, latest: u64, asking: bool = false) -
     if key.starts_with("<") { screen_mouse(mut s, key, asking); return true }
     s.drag = .None
     s.feedback = ""
+    s.timeline.offset = .None
+    s.pointer_x = 0
     if !asking {
         if key == "help" { toggle_help(mut s); return true }
         if key == "copy" { latest_code(mut s); return true }

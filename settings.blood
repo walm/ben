@@ -12,6 +12,7 @@ priv struct Settings {
     verbose: bool = false,
     blood_theme: bool = false,
     reduce_motion: bool = false,
+    hide_timeline: bool = false,
     turns: u64 = 100,
     no_auto_compact: bool = false,
     effort: str = "",
@@ -64,6 +65,7 @@ pub fn configure(mut o: Options, args: Vec<str>) -> str
     o.effort = saved.effort.clone()
     o.blood_theme = saved.blood_theme
     o.reduce_motion = saved.reduce_motion
+    o.hide_timeline = saved.hide_timeline
     o.turns = saved.turns
     o.no_auto_compact = saved.no_auto_compact
     if !home().is_empty() { apply_panel(mut o, project_preferences()?) }

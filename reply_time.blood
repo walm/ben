@@ -35,6 +35,7 @@ priv fn reply_duration(ms: u64) -> str {
 }
 
 priv fn stamp_reply(mut block: ScreenBlock, timing: ReplyTiming) needs { std.sys.Clock } {
+    block.seconds = timing.seconds
     block.time = reply_time(timing.seconds)
     block.tokens = timing.tokens
     if timing.elapsed_ms is .Some(ms) { block.done = reply_duration(ms) }

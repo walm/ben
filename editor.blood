@@ -319,6 +319,23 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
         let prior = dirty
         dirty = true
         let b = key_byte(mut keys)?
+        if ui.screen.timeline.focus.is_some() {
+            let key = match b {
+                27 => key_escape(mut keys)?
+                3 | 4 | 12 | 113 => "esc"
+                13 | 10 => "enter"
+                98 | 66 | 11 => "bookmark"
+                110 | 78 => "next"
+                112 | 80 => "prev"
+                106 => "B"
+                107 => "A"
+                _ => continue
+            }
+            if key == "200~" { let _ = key_paste(mut keys)?; continue }
+            if key.starts_with("<") { dirty = prior; continue }
+            timeline_key(mut ui.screen, key)
+            continue
+        }
         if ui.screen.settings.open {
             let key = match b {
                 27 => key_escape(mut keys)?
@@ -355,6 +372,12 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, hist
         match b {
             3 => { final = "${prompt}^C"; return .Some("") }
             4 => return .None
+            12 if ui.screen.enabled => { timeline_key(mut ui.screen, "open"); continue }
+            11 if ui.screen.enabled => {
+                let index = tick_at(ui.screen.timeline, ui.screen.pointer_x, ui.screen.pointer_y) ?? ui.screen.timeline.current
+                bookmark(mut ui.screen, index)
+                continue
+            }
             22 => {
                 ui.image_notice = if ui.demo { "Image paste unavailable in demo mode" } else { paste_image(mut ui.images) }
                 continue

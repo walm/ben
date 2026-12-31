@@ -30,6 +30,22 @@ test "demo tour uses streamed events and keeps simulated usage in memory" {
     }
 }
 
+test "demo timeline covers messages, errors and compaction outside the session" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
+        let o = Options { demo: true, interactive: true, control: true, json: true, fullscreen: true, markdown_width: 80 }
+        let screen = Screen { enabled: true, width: 100, page: 30 }
+        demo_history(o, mut screen)
+        timeline_index(mut screen, false)
+        assert screen.timeline.blocks.len() == 16 && screen.timeline.width == 4
+        let errors: u64 = 0
+        for b in screen.blocks { if b.kind == "error" { errors += 1 } }
+        assert errors == 1
+        let s = Session {}
+        assert demo_turn(o, "timeline", mut s).ok && s.messages.len() == 2
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("compacted")
+    }
+}
+
 test "demo approval requires permission before sending any command events" {
     provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
         let o = Options { demo: true, interactive: true, control: true, json: true }

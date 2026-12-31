@@ -43,7 +43,7 @@ priv fn copy_button(mut row: str, s: Screen, y: u64, block: u64, snippet: Option
     let cells = std.text.str_width(plain_cells(row, 1, s.width))
     if cells + size + 2 > s.width { return .None }
     // Include one cell on either side to make a one-cell icon easy to hit.
-    let hit = CopyButton { row: y, col: cells + 2, width: size + 2, block, snippet }
+    let hit = CopyButton { row: y, col: s.timeline.width + cells + 2, width: size + 2, block, snippet }
     let hover = s.drag.is_none() && over_copy(hit, s.pointer_x, s.pointer_y)
     row.push("  ${tint(label, if hover { "1;36" } else { DONE_STYLE }, s.color)}")
     .Some(hit)
@@ -53,7 +53,7 @@ priv fn attachment_button(mut row: str, s: Screen, y: u64, block: u64, count: u6
     let label = if count == 1 { "[1 image]" } else { "[$count images]" }
     let cells = std.text.str_width(row)
     if cells + label.len() + 2 > s.width { return .None }
-    let hit = CopyButton { row: y, col: cells + 2, width: label.len() + 2, block, snippet: .None, images: true }
+    let hit = CopyButton { row: y, col: s.timeline.width + cells + 2, width: label.len() + 2, block, snippet: .None, images: true }
     let style = if s.editing && over_copy(hit, s.pointer_x, s.pointer_y) { "1;4;36" } else { "1;36" }
     row.push("  ${tint(label, style, s.color)}")
     .Some(hit)
@@ -108,6 +108,7 @@ priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80,
     let i = s.blocks.len() - 1
     s.blocks[i].source = source.clone()
     s.blocks[i].images = images.clone()
+    s.blocks[i].seconds = seconds
     s.blocks[i].time = reply_time(seconds)
     save_snippets(mut s, mut md)
 }
@@ -154,8 +155,9 @@ priv fn latest_code(mut s: Screen) {
 // Keep IO at the input boundary. Painting, resizing and receiving model
 // output can never produce a clipboard write.
 priv fn input_screen(mut s: Screen, key: str, latest: u64, asking: bool = false) -> bool
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs } {
     let handled = screen_key(mut s, key, latest, asking)
+    if std.mem.replace(mut s.timeline.toggle, .None) is .Some(i) { bookmark(mut s, i) }
     if !s.copy.is_empty() {
         s.feedback = write_clipboard(s.copy)
         s.copy = ""

@@ -38,7 +38,11 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
     let n = session.messages.len()
     if n == 0 { return }
     chat_print(mut screen, "  Resumed $n messages")
-    for msg in session.messages {
+    for i in 0..n {
+        if screen.enabled && session.memory.through > 0 && session.memory.at == i {
+            screen_add(mut screen, "compact", "Context compacted · ${session.memory.through} messages summarized")
+        }
+        let msg = session.messages[i]
         if msg.role == "user" {
             if msg.timestamp.is_none() && msg.content.starts_with("[Ben task notification]\n") {
                 chat_print(mut screen, visible(msg.content), "tool")
@@ -56,6 +60,9 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
             }
             else { std.sys.Stdio.eprintln("\n${model_display(o, msg.content)}") }
         }
+    }
+    if screen.enabled && session.memory.through > 0 && session.memory.at >= n {
+        screen_add(mut screen, "compact", "Context compacted · ${session.memory.through} messages summarized")
     }
 }
 
@@ -93,6 +100,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             _ => return chat_error(o, mut pending.screen, "Unavailable in demo mode. Try command, approvals or tasks.")
         }
     }
+    if o.demo && o.fullscreen && std.text.ascii_lower_str(text) == "timeline" { demo_history(o, mut pending.screen) }
     if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) {
         let (verb, _) = split_command(rest)
         if command == "/sandbox" || (command == "/prompt" && verb == "file") || command == "/image" {
@@ -183,6 +191,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             if !rest.is_empty() { return chat_error(o, mut pending.screen, "Use /compact without arguments.") }
             let result = if o.markdown_width > 0 { run_live(mut o, "", mut session, mut pending, bg, .Compact)? }
                 else { compact_context(o, mut session)? }
+            if o.fullscreen && result.ok { return screen_add(mut pending.screen, "compact", result.content) }
             return respond(o, mut pending.screen, result)
         }
         "/context" => context_info(o, session)
@@ -215,6 +224,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             pending.panels.items.clear()
             forget_agent_jobs(bg, mut pending.screen.sidebar)
             clear_screen_history(mut pending.screen)
+            open_timeline(mut pending.screen, session)
             recap(o, session, mut pending.screen)
             transcript_path(session)
         }
@@ -338,7 +348,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   $path\n  $provider   ·   $info")
     }
     if o.demo {
-        chat_print(mut screen, "${accent("Offline demo")}   Type anything for a tour, or try a scene\nthink · command · tasks · approvals · fail · long · chat · code")
+        chat_print(mut screen, "${accent("Offline demo")}   Type anything for a tour, or try a scene\nthink · command · tasks · approvals · fail · long · chat · code · timeline")
     } else {
         if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
             chat_print(mut screen, "  Project instructions skipped. Start with --trust to include them.")
@@ -350,6 +360,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             chat_print(mut screen, "  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
         }
     }
+    open_timeline(mut screen, session)
     recap(o, session, mut screen)
     let prompt = accent("❯ ")
     defer { if fullscreen { screen_leave(mouse) } }
@@ -363,6 +374,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             let _ = refresh_background(bg, mut pending.screen.sidebar)
             let label = if o.demo { "Offline demo" } else if o.provider == "chatgpt" { "ChatGPT" } else { visible(o.provider) }
             pending.screen.blood_theme = o.blood_theme
+            pending.screen.timeline.disabled = o.hide_timeline
             pending.screen.title = "$label   ·   $path"
             if !o.demo { pending.screen.git = git_summary() }
         }

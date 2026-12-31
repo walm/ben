@@ -69,6 +69,8 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         Suggestion { value: "/", hint: "Commands · ↑↓ select · Tab complete · Esc close" },
         Suggestion { value: "@", hint: "Files · ↑↓ select · Tab/Enter insert · Esc close" },
         Suggestion { value: "Ctrl+V", hint: "Paste a clipboard image · Ctrl+P previews at prompt" },
+        Suggestion { value: "Ctrl+L", hint: "Timeline · ↑↓ browse · B bookmark · N/P marks · Enter jump" },
+        Suggestion { value: "Ctrl+K", hint: "Bookmark hovered or current message" },
         Suggestion { value: "Ctrl+G", hint: "Open the draft in your editor" },
         Suggestion { value: "Ctrl+O", hint: "Toggle the latest saved panel" },
         Suggestion { value: "Ctrl+B", hint: "Move running Bash to Tasks and keep chatting" },

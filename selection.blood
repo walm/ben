@@ -48,10 +48,10 @@ priv fn selected_text(d: Drag) -> str {
         let soft = d.transcript && y - 2 < d.wraps.len() && d.wraps[y - 2]
         if y != first && !soft { out.push("\n") }
         let from = left
-        if d.transcript && left == 1 {
-            let prefix = plain_cells(d.frame[y - 1], 1, 4)
-            if !soft && prefix == "  │ " { from = 5 }
-            else if prefix.starts_with("  ") { from = 3 }
+        if d.transcript && left == d.left {
+            let prefix = plain_cells(d.frame[y - 1], left, left + 3)
+            if !soft && prefix == "  │ " { from += 4 }
+            else if prefix.starts_with("  ") { from += 2 }
         }
         let line = plain_cells(d.frame[y - 1], from, right)
         let continues = d.transcript && y < last && y - 1 < d.wraps.len() && d.wraps[y - 1]
@@ -87,11 +87,12 @@ priv fn drag_row(row: str, left: u64, right: u64) -> str {
 
 priv fn begin_drag(mut s: Screen, x: u64, y: u64, panel: u64 = 0) {
     if y < 2 || y > s.page + 1 || y > s.previous.len() { return }
-    let right = if x <= s.width { s.width } else { s.cols - 1 }
-    let left = if x <= s.width || s.width == 0 { 1u64 } else { s.width + 4 }
+    let edge = s.width + s.timeline.width
+    let right = if x <= edge { edge } else { s.cols - 1 }
+    let left = if x <= edge || edge == 0 { s.timeline.width + 1 } else { edge + 4 }
     if x < left { return }
     s.drag = .Some(Drag { start_x: x, start_y: y, x, y, left, right,
-        transcript: x <= s.width, panel, frame: s.previous.clone(), wraps: s.wraps.clone() })
+        transcript: x <= edge, panel, frame: s.previous.clone(), wraps: s.wraps.clone() })
 }
 
 priv fn update_drag(mut s: Screen, x: u64, y: u64, release: bool) {

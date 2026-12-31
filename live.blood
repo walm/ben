@@ -362,6 +362,7 @@ priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs {
 
 priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms: u64)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Clock } {
+    if msg.kind == "compacted" { screen_add(mut p.screen, "compact", visible(msg.content)); return }
     if msg.kind == "turn-count" { p.turn_count = visible(msg.content); return }
     if msg.kind == "summary" {
         if msg.content.is_empty() { return }
