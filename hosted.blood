@@ -1,0 +1,151 @@
+namespace ben
+
+// Providers with a public model catalog and an OpenAI-compatible chat API.
+// Grok uses a subscription sign-in. The others only take API keys.
+priv const GROK_MODEL: str = "grok-4.7"
+priv const XAI_API: str = "https://api.x.ai/v1"
+priv const XAI_MODELS: str = "https://api.x.ai/v1/models"
+priv const ZEN_API: str = "https://opencode.ai/inference/openai/v1"
+priv const ZEN_MODELS: str = "https://opencode.ai/inference/v1/models"
+priv const GO_API: str = "https://opencode.ai/inference/go/openai/v1"
+priv const GO_MODELS: str = "https://opencode.ai/inference/go/v1/models"
+
+pub fn key_providers() -> Vec<str> {
+    ["openai", "anthropic", "gemini", "openrouter", "xai", "opencode", "opencode-go"]
+}
+
+priv fn hosted(provider: str) -> bool {
+    match provider { "grok" | "xai" | "opencode" | "opencode-go" => true, _ => false }
+}
+
+priv fn provider_label(provider: str) -> str {
+    match provider { "chatgpt" => "ChatGPT", "grok" => "Grok", _ => visible(provider) }
+}
+
+// OpenCode Go routes by conversation and asks clients to name themselves.
+// xAI uses the same kind of hint for prompt caching. Send a hash, so neither
+// learns the local path or any text.
+priv fn conversation_id(s: Session) -> str {
+    let seed = s.path.clone()
+    if seed.is_empty() && !s.messages.is_empty() { seed = "${s.messages[0].timestamp ?? 0}\n${s.messages[0].content}" }
+    "ben-${std.hash.xxh64(seed, 0)}"
+}
+
+priv fn hosted_headers(o: Options, conversation: str) -> str {
+    if !hosted(o.provider) || !o.base.is_empty() { return "" }
+    let out = "user-agent = \"ben/$VERSION\"\n"
+    if conversation.is_empty() { return out }
+    let name = if o.provider == "grok" || o.provider == "xai" { "x-grok-conv-id" } else { "x-opencode-session" }
+    out.push("header = ${std.json.encode("$name: $conversation")}\n")
+    out
+}
+
+@derive(std.Json)
+priv struct HostedModel {
+    id: str,
+    // Ignore unsupported metadata without dropping the rest of the catalog.
+    @std.Json(rename: "type") kind: std.json.Value = .Null,
+    limit: std.json.Value = .Null,
+}
+
+@derive(std.Json)
+priv struct HostedCatalog { data: Vec<HostedModel> }
+
+priv fn hosted_models(provider: str, body: str) -> Vec<HostedModel> {
+    let catalog = std.json.decode<HostedCatalog>(body) ?? return []
+    let models: Vec<HostedModel> = []
+    for m in catalog.data {
+        if !valid_secret(m.id) || m.id.len() > 128 { continue }
+        if provider == "grok" || provider == "xai" {
+            // The same list also has image, video and research models.
+            if !m.id.starts_with("grok-") || m.id.contains("imagine") || m.id.contains("multi-agent") { continue }
+        } else {
+            if (m.kind.as_str() ?? "") != "chat" { continue }
+            // Free pay-as-you-go models only accept requests from OpenCode.
+            if provider == "opencode" && (m.id.ends_with("-free") || m.id == "big-pickle") { continue }
+        }
+        models.push(m.clone())
+        if models.len() == 256 { break }
+    }
+    models
+}
+
+priv fn hosted_window(m: HostedModel) -> u64 {
+    let .Some(size) = m.limit.get_view("context") else { return 0 }
+    let n = size.as_u64() ?? return 0
+    if n > 1_000_000_000 { 0 } else { n }
+}
+
+// xAI's list has no context sizes. Unknown models stay unmeasured.
+priv fn grok_window(model: str) -> u64 {
+    match model {
+        "grok-4.5" | "grok-4.6" | "grok-4.7" => 500_000,
+        "grok-4.3" => 1_000_000,
+        _ => if model.starts_with("grok-4.20-") { 1_000_000 } else { 0 },
+    }
+}
+
+priv fn hosted_catalog(provider: str) -> Result<Vec<str>, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let label = provider_label(provider)
+    let url = match provider { "opencode" => ZEN_MODELS, "opencode-go" => GO_MODELS, _ => XAI_MODELS }
+    // OpenCode publishes its lists. Never send it a key it does not need.
+    let key = ""
+    defer std.text.zeroize(mut key)
+    if provider == "grok" {
+        let access = grok_access()?
+        if !access.ok { return .Err(access.content) }
+        key = access.content
+    } else if provider == "xai" {
+        key = provider_key(Options { provider: provider.clone() })?
+        if key.is_empty() { return .Err("Run ben login xai or set XAI_API_KEY to list models.") }
+    }
+    let reply = hosted_http(url, "", key)?
+    if reply.status != 200 { return .Err("Could not list $label models (HTTP ${reply.status}).") }
+    let models = hosted_models(provider, reply.body)
+    if models.is_empty() { return .Err("No $label models available.") }
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let before = std.json.encode(data.windows)
+    let ids: Vec<str> = []
+    for m in models {
+        let size = hosted_window(m)
+        if size > 0 { data.windows.insert("$provider:${m.id}", size) }
+        ids.push(m.id.clone())
+    }
+    if std.json.encode(data.windows) != before && data.windows.len() <= 1024 { save_credentials(data)? }
+    .Ok(move ids)
+}
+
+priv fn hosted_list(provider: str) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    match hosted_catalog(provider)? {
+        .Ok(ids) => Outcome { ok: true, content: std.text.join(ids, "\n") }
+        .Err(reason) => problem(reason)
+    }
+}
+
+test "hosted catalogs keep usable chat models and their context sizes" {
+    let zen = r#"{"data":[{"id":"glm-5.3","type":"chat","limit":{"context":1000000}},{"id":"big-pickle","type":"chat"},{"id":"x-free","type":"chat"},{"id":"draw","type":"image"},{"id":"bad id","type":"chat"}]}"#
+    let models = hosted_models("opencode", zen)
+    assert models.len() == 1 && models[0].id == "glm-5.3" && hosted_window(models[0]) == 1_000_000
+    assert hosted_models("opencode-go", zen).len() == 3
+    let xai = r#"{"data":[{"id":"grok-4.7","object":"model"},{"id":"grok-imagine-video"},{"id":"grok-4.20-multi-agent-0309"}]}"#
+    let grok = hosted_models("grok", xai)
+    assert grok.len() == 1 && hosted_window(grok[0]) == 0 && grok_window(grok[0].id) == 500_000
+    assert hosted_models("grok", "<html>").is_empty()
+}
+
+test "conversation hints are stable, private and never sent to a custom endpoint" {
+    let s = Session { path: "/Users/someone/chat/transcript.json" }
+    let id = conversation_id(s)
+    assert id == conversation_id(s) && !id.contains("someone")
+    let o = Options { provider: "opencode-go" }
+    assert hosted_headers(o, id).contains("x-opencode-session: $id") && hosted_headers(o, id).contains("ben/$VERSION")
+    o.provider = "grok"
+    assert hosted_headers(o, id).contains("x-grok-conv-id")
+    o.base = "http://localhost/v1"
+    assert hosted_headers(o, id).is_empty()
+    assert hosted_headers(Options {}, id).is_empty()
+}

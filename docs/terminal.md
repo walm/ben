@@ -125,7 +125,7 @@ Project overrides take precedence over global defaults. Explicit command-line op
 
 Type `/models` and press **Enter**. The check mark shows the current model. Start typing a provider or model name to filter the list, move with **↑/↓**, and press **Enter** to switch. **Esc** cancels. Use **Ctrl+U** to clear the filter.
 
-The selection applies to this chat. Start with `/models --save` to make the selection your default for future chats. The picker uses the same choices as `/model --list`, including your visible ChatGPT models when using ChatGPT. In a plain or piped terminal, `/models` prints the numbered list instead. You can still use `/model 5` or `/model provider:model`.
+The selection applies to this chat. Start with `/models --save` to make the selection your default for future chats. The picker uses the same choices as `/model --list`, including the live model list when using ChatGPT, Grok, xAI or OpenCode. In a plain or piped terminal, `/models` prints the numbered list instead. You can still use `/model 5` or `/model provider:model`.
 
 **Changing providers sends the existing conversation to the selected provider on the next request.** Start with `/new` to keep that content separate.
 

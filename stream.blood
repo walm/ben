@@ -94,7 +94,7 @@ priv fn receive(mut child: std.sys.PipeChild, o: Options, mut state: StreamState
 priv fn streamed_body(body: str, o: Options) -> str {
     let out = body[..body.len() - 1].clone()
     out.push(",\"stream\":true")
-    if o.provider == "openai" && o.base.is_empty() {
+    if (o.provider == "openai" || hosted(o.provider)) && o.base.is_empty() {
         out.push(",\"stream_options\":{\"include_usage\":true}")
     }
     out.push("}")

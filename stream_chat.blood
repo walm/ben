@@ -54,8 +54,9 @@ priv fn chat_delta(mut s: StreamState, data: str) -> str fails { std.json.Bad } 
     }
     let choices = doc.field("choices")?
     let .Some(choice) = choices.next_elem()? else {
-        // include_usage sends one final chunk with no choices before [DONE].
-        if s.reason.is_empty() || usage.is_none() { s.reply.error = "Unexpected empty choices." }
+        // include_usage sends a final chunk with no choices before [DONE].
+        // Gateways can add their own, such as OpenCode's request cost.
+        if s.reason.is_empty() { s.reply.error = "Unexpected empty choices." }
         return ""
     }
     if !s.reason.is_empty() || choice.u64_or("index", 0)? != 0 || choices.next_elem()?.is_some() {

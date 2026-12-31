@@ -40,7 +40,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "doctor" => return doctor(o)?
         "acp" => return acp(o)?
         "login" | "logout" | "list-models" => {
-            let result = if o.action == "list-models" { plan_models(o.account)? } else { authenticate(o)? }
+            let result = if o.action == "list-models" { if hosted(o.provider) { hosted_list(o.provider)? } else { plan_models(o.account)? } } else { authenticate(o)? }
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
@@ -93,7 +93,10 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio 
     let plan = o.provider == "chatgpt"
     let openssl = std.sys.which("openssl", .BinaryOnly) ?? ""
     let key = if plan { if o.account > 0 { "ChatGPT #${o.account}" } else { "ChatGPT" } } else { key_name(o) }
+    let grok = o.provider == "grok"
+    if grok { key = "Grok" }
     let auth = if plan { plan_status(o.account)? }
+        else if grok { grok_status()? }
         else if std.sys.Env.var_non_empty(key).is_some() { "set" }
         else if o.base != "" { "unset · custom endpoint" }
         else if !provider_key(o)?.is_empty() { "saved" } else { "missing" }
@@ -102,5 +105,5 @@ priv fn doctor(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio 
     let out = "Ben $VERSION\n  model     ${o.provider} · ${o.model}\n  auth      $key $auth$extra\n  curl      $curl\n  bash      $bash\n  tools     ${tool_names(o)}\n  code      built in (BloodJS)\n  project   $trust\n  home      ${home()}\n"
     std.sys.Stdio.write_out(visible(out))?
     if plan && (openssl.is_empty() || auth != "plan enabled" || o.model == "auto") { return 1 }
-    if curl.is_empty() || (bash.is_empty() && !o.read_only) || auth == "missing" { 1 } else { 0 }
+    if curl.is_empty() || (bash.is_empty() && !o.read_only) || auth.starts_with("missing") { 1 } else { 0 }
 }

@@ -169,8 +169,8 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         }
         let timer = std.time.Timer.start()
         let instructions = turn_instructions(system, o.turns - step)
-        let reply = if session.memory.through == 0 { request(o, instructions, session.messages, tools) }
-            else { request(o, instructions, projected_history(session, session.messages.len()), tools) }
+        let reply = if session.memory.through == 0 { request(o, instructions, session.messages, tools, conversation_id(session)) }
+            else { request(o, instructions, projected_history(session, session.messages.len()), tools, conversation_id(session)) }
         if !reply.error.is_empty() {
             if !begun {
                 let _ = session.messages.pop() ?? return problem(reply.error)

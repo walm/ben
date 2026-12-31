@@ -36,7 +36,7 @@ priv fn pause_retry(o: Options, ms: u64) -> bool needs { std.sys.Clock, std.sys.
 
 // Use the system curl for HTTPS. The request and authorization travel over
 // a private pipe, never in the command line or a temporary file.
-priv fn post(o: Options, key: str, body: str, mut state: StreamState, mut attempt: HttpAttempt) -> Outcome
+priv fn post(o: Options, key: str, body: str, conversation: str, mut state: StreamState, mut attempt: HttpAttempt) -> Outcome
     needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 130_000_000_000
@@ -44,7 +44,7 @@ priv fn post(o: Options, key: str, body: str, mut state: StreamState, mut attemp
         "--connect-timeout", "10", "--max-filesize", "8388608", "--proto", "=http,https",
         "--header", "Content-Type: application/json", "--write-out", "\n%{http_code}\t%header{retry-after}",
         "--url", api_url(o), "--config", "-"]
-    let data = ""
+    let data = hosted_headers(o, conversation)
     if o.provider == "anthropic" {
         data.push("header = \"anthropic-version: 2023-06-01\"\n")
     }
@@ -71,7 +71,17 @@ priv fn post(o: Options, key: str, body: str, mut state: StreamState, mut attemp
         }
         return problem("Request failed. ${clipped(result.stderr.trim(), 600)}")
     }
-    http_result(raw, o.provider == "chatgpt", mut attempt)
+    let reply = http_result(raw, o.provider == "chatgpt", mut attempt)
+    if !reply.ok && o.provider == "grok" { reply.content.push(grok_refusal(reply.content)) }
+    reply
+}
+
+// Most providers send {"error":{"message":...}}. xAI sends plain text.
+priv fn error_text(body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Value.parse(body)?
+    let .Some(error) = root.get_view("error") else { return "Request rejected" }
+    let text = error.as_str() ?? item_text(error, "message")
+    if text.is_empty() { "Request rejected" } else { text }
 }
 
 priv fn http_body(raw: str, plan: bool = false) -> Outcome {
@@ -96,7 +106,7 @@ priv fn http_result(raw: str, plan: bool, mut attempt: HttpAttempt) -> Outcome {
                     response_error(err)?
                 }
                 else { root.str_or("detail", "Request rejected")? }
-            } else { root.field("error")?.field("message")?.as_str()? }
+            } else { error_text(body)? }
         } catch { std.json.Bad { .. } => "Request rejected" }
         if code == "429" && (body.contains("insufficient_quota") || body.contains("subscription_sharing_usage_limit_exceeded")) {
             attempt.retry = false
@@ -109,7 +119,7 @@ priv fn http_result(raw: str, plan: bool, mut attempt: HttpAttempt) -> Outcome {
     Outcome { ok: true, content: body.clone() }
 }
 
-pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>) -> Reply
+pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>, conversation: str = "") -> Reply
     needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Poll } {
     if interrupted(o) { return Reply { error: "Interrupted." } }
     let plan = o.provider == "chatgpt"
@@ -121,6 +131,13 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
         if !access.ok { return Reply { error: access.content } }
         if o.model == "auto" { return Reply { error: "No default ChatGPT model. Run ben model --list and ben model NAME." } }
         if !valid_secret(access.content) { return Reply { error: "Invalid ChatGPT credentials. Run ben login." } }
+        access.content
+    } else if o.provider == "grok" {
+        if !o.base.is_empty() { return Reply { error: "Grok sign-in cannot be used with a custom API base." } }
+        let access = grok_access() catch {
+            std.sys.IoError { kind, .. } => return Reply { error: "Grok sign-in failed (${kind.message()}). Run ben doctor." }
+        }
+        if !access.ok { return Reply { error: access.content } }
         access.content
     } else { provider_key(o) ?? return Reply { error: "Cannot read credentials. Run ben doctor." } }
     defer std.text.zeroize(mut key)
@@ -139,7 +156,7 @@ pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>)
     for i in 0..4 {
         if interrupted(o) { return Reply { error: "Interrupted." } }
         let attempt = HttpAttempt {}
-        response = post(o, key, body, mut state, mut attempt) catch {
+        response = post(o, key, body, conversation, mut state, mut attempt) catch {
             std.sys.IoError { kind, .. } => {
                 if interrupted(o) { return Reply { error: "Interrupted." } }
                 return Reply { error: "curl failed (${kind.message()}). Run ben doctor." }
@@ -177,6 +194,8 @@ test "HTTP status is separated from multiline responses" {
     assert http_body("first\nlast\n200").content == "first\nlast"
     assert http_body("{\"error\":{\"message\":\"retry\"}}\n429").content == "HTTP 429 · retry"
     assert !http_body("<html>\n502").ok
+    assert http_body("{\"code\":\"denied\",\"error\":\"No access\"}\n403").content == "HTTP 403 · No access"
+    assert http_body("{}\n400").content == "HTTP 400 · Request rejected"
 }
 
 test "ChatGPT plan HTTP errors give actionable recovery without changing API key errors" {

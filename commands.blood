@@ -126,7 +126,8 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
             if login { options.push(Suggestion { value: "$word status", hint: "Show connections and key sources" }) }
             let plan = if login { "Sign in with ChatGPT" } else { "Sign out of ChatGPT" }
             options.push(Suggestion { value: "$word chatgpt", hint: plan })
-            for provider in ["openai", "anthropic", "openrouter", "gemini"] {
+            options.push(Suggestion { value: "$word grok", hint: if login { "Sign in with a SuperGrok or X Premium plan" } else { "Sign out of Grok" } })
+            for provider in key_providers() {
                 let hint = if login { "Save an API key" } else { "Remove the saved key" }
                 options.push(Suggestion { value: "$word $provider", hint })
             }

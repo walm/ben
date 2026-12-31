@@ -25,16 +25,29 @@ priv fn param(mut form: str, name: str, value: str) {
 // curl config, or repeat an authorization or refresh grant after an I/O error.
 priv fn oauth_http(url: str, form: str = "", key: str = "") -> Http
     needs { std.sys.Process } fails { std.sys.IoError } {
+    if !key.is_empty() && (url != CATALOG || !valid_secret(key)) { fail std.sys.io(.Invalid, "Invalid ChatGPT access token") }
+    secret_http(SecretRequest { url: url.clone(), form: form.clone(), key: key.clone() })?
+}
+
+priv struct SecretRequest {
+    url: str,
+    form: str = "",
+    key: str = "",
+    agent: str = "",
+}
+
+// Callers decide which addresses may receive a key.
+priv fn secret_http(r: SecretRequest) -> Http needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 30_000_000_000
     cmd.args = ["-q", "--silent", "--globoff", "--max-time", "25", "--connect-timeout", "10",
         "--max-filesize", "1048576", "--proto", "=https", "--write-out", "\n%{http_code}",
-        "--url", url.clone(), "--config", "-"]
+        "--url", r.url.clone(), "--config", "-"]
     let config = "header = \"Accept: application/json\"\n"
-    if !form.is_empty() { config.push("data-binary = ${std.json.encode(form)}\n") }
-    if !key.is_empty() {
-        if url != CATALOG || !valid_secret(key) { fail std.sys.io(.Invalid, "Invalid ChatGPT access token") }
-        let header = "Authorization: Bearer $key"
+    if !r.agent.is_empty() { config.push("user-agent = ${std.json.encode(r.agent)}\n") }
+    if !r.form.is_empty() { config.push("data-binary = ${std.json.encode(r.form)}\n") }
+    if !r.key.is_empty() {
+        let header = "Authorization: Bearer ${r.key}"
         config.push("header = ${std.json.encode(header)}\n")
     }
     let child = std.sys.spawn_stdin(cmd)?
@@ -42,7 +55,7 @@ priv fn oauth_http(url: str, form: str = "", key: str = "") -> Http
         e => { std.sys.PipeChild.abort(move child); fail e }
     }
     let result = std.sys.PipeChild.close(move child)?
-    if result.status != std.sys.Exit.Code(0) { fail std.sys.io(.Invalid, "Could not reach OpenAI with curl") }
+    if result.status != std.sys.Exit.Code(0) { fail std.sys.io(.Invalid, "Could not reach the sign-in service with curl") }
     let raw = result.stdout
     let pos = raw.rfind("\n") ?? fail std.sys.io(.Invalid, "Missing response status")
     let status = std.num.parse_u64(raw[pos + 1..]) ?? 0

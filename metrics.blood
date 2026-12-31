@@ -15,7 +15,7 @@ pub struct Metrics {
 priv fn active_window(o: Options) -> u64 {
     if o.context_window > 0 { o.context_window }
     else if o.provider == "chatgpt" { std.num.max(o.catalog_window, o.catalog_max) }
-    else { 0 }
+    else { o.catalog_window }
 }
 
 priv fn apply_window(mut m: Metrics, o: Options) {

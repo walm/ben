@@ -130,8 +130,8 @@ priv fn select_model(mut o: Options, mut session: Session, args: str) -> str
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) || std.sys.Env.var("TERM") == .Some("dumb") {
         return model_choices(mut o)?
     }
-    let error = if o.provider == "chatgpt" {
-        std.sys.Stdio.write_err_bytes_no_sigpipe("  Loading ChatGPT models…")?
+    let error = if o.provider == "chatgpt" || hosted(o.provider) {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("  Loading ${provider_label(o.provider)} models…")?
         defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\r\x1b[J") }
         refresh_model_menu(mut o)?
     } else { refresh_model_menu(mut o)? }

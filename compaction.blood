@@ -80,7 +80,7 @@ priv fn compact_context(o: Options, mut s: Session) -> Outcome
     options.effort = ""
     event(o, "progress", "Compacting earlier messages…")
     let timer = std.time.Timer.start()
-    let result = request(options, COMPACT_INSTRUCTIONS, source, [])
+    let result = request(options, COMPACT_INSTRUCTIONS, source, [], conversation_id(s))
     if !result.error.is_empty() { return problem("Compaction failed: ${result.error}") }
     let previous = s.metrics.clone()
     let prior = s.memory.clone()

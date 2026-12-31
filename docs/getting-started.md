@@ -33,6 +33,12 @@ cd ben
 
 Run `ben login` with OpenSSL installed. Open the link on this computer and grant access to your ChatGPT plan. Availability depends on your plan and workspace policy. Prefer a key? [Choose an API provider](#api-keys).
 
+## Sign in with Grok
+
+Run `ben login grok` to use a SuperGrok or X Premium subscription. Open the link in any browser, check that the code matches, and approve access. This also works over SSH. The page may name the app Grok Build, because xAI has no separate registration for Ben.
+
+xAI decides which plans and apps may connect, and can change this. If requests fail with HTTP 403, save an API key with `ben login xai` instead. `grok` always uses your subscription and `xai` always uses an API key.
+
 ## Ask your first question
 
 Open a terminal in your project and run `ben`. Try:
@@ -57,6 +63,11 @@ Run `ben login openai`, substituting your provider below. Paste the key at the h
 | `anthropic` | `ANTHROPIC_API_KEY` |
 | `gemini` | `GEMINI_API_KEY` |
 | `openrouter` | `OPENROUTER_API_KEY` |
+| `xai` | `XAI_API_KEY` |
+| `opencode` (pay as you go) | `OPENCODE_API_KEY` |
+| `opencode-go` (Go subscription) | `OPENCODE_API_KEY` |
+
+For [OpenCode](https://opencode.ai/docs/go/), create a key in its console. Free pay-as-you-go models only work inside OpenCode, so Ben leaves them out of the list. Ben sends OpenCode and xAI its name and a hashed conversation ID, which they use for routing and caching.
 
 For a compatible server, use a tool-capable model and include the API version in the URL. Custom endpoints use only `BEN_API_KEY`, which can be unset locally. Use HTTPS for remote servers.
 
@@ -82,6 +93,6 @@ ben --provider openai --api-base http://127.0.0.1:8080/v1 -m local-model
 
 Ben stores credentials in plaintext in `~/.ben/auth.json` with owner-only permissions. Set `BEN_HOME` to an absolute path to move Ben’s data. Keep it outside shared or version-controlled folders.
 
-Run `ben logout` to sign out of ChatGPT. If Ben can’t confirm revocation, disconnect it in [ChatGPT settings](https://chatgpt.com/settings/usage).
+Run `ben logout grok` to sign out of Grok. Run `ben logout` to sign out of ChatGPT. If Ben can’t confirm revocation, disconnect it in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
 [Terminal guide](terminal.md) · [Tools and approvals](tools.md) · [All guides](README.md)

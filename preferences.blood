@@ -13,9 +13,20 @@ priv fn refresh_model_menu(mut o: Options) -> str
             }
         }
         resolve_model(mut o)?
+    } else if hosted(o.provider) && o.base.is_empty() {
+        match hosted_catalog(o.provider)? {
+            // Keep local commands usable offline or before saving a key.
+            .Err(reason) => { if o.provider == "grok" { return reason }; ids.push("${o.provider}:${o.model}") }
+            .Ok(models) => { for id in models { ids.push("${o.provider}:$id") } }
+        }
+        resolve_model(mut o)?
     } else { ids.push("${o.provider}:${o.model}") }
     if o.base.is_empty() {
-        for name in ["openai", "anthropic", "gemini", "openrouter", "chatgpt"] {
+        let names = key_providers()
+        names.push("grok")
+        names.push("chatgpt")
+        for name in names {
+            if hosted(name) && (name == o.provider || home().is_empty()) { continue }
             let opts = Options { provider: name.clone() }
             if !parse_options(mut opts, []).is_empty() { continue }
             if name == "chatgpt" {
@@ -23,6 +34,9 @@ priv fn refresh_model_menu(mut o: Options) -> str
                 resolve_model(mut opts)?
                 if opts.model == "auto" { continue }
             }
+            // Offer these once they are set up.
+            if name == "grok" && credentials()?.grok.is_none() { continue }
+            if name != "grok" && hosted(name) && provider_key(opts)?.is_empty() { continue }
             let id = "$name:${opts.model}"
             if !ids.contains(id) { ids.push(id) }
         }
@@ -52,7 +66,9 @@ priv fn choose_model(mut o: Options, choice: str) -> str needs { std.sys.Env, st
     let provider = o.provider.clone()
     if (try value.find(":")) is .Ok(i) {
         let prefix = value[..i].clone()
-        let providers: Vec<str> = ["chatgpt", "openai", "anthropic", "gemini", "openrouter"]
+        let providers = key_providers()
+        providers.push("chatgpt")
+        providers.push("grok")
         if providers.contains(prefix) {
             provider = move prefix
             value = value[i + 1..].clone()

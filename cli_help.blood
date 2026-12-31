@@ -16,6 +16,7 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
         ]),
         ("Accounts", [
             ("ben login", "[chatgpt]", "Sign in with your ChatGPT account"),
+            ("ben login", "grok", "Sign in with a SuperGrok or X Premium plan"),
             ("--no-browser", "", "Print the login link without opening a browser"),
             ("--new-account", "", "Register another ChatGPT account"),
             ("ben login", "PROVIDER", "Save an API key from the terminal or stdin"),
@@ -26,9 +27,9 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
         ]),
         ("Models and input", [
             ("ben model", "[NAME]", "Show the active model or save a default"),
-            ("ben model --list", "", "List available ChatGPT models"),
+            ("ben model --list", "", "List models for ChatGPT, Grok, xAI or OpenCode"),
             ("-m, --model", "NAME", "Override BEN_MODEL for this run"),
-            ("--provider", "NAME", "chatgpt, openai, anthropic, gemini or openrouter"),
+            ("--provider", "NAME", "chatgpt, grok, openai, anthropic, gemini, openrouter, xai, opencode or opencode-go"),
             ("--api-base", "URL", "Set an API root including /v1. Uses BEN_API_KEY"),
             ("--effort", "LEVEL", "low, medium, high or default"),
             ("--image", "PATH", "Attach a local image to the next prompt"),

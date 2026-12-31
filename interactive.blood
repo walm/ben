@@ -336,7 +336,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
     if std.sys.Env.var_non_empty("HOME") is .Some(root) && dir.starts_with("$root/") {
         dir = "~${dir[root.len()..]}"
     }
-    let provider = if o.provider == "chatgpt" { "ChatGPT" } else { o.provider.clone() }
+    let provider = provider_label(o.provider)
     let fullscreen = o.fullscreen
     let mouse = std.sys.Env.var_non_empty("BEN_NO_MOUSE").is_none()
     let path = visible(dir).replace("\n", " ").replace("\t", " ")
@@ -356,8 +356,11 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         if o.provider == "chatgpt" {
             let status = plan_status(o.account)?
             if status != "plan enabled" { chat_print(mut screen, "  ChatGPT $status") }
+        } else if o.provider == "grok" {
+            let status = grok_status()?
+            if status != "signed in" { chat_print(mut screen, "  Grok $status") }
         } else if o.base.is_empty() && provider_key(o)?.is_empty() {
-            chat_print(mut screen, "  Use /login for ChatGPT or set ${key_name(o)}. Local commands are available.")
+            chat_print(mut screen, "  Use /login for ChatGPT, /login grok or set ${key_name(o)}. Local commands are available.")
         }
     }
     open_timeline(mut screen, session)
@@ -372,7 +375,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
     loop {
         if fullscreen {
             let _ = refresh_background(bg, mut pending.screen.sidebar)
-            let label = if o.demo { "Offline demo" } else if o.provider == "chatgpt" { "ChatGPT" } else { visible(o.provider) }
+            let label = if o.demo { "Offline demo" } else { provider_label(o.provider) }
             pending.screen.blood_theme = o.blood_theme
             pending.screen.timeline.disabled = o.hide_timeline
             pending.screen.title = "$label   ·   $path"

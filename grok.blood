@@ -1,0 +1,185 @@
+namespace ben
+
+// Endpoints from https://auth.x.ai/.well-known/openid-configuration. xAI has
+// no public client registration, so this is Grok Build's public client ID,
+// as used by OpenCode. The referrer tells xAI the request comes from Ben.
+priv const GROK_CLIENT: str = "b1a00492-073a-47ea-816f-4c329264a828"
+priv const GROK_DEVICE: str = "https://auth.x.ai/oauth2/device/code"
+priv const GROK_TOKEN: str = "https://auth.x.ai/oauth2/token"
+priv const GROK_REVOKE: str = "https://auth.x.ai/oauth2/revoke"
+priv const GROK_SCOPE: str = "openid offline_access grok-cli:access api:access"
+priv const GROK_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+priv const GROK_HINT: str = "To use an API key instead, run ben login xai."
+
+@derive(std.Json)
+priv struct GrokSession {
+    access_token: str = "",
+    refresh_token: str = "",
+    expires_at: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct DeviceCode {
+    device_code: str,
+    user_code: str,
+    verification_uri: str,
+    verification_uri_complete: str = "",
+    expires_in: u64 = 300,
+    interval: u64 = 5,
+}
+
+@derive(std.Json)
+priv struct GrokTokens {
+    access_token: str,
+    // Refreshes can omit this when the previous token stays valid.
+    refresh_token: str = "",
+    expires_in: u64 = 3600,
+}
+
+// Tokens and keys only go to these fixed addresses, never to a configured one.
+priv fn hosted_http(url: str, form: str = "", key: str = "") -> Http needs { std.sys.Process } fails { std.sys.IoError } {
+    if !key.is_empty() && (url != XAI_MODELS || !valid_secret(key)) { fail std.sys.io(.Invalid, "Invalid xAI access token") }
+    secret_http(SecretRequest { url: url.clone(), form: form.clone(), key: key.clone(), agent: "ben/$VERSION" })?
+}
+
+priv fn device_ok(d: DeviceCode) -> bool {
+    let link = if d.verification_uri_complete.is_empty() { d.verification_uri } else { d.verification_uri_complete }
+    // The link is opened in a browser. Accept only xAI's own sign-in pages.
+    let ours = link.starts_with("https://accounts.x.ai/") || link.starts_with("https://auth.x.ai/")
+    ours && valid_secret(link) && valid_secret(d.verification_uri) && valid_secret(d.user_code)
+        && valid_secret(d.device_code) && d.user_code.len() <= 64 && d.expires_in > 0
+}
+
+priv fn grok_tokens(mut s: GrokSession, body: str, now: u64) -> bool {
+    let t = std.json.decode<GrokTokens>(body) ?? return false
+    if t.refresh_token.is_empty() { t.refresh_token = s.refresh_token.clone() }
+    if !valid_secret(t.access_token) || !valid_secret(t.refresh_token) || t.expires_in == 0 || t.expires_in > 31_536_000 {
+        return false
+    }
+    s = GrokSession { access_token: move t.access_token, refresh_token: move t.refresh_token, expires_at: now + t.expires_in }
+    true
+}
+
+priv fn await_grok(d: DeviceCode) -> Result<GrokSession, str> needs { std.sys.Process, std.sys.Clock } {
+    let form = "grant_type="
+    std.enc.push_percent(mut form, GROK_GRANT, .Component)
+    param(mut form, "client_id", GROK_CLIENT)
+    param(mut form, "device_code", d.device_code)
+    let deadline = now_seconds() + std.num.min(d.expires_in, 900)
+    let interval = std.num.clamp(d.interval, 1, 60)
+    while now_seconds() < deadline {
+        std.sys.Clock.sleep(std.time.seconds(interval.to_i64()))
+        // A dropped connection does not end the browser's sign-in.
+        let reply = hosted_http(GROK_TOKEN, form) ?? continue
+        if reply.status == 200 {
+            let s = GrokSession {}
+            if !grok_tokens(mut s, reply.body, now_seconds()) { return .Err("Incomplete Grok token response.") }
+            return .Ok(move s)
+        }
+        match token_error(reply.body) {
+            "authorization_pending" => ()
+            "slow_down" => interval = std.num.min(interval + 5, 60)
+            "access_denied" | "authorization_denied" => return .Err("Grok sign-in was declined.")
+            "expired_token" => return .Err("The Grok sign-in code expired. Run ben login grok to try again.")
+            code => if reply.status < 500 { return .Err("Grok sign-in failed (HTTP ${reply.status} · $code). $GROK_HINT") }
+        }
+    }
+    .Err("Grok sign-in timed out. Run ben login grok to try again.")
+}
+
+priv fn grok_login(o: Options) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.which("curl", .BinaryOnly).is_none() { return problem("Install curl before signing in to Grok.") }
+    let form = "client_id=$GROK_CLIENT"
+    param(mut form, "scope", GROK_SCOPE)
+    param(mut form, "referrer", "ben")
+    let reply = hosted_http(GROK_DEVICE, form)?
+    if reply.status != 200 {
+        return problem("Could not start Grok sign-in (HTTP ${reply.status} · ${token_error(reply.body)}). $GROK_HINT")
+    }
+    let d = std.json.decode<DeviceCode>(reply.body) ?? return problem("Invalid Grok sign-in response.")
+    if !device_ok(d) { return problem("Unexpected Grok sign-in response.") }
+    let link = if d.verification_uri_complete.is_empty() { d.verification_uri } else { d.verification_uri_complete }
+    std.sys.Stdio.eprintln("Continue with Grok in any browser\n$link\n\nCheck that it shows this code · ${d.user_code}\nxAI may name the app Grok Build. Waiting for sign-in…")
+    if !o.no_browser { open_sign_in(link) }
+    let session = match await_grok(d) {
+        .Ok(s) => move s
+        .Err(reason) => return problem(reason)
+    }
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    data.grok = .Some(move session)
+    save_credentials(data)?
+    select_provider("grok", o.clean)?
+    Outcome { ok: true, content: "Signed in with Grok. Requests use your SuperGrok or X Premium subscription.\nModel · $GROK_MODEL" }
+}
+
+priv fn grok_logout() -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let s = move data.grok ?? return problem("Not signed in to Grok.")
+    data.grok = .None
+    let form = "token_type_hint=refresh_token"
+    param(mut form, "client_id", GROK_CLIENT)
+    param(mut form, "token", s.refresh_token)
+    let reply = hosted_http(GROK_REVOKE, form) ?? Http { status: 0, body: "" }
+    save_credentials(data)?
+    if reply.status != 200 { return problem("Signed out locally. Could not confirm revocation with xAI.") }
+    Outcome { ok: true, content: "Signed out of Grok." }
+}
+
+priv fn grok_access() -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    // xAI rotates refresh tokens. Another worker may just have used this one.
+    let data = credentials()?
+    let s = data.grok.clone() ?? return problem("Sign in first with ben login grok.")
+    if s.expires_at > now_seconds() + 120 { return Outcome { ok: true, content: s.access_token } }
+    let form = "grant_type=refresh_token"
+    param(mut form, "client_id", GROK_CLIENT)
+    param(mut form, "refresh_token", s.refresh_token)
+    let reply = hosted_http(GROK_TOKEN, form)?
+    if reply.status != 200 {
+        let code = token_error(reply.body)
+        if terminal_refresh(code) {
+            data.grok = .None
+            save_credentials(data)?
+            return problem("Grok session expired ($code). Run ben login grok.")
+        }
+        return problem("Grok refresh failed (HTTP ${reply.status} · $code).")
+    }
+    if !grok_tokens(mut s, reply.body, now_seconds()) { return problem("Incomplete Grok token response. Run ben login grok.") }
+    let token = s.access_token.clone()
+    data.grok = .Some(move s)
+    save_credentials(data)?
+    Outcome { ok: true, content: token }
+}
+
+priv fn grok_status() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if credentials()?.grok.is_some() { "signed in" } else { "missing · run ben login grok" }
+}
+
+// Signing in proves the account, not that its plan covers API use.
+priv fn grok_refusal(detail: str) -> str {
+    if detail.starts_with("HTTP 401") { return " Sign in again with ben login grok." }
+    if detail.starts_with("HTTP 402") || detail.starts_with("HTTP 403") {
+        return " xAI may not allow this plan or app. $GROK_HINT"
+    }
+    ""
+}
+
+test "Grok sign-in accepts only xAI pages and keeps an unrotated refresh token" {
+    let d = DeviceCode { device_code: "device", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/oauth2/device" }
+    assert device_ok(d)
+    d.verification_uri_complete = "https://accounts.x.ai.example.invalid/device"
+    assert !device_ok(d)
+    let s = GrokSession { refresh_token: "first" }
+    assert grok_tokens(mut s, r#"{"access_token":"a","expires_in":60}"#, 100)
+    assert s.access_token == "a" && s.refresh_token == "first" && s.expires_at == 160
+    assert !grok_tokens(mut s, r#"{"access_token":"a b","expires_in":60}"#, 100) && s.access_token == "a"
+    assert !grok_tokens(mut s, r#"{"access_token":"b","expires_in":0}"#, 100)
+    assert grok_refusal("HTTP 403 · no").contains("ben login xai") && grok_refusal("HTTP 500 · no").is_empty()
+}

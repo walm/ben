@@ -1,5 +1,14 @@
 namespace ben
 
+test "chat stream tolerates a gateway's extra chunk after usage" {
+    let s = StreamState {}
+    let _ = chat_delta(mut s, r#"{"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}"#)?
+    let _ = chat_delta(mut s, r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}"#)?
+    let _ = chat_delta(mut s, r#"{"choices":[],"cost":"0.001"}"#)?
+    let _ = chat_delta(mut s, "[DONE]")?
+    assert s.done && s.reply.error.is_empty() && s.reply.input == 12
+}
+
 test "chat stream returns incremental text and accepts usage before DONE" {
     let s = StreamState {}
     assert chat_delta(mut s, r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":null}],"usage":null}"#)? == ""

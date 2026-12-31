@@ -263,7 +263,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     }
     let auth = o.action == "login" || o.action == "logout"
     if auth && o.target.is_empty() { o.target = "chatgpt" }
-    if (o.new_account || o.no_browser) && (o.action != "login" || o.target != "chatgpt") {
+    if (o.new_account && (o.action != "login" || o.target != "chatgpt"))
+        || (o.no_browser && (o.action != "login" || (o.target != "chatgpt" && o.target != "grok"))) {
         return "Use --new-account or --no-browser with ben login."
     }
     if o.account > 0 {
@@ -275,6 +276,9 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     }
     if !auth && o.provider == "chatgpt" && !o.base.is_empty() {
         return "ChatGPT plan credentials cannot be used with --api-base or BEN_API_BASE. Choose an API key provider."
+    }
+    if !auth && o.provider == "grok" && !o.base.is_empty() {
+        return "Grok sign-in cannot be used with --api-base or BEN_API_BASE. Choose an API key provider."
     }
     if o.clean && (o.action == "set-tools" || o.action == "set-model") { return "Cannot save with --no-config." }
     if !o.json && o.action != "chat" && o.action != "acp" { o.stream = false }
@@ -291,7 +295,9 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         "anthropic" => "claude-sonnet-4-6",
         "openrouter" => "openai/gpt-4.1",
         "gemini" => "gemini-3.5-flash-lite",
-        _ => return "Unsupported provider. Use chatgpt, openai, anthropic, gemini or openrouter.",
+        "grok" | "xai" => GROK_MODEL,
+        "opencode" | "opencode-go" => "glm-5.3",
+        _ => return "Unsupported provider. Use chatgpt, grok, openai, anthropic, gemini, openrouter, xai, opencode or opencode-go.",
     }
     if o.model.is_empty() { o.model = move default_model }
     if !o.base.is_empty() && !endpoint_ok(o.base) {
@@ -324,6 +330,8 @@ pub fn key_name(o: Options) -> str {
         "anthropic" => "ANTHROPIC_API_KEY",
         "openrouter" => "OPENROUTER_API_KEY",
         "gemini" => "GEMINI_API_KEY",
+        "xai" => "XAI_API_KEY",
+        "opencode" | "opencode-go" => "OPENCODE_API_KEY",
         _ => "OPENAI_API_KEY",
     }
 }
@@ -335,6 +343,9 @@ pub fn api_url(o: Options) -> str {
             "anthropic" => "https://api.anthropic.com/v1",
             "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai",
             "openrouter" => "https://openrouter.ai/api/v1",
+            "grok" | "xai" => XAI_API,
+            "opencode" => ZEN_API,
+            "opencode-go" => GO_API,
             _ => "https://api.openai.com/v1",
         }
     }
