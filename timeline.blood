@@ -12,6 +12,9 @@ priv struct Timeline {
     focus: Option<u64> = .None,
     offset: Option<u64> = .None,
     current: u64 = 0,
+    from: u64 = 0,
+    to: u64 = 0,
+    per: u64 = 1,
     popup: bool = false,
     toggle: Option<u64> = .None,
     path: str = "",
@@ -93,39 +96,83 @@ priv fn timeline_layout(mut s: Screen) {
     let n = s.timeline.blocks.len()
     if n == 0 { return }
     let current: u64 = 0
+    let from = n
+    let to: u64 = 0
     for i in 0..n {
-        if !s.following && s.blocks[s.timeline.blocks[i]].start > s.top { break }
-        current = i
+        let b = s.blocks[s.timeline.blocks[i]]
+        if s.following || b.start <= s.top { current = i }
+        // Light up every message on screen, so the ticks move as it scrolls.
+        if b.start < s.top + s.page && b.start + block_rows(b) > s.top {
+            from = std.num.min(from, i)
+            to = i + 1
+        }
     }
     s.timeline.current = current
+    s.timeline.from = from
+    s.timeline.to = to
+    s.timeline.per = if s.color { 2 } else { 1 }
     // A compact group in the middle of the screen. The rest scrolls.
-    let size = std.num.min(n, std.num.clamp(s.page * 2 / 5, 4, 15))
-    let center = s.timeline.focus ?? current
+    let rows = std.num.clamp(s.page / 3, 3, 12)
+    let size = std.num.min(n, rows * s.timeline.per)
+    let center = s.timeline.focus ?? if from < to { (from + to) / 2 } else { current }
     let first = s.timeline.offset ?? center.saturating_sub(size / 2)
     s.timeline.first = std.num.min(n - size, first)
     s.timeline.size = size
-    s.timeline.y = 2 + (s.page - size) / 2
+    s.timeline.y = 2 + (s.page - timeline_rows(s.timeline)) / 2
 }
 
+priv fn timeline_rows(t: Timeline) -> u64 { (t.size + t.per - 1) / t.per }
+
+// Two ticks share a row. The mouse only reports whole cells, so the left
+// half of the row selects the upper tick and the right half the lower one.
 priv fn tick_at(t: Timeline, x: u64, y: u64) -> Option<u64> {
-    if x == 0 || x > t.width || y < t.y || y >= t.y + t.size { return .None }
-    .Some(t.first + y - t.y)
+    if x == 0 || x > t.width || t.size == 0 || y < t.y || y >= t.y + timeline_rows(t) { return .None }
+    let slot = (y - t.y) * t.per + if t.per == 2 && x > 2 { 1 } else { 0 }
+    .Some(t.first + std.num.min(slot, t.size - 1))
+}
+
+priv fn timeline_aim(s: Screen) -> Option<u64> {
+    if s.timeline.focus.is_some() { return s.timeline.focus }
+    tick_at(s.timeline, s.pointer_x, s.pointer_y)
+}
+
+// Cells and a 256-color index for one tick. Only errors, compactions and
+// bookmarks have a color. Messages on screen are brighter and longer.
+priv fn tick_mark(s: Screen, i: u64) -> (u64, u64) {
+    let t = s.timeline
+    if i >= t.first + t.size { return (0, 0) }
+    let b = s.blocks[t.blocks[i]]
+    let aim = timeline_aim(s)
+    let hot = aim == .Some(i)
+    let near = if aim is .Some(k) { k + 1 == i || i + 1 == k } else { false }
+    let seen = i >= t.from && i < t.to
+    let color: u64 = if b.marked { if s.color && s.blood_theme { 211 } else { 6 } } else if b.kind == "error" || b.kind == "failed-bash" { 1 }
+        else if b.kind == "compact" { 3 } else if hot || seen { 252 } else { 240 }
+    (if hot { 3 } else if seen || near { 2 } else { 1 }, color)
 }
 
 priv fn timeline_tick(s: Screen, y: u64) -> str {
     let t = s.timeline
+    let rows = timeline_rows(t)
     if y + 1 == t.y && t.first > 0 { return tint(" ↑  ", "2", s.color) }
-    if y == t.y + t.size && t.first + t.size < t.blocks.len() { return tint(" ↓  ", "2", s.color) }
-    let i = tick_at(t, 1, y) ?? return "    "
-    let b = s.blocks[t.blocks[i]]
-    let aim = if t.focus.is_some() { t.focus } else { tick_at(t, s.pointer_x, s.pointer_y) }
-    let hot = aim == .Some(i)
-    let near = if aim is .Some(k) { k + 1 == i || i + 1 == k } else { false }
-    let style = if b.marked { "1;36" } else if b.kind == "error" || b.kind == "failed-bash" { "31" }
-        else if b.kind == "compact" { "33" } else { "2" }
-    let glyph = if b.marked { "◆" } else if style == "31" { "!" } else if style == "33" { "≡" } else { "─" }
-    let tail = if hot { "──" } else if i == t.current { "─ " } else if near { "╴ " } else { "  " }
-    tint(" $glyph$tail", style, s.color)
+    if y == t.y + rows && t.first + t.size < t.blocks.len() { return tint(" ↓  ", "2", s.color) }
+    if y < t.y || y >= t.y + rows { return "    " }
+    let i = t.first + (y - t.y) * t.per
+    let (upper, color) = tick_mark(s, i)
+    if t.per == 1 {
+        let glyph = match color { 6 => "◆", 1 => "!", 3 => "≡", _ => "─" }
+        return " $glyph${std.text.repeat("─", upper - 1)}${std.text.repeat(" ", 3 - upper)}"
+    }
+    // A box line sits mid-cell and an underline at its foot. Together they
+    // draw two evenly spaced thin lines, each with a color of its own.
+    let (lower, below) = tick_mark(s, i + 1)
+    let out = " "
+    for cell in 0..3 {
+        let glyph = if cell < upper { "─" } else { " " }
+        let line = if cell < lower { ";4;58:5:$below" } else { "" }
+        out.push(tint(glyph, "38;5;$color$line", true))
+    }
+    out
 }
 
 priv fn timeline_jump(mut s: Screen, index: u64) {
@@ -141,9 +188,12 @@ priv fn timeline_jump(mut s: Screen, index: u64) {
 
 priv fn timeline_mouse(mut s: Screen, button: str, x: u64, y: u64) {
     let t = s.timeline
-    if button == "64" || button == "65" || (button == "0" && (y + 1 == t.y || y == t.y + t.size)) {
+    if button == "64" || button == "65" || (button == "0" && (y + 1 == t.y || y == t.y + timeline_rows(t))) {
         let up = button == "64" || (button == "0" && y + 1 == t.y)
-        let first = if up { t.first.saturating_sub(3) } else { std.num.min(t.blocks.len().saturating_sub(t.size), t.first + 3) }
+        // Several wheel events can arrive before the next repaint.
+        let last = t.blocks.len().saturating_sub(t.size)
+        let from = t.offset ?? t.first
+        let first = if up { from.saturating_sub(4) } else { std.num.min(last, from + 4) }
         s.timeline.offset = .Some(first)
         return
     }
@@ -194,7 +244,7 @@ priv fn timeline_preview(s: Screen, mut out: str) -> bool {
     }
     lines.push("Message ${i + 1} of ${t.blocks.len()}")
     let hint = if width < 32 { " Enter jump · B mark " } else if t.focus.is_some() { " B mark · N/P · Enter jump " } else { " Click jump · Right mark " }
-    let y = std.num.clamp((t.y + i.saturating_sub(t.first)).saturating_sub(2), 2, s.page - lines.len())
+    let y = std.num.clamp((t.y + i.saturating_sub(t.first) / t.per).saturating_sub(2), 2, s.page - lines.len())
     let pane = HelpPane { width, page: lines.len(), lines, x: 6, y }
     let rows = help_rows(pane, false, " History ", hint)
     if s.color {

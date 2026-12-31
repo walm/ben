@@ -1,6 +1,7 @@
 """Exercise the actual terminal grid with python3 tests/fullscreen.py and tmux."""
 
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -184,6 +185,25 @@ class FullscreenTest(unittest.TestCase):
         self.wait("Use /continue after")
         self.quit()
 
+    def ticks(self):
+        """Screen rows of the timeline, as (row number, styled margin)."""
+        rows = self.tmux("capture-pane", "-ep").splitlines()
+        # Two ticks share a row, a box line and an underline.
+        return [(y, row[:90]) for y, row in enumerate(rows, 1)
+                if re.match(r" (?:\x1b\[[0-9;:]*m)+─", row)]
+
+    def wait_ticks(self, check):
+        deadline = time.monotonic() + 6
+        while not check(self.ticks()):
+            if time.monotonic() >= deadline:
+                self.fail(repr(self.ticks()))
+            time.sleep(.025)
+        return self.ticks()
+
+    @staticmethod
+    def marked(ticks):
+        return any("8;5;6m" in row for _, row in ticks)
+
     def test_timeline_hover_bookmark_and_resume(self):
         fixture = terminal.TerminalTest.fixture(self, color=True, parts=('short reply',))
         self.start(fixture)
@@ -191,22 +211,28 @@ class FullscreenTest(unittest.TestCase):
             self.send(prompt + '\r')
             self.wait(prompt, 'short reply', 'tok/s')
         self.send('draft')
-        view = self.wait('draft', ' ─ ')
-        y = next(i for i, line in enumerate(view.splitlines(), 1) if line.startswith(' ─ '))
+        self.wait('draft')
+        y = self.wait_ticks(lambda t: len(t) == 2)[0][0]
+        # The right half of a row reaches its lower tick.
+        self.send(f'\x1b[<35;4;{y}M')
+        self.wait('History', 'Message 2 of 4', 'short reply')
         self.send(f'\x1b[<35;2;{y}M')
         self.wait('History', 'Message 1 of 4', 'before')
         self.send(f'\x1b[<2;2;{y}M\x1b[<2;2;{y}m')
-        self.wait('Bookmark added', 'Bookmarked', '◆')
+        self.wait('Bookmark added', 'Bookmarked')
+        self.wait_ticks(self.marked)
         self.send('\x1b[<35;50;5M')
-        self.wait('draft', '◆', absent=('History',))
+        self.wait('draft', absent=('History',))
         self.send('\x15/resume\r')
-        self.wait('Resumed 4 messages', '◆')
+        self.wait('Resumed 4 messages')
+        self.wait_ticks(self.marked)
         self.send('saved draft\x0c')
         self.wait('Message 4 of 4')
         self.send('p')
         self.wait('Message 1 of 4', 'Bookmarked')
         self.send('b')
-        self.wait('Bookmark removed', absent=('◆', 'Bookmarked'))
+        self.wait('Bookmark removed', absent=('Bookmarked',))
+        self.wait_ticks(lambda t: not self.marked(t))
         self.send('\r')
         self.wait('saved draft', absent=('History',))
         self.send('\x15/q\r')
@@ -215,24 +241,49 @@ class FullscreenTest(unittest.TestCase):
     def test_demo_timeline(self):
         self.start()
         self.send('timeline\r')
-        view = self.wait('Demo complete.', 'Context compacted', ' ≡', ' ! ')
-        rows = view.splitlines()
-        colors = self.tmux('capture-pane', '-ep')
-        self.assertRegex(colors, r'\x1b\[31m !')
-        self.assertRegex(colors, r'\x1b\[33m ≡')
-        y = next(i for i, row in enumerate(rows, 1) if row.startswith(' ! '))
+        self.wait('Demo complete.', 'Context compacted')
+        ticks = self.wait_ticks(lambda t: len(t) == 10)
+        # The error is message 9, the upper tick of the fifth row.
+        y, row = ticks[4]
+        self.assertIn('38;5;1m', row)
+        self.assertIn('58;5;3m', ticks[8][1])
         self.send(f'\x1b[<35;2;{y}M')
         self.wait('History', 'Error', '│ Simulated connection failure', 'Message 9 of 19')
         self.send(f'\x1b[<0;2;{y}M\x1b[<0;2;{y}m')
         self.wait('! Error  Simulated connection failure', absent=('History',))
         self.send('\x0b')
-        self.wait('Bookmark added', '◆')
+        self.wait('Bookmark added')
+        self.wait_ticks(self.marked)
         self.send('\x0c')
         self.wait('Bookmarked', 'Message 9 of 19')
         self.send('b')
-        self.wait('Bookmark removed', absent=('◆',))
+        self.wait('Bookmark removed')
+        self.wait_ticks(lambda t: not self.marked(t))
         self.send('\x1b')
         self.wait('Ask Ben anything', absent=('History',))
+        self.quit()
+
+    def test_timeline_follows_scrolling(self):
+        def lit(ticks):
+            return [i for i, (_, row) in enumerate(ticks) if '8;5;252m' in row]
+        self.start()
+        self.send('timeline\r')
+        self.wait('Demo complete.')
+        ticks = self.wait_ticks(lambda t: len(t) == 10 and 9 in lit(t))
+        self.assertNotIn(0, lit(ticks))
+        self.send('\x1b[<64;50;5M' * 60)
+        self.wait_ticks(lambda t: 0 in lit(t) and 9 not in lit(t))
+        self.send('\x1b[<65;50;5M' * 60)
+        self.wait_ticks(lambda t: 9 in lit(t) and 0 not in lit(t))
+        # More messages than fit. Browse away, then scroll the chat to resync.
+        self.send('timeline\r')
+        self.wait('↑', 'Context compacted', 'ctx 68', absent=('↓',))
+        y = self.wait_ticks(lambda t: len(t) == 10)[0][0]
+        self.send(f'\x1b[<64;2;{y}M' * 12)
+        self.wait('↓', absent=('↑',))
+        self.send('\x1b[<64;50;5M')
+        self.wait('↑')
+        self.wait_ticks(lit)
         self.quit()
 
     def test_inline_diff_and_history(self):

@@ -330,6 +330,7 @@ priv fn toggle_panel(mut s: Screen, number: u64) -> bool {
 
 priv fn scroll_screen(mut s: Screen, up: bool, amount: u64) {
     let last = s.total.saturating_sub(s.page)
+    s.timeline.offset = .None
     s.top = if up { s.top.saturating_sub(amount) } else { std.num.min(last, s.top + amount) }
     s.following = s.top == last
 }
