@@ -30,6 +30,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/restart", hint: "Reload Ben from disk and resume this chat" },
         Suggestion { value: "/transcript", hint: "Show the editable transcript path" },
         Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
+        Suggestion { value: "/provider", args: "[add | remove]", hint: "Add a local or custom model server" },
         Suggestion { value: "/logout", args: "[provider]", hint: "Sign out or remove a saved key" },
         Suggestion { value: "/skills", hint: "List available skills" },
         Suggestion { value: "/plugins", args: "[action name]", hint: "List, init, info, enable or disable plugins" },
@@ -120,6 +121,11 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
                 options.push(Suggestion { value: "$prefix files", hint: "Workspace file tools" })
                 options.push(Suggestion { value: "$prefix subagent", hint: "Read-only research workers" })
             }
+        }
+        "/provider" => {
+            options.push(Suggestion { value: "$word add", hint: "NAME URL, such as omlx http://127.0.0.1:8000/v1" })
+            options.push(Suggestion { value: "$word remove", hint: "Forget a server and its key" })
+            options.push(Suggestion { value: "$word list", hint: "Show added servers" })
         }
         "/login" | "/logout" => {
             let login = command == "/login"

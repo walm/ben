@@ -69,7 +69,21 @@ Run `ben login openai`, substituting your provider below. Paste the key at the h
 
 For [OpenCode](https://opencode.ai/docs/go/), create a key in its console. Free pay-as-you-go models only work inside OpenCode, so Ben leaves them out of the list. Ben sends OpenCode and xAI its name and a hashed conversation ID, which they use for routing and caching.
 
-For a compatible server, use a tool-capable model and include the API version in the URL. Custom endpoints use only `BEN_API_KEY`, which can be unset locally. Use HTTPS for remote servers.
+## Local and custom servers
+
+Add any OpenAI-compatible server, such as oMLX, LM Studio or vLLM, with a name of your choice. Include the API version in the address:
+
+```sh
+ben provider add omlx http://127.0.0.1:8000/v1
+```
+
+You can also type `/provider add omlx http://127.0.0.1:8000/v1` in a chat. Ben asks for an API key if the server wants one and checks it before saving.
+
+The server’s models then appear in `/models` in every project. Use `/models --save` to make one your default, or start with `ben --provider omlx`. Choose a model that supports tool calls.
+
+Ben uses the context size the server publishes to decide when to compact a chat. If it doesn’t publish one, add `--context-window N` to the command. Run the command again to change a server, `ben provider` to list them and `ben provider remove omlx` to forget one. Use HTTPS for remote servers.
+
+For a one-off connection, use `--api-base`. It only uses `BEN_API_KEY`, which can be unset locally:
 
 ```sh
 ben --provider openai --api-base http://127.0.0.1:8080/v1 -m local-model

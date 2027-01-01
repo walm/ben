@@ -210,7 +210,7 @@ priv fn authenticate(o: Options) -> Outcome
         if !result.ok || o.action == "logout" { return result }
         select_provider(o.target, o.clean)?
         let variable = key_name(Options { provider: o.target.clone() })
-        if std.sys.Env.var_non_empty(variable).is_some() { result.content.push(" $variable overrides this key.") }
+        if key_providers().contains(o.target) && std.sys.Env.var_non_empty(variable).is_some() { result.content.push(" $variable overrides this key.") }
         if !o.base.is_empty() { result.content.push(" Custom endpoints only use BEN_API_KEY.") }
         return login_message(o, result)
     }
@@ -244,6 +244,10 @@ priv fn resolve_model(mut o: Options) needs { std.sys.Env, std.sys.Fs } fails { 
     if hosted(o.provider) && o.base.is_empty() {
         let saved = if home().is_empty() { 0 } else { credentials()?.windows.lookup("${o.provider}:${o.model}") ?? 0 }
         o.catalog_window = if saved > 0 { saved } else { grok_window(o.model) }
+    }
+    if custom_provider(o) is .Some(p) {
+        o.catalog_window = if p.context_window > 0 { p.context_window }
+            else { credentials()?.windows.lookup("${o.provider}:${o.model}") ?? 0 }
     }
     if o.provider != "chatgpt" { return }
     // A login in another terminal must not switch accounts mid-conversation.

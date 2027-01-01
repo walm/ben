@@ -25,7 +25,7 @@ priv fn worker_options(o: Options) -> Options {
         workers: o.worker_depth > 1, worker_depth: o.worker_depth.saturating_sub(1),
         parallelism: o.parallelism, turns: std.num.min(o.turns, 5),
         provider: o.provider.clone(), model: o.model.clone(), account: o.account,
-        base: o.base.clone(), effort: o.effort.clone(),
+        base: o.base.clone(), providers: o.providers.clone(), effort: o.effort.clone(),
         input_price: o.input_price, output_price: o.output_price,
         system: if write { CONTRIBUTOR.clone() } else { RESEARCHER.clone() },
     }

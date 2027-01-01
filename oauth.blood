@@ -34,14 +34,16 @@ priv struct SecretRequest {
     form: str = "",
     key: str = "",
     agent: str = "",
+    // A server the user named. It may use plain HTTP and should answer fast.
+    custom: bool = false,
 }
 
 // Callers decide which addresses may receive a key.
 priv fn secret_http(r: SecretRequest) -> Http needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 30_000_000_000
-    cmd.args = ["-q", "--silent", "--globoff", "--max-time", "25", "--connect-timeout", "10",
-        "--max-filesize", "1048576", "--proto", "=https", "--write-out", "\n%{http_code}",
+    cmd.args = ["-q", "--silent", "--globoff", "--max-time", if r.custom { "8" } else { "25" }, "--connect-timeout", if r.custom { "3" } else { "10" },
+        "--max-filesize", "1048576", "--proto", if r.custom { "=http,https" } else { "=https" }, "--write-out", "\n%{http_code}",
         "--url", r.url.clone(), "--config", "-"]
     let config = "header = \"Accept: application/json\"\n"
     if !r.agent.is_empty() { config.push("user-agent = ${std.json.encode(r.agent)}\n") }

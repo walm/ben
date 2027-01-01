@@ -93,6 +93,9 @@ priv fn chat_delta(mut s: StreamState, data: str) -> str fails { std.json.Bad } 
         s.reason = move reason
     }
     let text = delta.str_or("content", "")?
+    // Show that the model is thinking, never the private text itself.
+    if !text.is_empty() || !s.reply.message.tool_calls.is_empty() || !s.reason.is_empty() { s.active = "" }
+    else if (delta.opt_str("reasoning_content") ?? .None) is .Some(thought) && !thought.is_empty() { s.active = "reasoning" }
     s.reply.message.content.push(text)
     text
 }

@@ -22,6 +22,17 @@ test "chat stream returns incremental text and accepts usage before DONE" {
     assert s.reply.input == 12 && s.reply.output == 3
 }
 
+test "chat stream shows thinking without its text and survives keepalives" {
+    let s = StreamState {}
+    let _ = chat_delta(mut s, r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#)?
+    assert !thinking_block(s)
+    assert chat_delta(mut s, r#"{"choices":[{"delta":{"reasoning_content":"secret"}}]}"#)? == "" && thinking_block(s)
+    let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"role":"assistant","content":""}}]}"#)?
+    assert thinking_block(s) && s.summary.piece.is_empty()
+    assert chat_delta(mut s, r#"{"choices":[{"delta":{"content":"Hi"}}]}"#)? == "Hi" && !thinking_block(s)
+    assert s.reply.message.content == "Hi"
+}
+
 test "chat stream joins interleaved argument fragments by tool index" {
     let s = StreamState {}
     let _ = chat_delta(mut s, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"path\":"}},{"index":1,"id":"b","function":{"name":"list","arguments":"{"}}]}}]}"#)?

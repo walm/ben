@@ -49,6 +49,9 @@ pub struct Options {
     account: u64 = 0,
     model: str = "",
     provider: str = "openai",
+    // Servers named in settings, without their keys.
+    @std.Json(omit_empty)
+    providers: Vec<Provider> = [],
     base: str = "",
     prompt: str = "",
     system: str = "",
@@ -156,6 +159,13 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     o.prompt = std.text.join(tail, " ")
                     i = args.len()
                 }
+            }
+            "provider" => {
+                o.action = "provider"
+                let tail: Vec<str> = []
+                for part in args[i..] { tail.push(part.clone()) }
+                o.prompt = std.text.join(tail, " ")
+                i = args.len()
             }
             "login" | "logout" => {
                 o.action = arg.clone()
@@ -297,7 +307,15 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         "gemini" => "gemini-3.5-flash-lite",
         "grok" | "xai" => GROK_MODEL,
         "opencode" | "opencode-go" => "glm-5.3",
-        _ => return "Unsupported provider. Use chatgpt, grok, openai, anthropic, gemini, openrouter, xai, opencode or opencode-go.",
+        _ => {
+            let found = ""
+            for p in o.providers { if p.name == o.provider { found = p.model.clone() } }
+            if found.is_empty() {
+                return "Unsupported provider. Use chatgpt, grok, openai, anthropic, gemini, openrouter, xai, opencode, opencode-go or a server from ben provider."
+            }
+            if !o.base.is_empty() { return "Choose --provider ${o.provider} or --api-base (BEN_API_BASE), not both." }
+            found
+        }
     }
     if o.model.is_empty() { o.model = move default_model }
     if !o.base.is_empty() && !endpoint_ok(o.base) {
@@ -337,6 +355,7 @@ pub fn key_name(o: Options) -> str {
 }
 
 pub fn api_url(o: Options) -> str {
+    if custom_provider(o) is .Some(p) { return "${p.url}/chat/completions" }
     if o.provider == "chatgpt" { return "https://api.openai.com/v1/responses" }
     let base = if !o.base.is_empty() { o.base.clone() } else {
         match o.provider {

@@ -7,7 +7,7 @@ priv fn refresh_model_menu(mut o: Options) -> str
     let ids: Vec<str> = []
     if o.provider == "chatgpt" {
         match plan_catalog(o.account)? {
-            .Err(reason) => return reason
+            .Err(reason) => { if o.providers.is_empty() { return reason }; ids.push("chatgpt:${o.model}") }
             .Ok(models) => {
                 for item in models { ids.push("chatgpt:${item.slug}") }
             }
@@ -16,9 +16,12 @@ priv fn refresh_model_menu(mut o: Options) -> str
     } else if hosted(o.provider) && o.base.is_empty() {
         match hosted_catalog(o.provider)? {
             // Keep local commands usable offline or before saving a key.
-            .Err(reason) => { if o.provider == "grok" { return reason }; ids.push("${o.provider}:${o.model}") }
+            .Err(reason) => { if o.provider == "grok" && o.providers.is_empty() { return reason }; ids.push("${o.provider}:${o.model}") }
             .Ok(models) => { for id in models { ids.push("${o.provider}:$id") } }
         }
+        resolve_model(mut o)?
+    } else if custom_provider(o) is .Some(p) {
+        custom_choices(p, o.model, mut ids)?
         resolve_model(mut o)?
     } else { ids.push("${o.provider}:${o.model}") }
     if o.base.is_empty() {
@@ -40,9 +43,19 @@ priv fn refresh_model_menu(mut o: Options) -> str
             let id = "$name:${opts.model}"
             if !ids.contains(id) { ids.push(id) }
         }
+        for p in o.providers { if p.name != o.provider { custom_choices(p, p.model, mut ids)? } }
     }
     o.menu_models = move ids
     ""
+}
+
+// Keep a stopped server selectable. Its models appear once it runs again.
+priv fn custom_choices(p: Provider, model: str, mut ids: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    match custom_catalog(p)? {
+        .Err(_) => ids.push("${p.name}:$model")
+        .Ok(models) => { for id in models { ids.push("${p.name}:$id") } }
+    }
 }
 
 priv fn model_choices(mut o: Options) -> str
@@ -69,6 +82,7 @@ priv fn choose_model(mut o: Options, choice: str) -> str needs { std.sys.Env, st
         let providers = key_providers()
         providers.push("chatgpt")
         providers.push("grok")
+        for p in o.providers { providers.push(p.name.clone()) }
         if providers.contains(prefix) {
             provider = move prefix
             value = value[i + 1..].clone()

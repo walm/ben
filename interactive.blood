@@ -167,6 +167,19 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             }
             return respond(o, mut pending.screen, outcome)
         }
+        "/provider" => {
+            if !std.sys.Stdio.is_tty(0) { return chat_error(o, mut pending.screen, "Use ben provider outside chat.") }
+            if rest == "remove ${o.provider}" { return chat_error(o, mut pending.screen, "Choose another model with /models first.") }
+            modal(mut pending.screen, true)
+            defer modal(mut pending.screen, false)
+            let outcome = provider_command(o, rest)?
+            if outcome.ok && !o.clean {
+                o.providers = settings()?.providers.clone()
+                o.menu_models.clear()
+                resolve_model(mut o)?
+            }
+            return respond(o, mut pending.screen, outcome)
+        }
         "/image" => {
             if rest == "clear" { o.images.clear() }
             else if !rest.is_empty() { attach(mut o, rest)? }
@@ -359,7 +372,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         } else if o.provider == "grok" {
             let status = grok_status()?
             if status != "signed in" { chat_print(mut screen, "  Grok $status") }
-        } else if o.base.is_empty() && provider_key(o)?.is_empty() {
+        } else if o.base.is_empty() && custom_provider(o).is_none() && provider_key(o)?.is_empty() {
             chat_print(mut screen, "  Use /login for ChatGPT, /login grok or set ${key_name(o)}. Local commands are available.")
         }
     }

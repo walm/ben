@@ -322,3 +322,76 @@ test "pipes keep the Markdown source" {
         }
     }
 }
+
+// Answers like a local server that wants a key: 401 without it, a model list
+// with context sizes, and a streamed reply that opens with a keepalive.
+const SERVER: str = r#"#!/bin/sh
+url= key=
+for arg; do case $arg in http*) url=$arg;; esac; done
+while IFS= read -r line; do
+  case $line in *"Bearer local-key"*) key=yes;; esac
+  case $line in data-binary*) printf '%s\n' "$url $line" >> requests;; esac
+done
+if [ -z "$key" ]; then printf '{"error":{"message":"API key required"}}\n401'; exit; fi
+case $url in
+  http://127.0.0.1:8000/v1/models)
+    printf '{"data":[{"id":"small","max_model_len":8192},{"id":"qwen:35b","max_model_len":32768}]}\n200';;
+  http://127.0.0.1:8000/v1/chat/completions)
+    printf 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}\n\n'
+    printf 'data: {"choices":[{"delta":{"reasoning_content":"private thought"}}]}\n\n'
+    printf 'data: {"choices":[{"delta":{"content":"Hello from home"},"finish_reason":"stop"}]}\n\n'
+    printf 'data: {"choices":[],"usage":{"prompt_tokens":220,"completion_tokens":14}}\n\ndata: [DONE]\n\n200';;
+  *) printf '{}\n404';;
+esac
+"#
+
+fn save_home(f: Fixture) needs { Rig } fails { Miss } {
+    let c = inline(f)?
+    defer stop(move c)
+    c.frame("/provider add home http://127.0.0.1:8000/v1/\r", "Paste home API key")?
+    let added = c.turn("local-key\r", MODEL)?
+    has(added, "Choose a model with /models")?
+    has(added, "home:qwen:35b")?
+    lacks(added, "local-key")?
+    lacks(text(f, ".ben/settings.json")?, "local-key")?
+    c.frame("/models --save\r", "Select model")?
+    c.frame("qwen", "home:qwen:35b")?
+    c.turn("\r", "qwen:35b")?
+    let turn = c.turn("hello\r", "tok/s")?
+    has(turn, "Hello from home")?
+    lacks(turn, "private thought")?
+    has(turn, "ctx 234 (0%)")?
+    c.quit()?
+}
+
+test "a local server is added once, picked from the model list and kept as the default" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture([])?
+        f.args = [ben()?, "--read-only", "-m", MODEL]
+        tool(f, "curl", SERVER)?
+        save_home(f)?
+        f.args = [ben()?, "--read-only"]
+        has(text(f, "requests")?, "include_usage")?
+
+        // Every later chat starts on the saved model without more setup.
+        let again = f.pipe("hi\n/q\n")?
+        has(again.all(), "Hello from home")?
+        has(capture([ben()?, "provider"], f.root, .Some(f.vars()), b"")?.out, "home · http://127.0.0.1:8000/v1 · small · saved key")?
+        let removed = capture([ben()?, "provider", "remove", "home"], f.root, .Some(f.vars()), b"")?
+        has(removed.out, "Removed home")?
+        lacks(text(f, ".ben/auth.json")?, "local-key")?
+        same(dig(text(f, ".ben/settings.json")?, "provider")?, "openai")?
+    }
+}
+
+test "a refused key or an unreachable server saves nothing" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture([])?
+        tool(f, "curl", SERVER)?
+        let add: Vec<str> = [ben()?, "provider", "add", "home", "http://127.0.0.1:8000/v1"]
+        has(capture(add, f.root, .Some(f.vars()), b"wrong-key\n")?.err, "Nothing saved")?
+        tool(f, "curl", "#!/bin/sh\nexit 7\n")?
+        has(capture(add, f.root, .Some(f.vars()), b"")?.err, "Is the server running?")?
+        assert !exists(f, ".ben/settings.json")
+    }
+}

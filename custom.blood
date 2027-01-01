@@ -1,0 +1,244 @@
+namespace ben
+
+// OpenAI-compatible servers the user has named, such as one on this computer.
+// Settings hold the address. A key lives with the other credentials and is
+// only ever sent to that address. Projects cannot define or change these.
+@derive(std.Json)
+pub struct Provider {
+    name: str,
+    url: str,
+    // Used when --provider names this server without a model.
+    model: str = "",
+    // Zero uses the size the server publishes, if any.
+    context_window: u64 = 0,
+}
+
+priv const PROVIDER_USAGE: str = "Use provider add NAME URL [-m MODEL] [--context-window N], provider remove NAME or provider list."
+
+// An explicit --api-base is a separate, unnamed connection.
+priv fn custom_provider(o: Options) -> Option<Provider> {
+    if !o.base.is_empty() { return .None }
+    for p in o.providers { if p.name == o.provider { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn provider_name_ok(name: str) -> bool {
+    let taken = key_providers()
+    for other in ["chatgpt", "grok", "demo", "status"] { taken.push(other.clone()) }
+    if name.is_empty() || name.len() > 32 || taken.contains(name) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let letter = b >= 'a' && b <= 'z'
+        if !letter && (i == 0 || !((b >= '0' && b <= '9') || b == '-')) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct CustomModel {
+    id: str,
+    // Ignore unsupported metadata without dropping the rest of the list.
+    model_type: std.json.Value = .Null,
+    max_model_len: std.json.Value = .Null,
+    context_length: std.json.Value = .Null,
+}
+
+@derive(std.Json)
+priv struct CustomCatalog { data: Vec<CustomModel> }
+
+priv fn custom_models(body: str) -> Vec<CustomModel> {
+    let catalog = std.json.decode<CustomCatalog>(body) ?? return []
+    let models: Vec<CustomModel> = []
+    for m in catalog.data {
+        if !valid_secret(m.id) || m.id.len() > 128 { continue }
+        let kind = m.model_type.as_str() ?? ""
+        if kind.contains("embed") || kind.contains("rerank") || kind.contains("audio") { continue }
+        models.push(m.clone())
+        if models.len() == 256 { break }
+    }
+    models
+}
+
+priv fn custom_window(m: CustomModel) -> u64 {
+    let n = m.max_model_len.as_u64() ?? m.context_length.as_u64() ?? return 0
+    if n > 1_000_000_000 { 0 } else { n }
+}
+
+priv fn custom_list(p: Provider, key: str) -> Http needs { std.sys.Process } {
+    secret_http(SecretRequest { url: "${p.url}/models", key: key.clone(), custom: true }) ?? Http { body: "", status: 0 }
+}
+
+priv fn custom_problem(p: Provider, status: u64) -> str {
+    let reason = match status {
+        0 => "Could not reach ${p.url}. Is the server running?",
+        401 | 403 => "${p.name} refused the API key (HTTP $status). Run ben login ${p.name}.",
+        200 => "${p.name} lists no usable models.",
+        _ => "Could not list ${p.name} models (HTTP $status).",
+    }
+    reason
+}
+
+priv fn store_windows(mut data: Credentials, name: str, models: Vec<CustomModel>) {
+    for m in models {
+        let size = custom_window(m)
+        if size > 0 && data.windows.len() < 1024 { data.windows.insert("$name:${m.id}", size) }
+    }
+}
+
+priv fn custom_catalog(p: Provider) -> Result<Vec<str>, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let key = credentials()?.keys.lookup(p.name) ?? ""
+    defer std.text.zeroize(mut key)
+    let reply = custom_list(p, key)
+    let models = if reply.status == 200 { custom_models(reply.body) } else { [] }
+    if models.is_empty() { return .Err(custom_problem(p, reply.status)) }
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let before = std.json.encode(data.windows)
+    store_windows(mut data, p.name, models)
+    if std.json.encode(data.windows) != before { save_credentials(data)? }
+    let ids: Vec<str> = []
+    for m in models { ids.push(m.id.clone()) }
+    .Ok(move ids)
+}
+
+priv fn provider_list(items: Vec<Provider>) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if items.is_empty() { return "No servers added. Use provider add NAME URL for an OpenAI-compatible server." }
+    let keys = credentials()?.keys
+    let lines: Vec<str> = []
+    for p in items {
+        let key = if keys.contains(p.name) { "saved key" } else { "no key" }
+        lines.push("${p.name} · ${p.url} · ${p.model} · $key")
+    }
+    std.text.join(lines, "\n")
+}
+
+// Ask for a key only when the server wants one, and check it before saving.
+priv fn add_provider(move p: Provider) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let key = ""
+    defer std.text.zeroize(mut key)
+    // A saved key belongs to one address. Never try it on another.
+    for old in settings()?.providers {
+        if old.name == p.name && old.url == p.url { key = credentials()?.keys.lookup(p.name) ?? "" }
+    }
+    let reply = custom_list(p, key)
+    if reply.status == 401 || reply.status == 403 {
+        match read_key(p.name)? {
+            .Ok(text) => key = text.clone()
+            .Err(reason) => return problem(reason)
+        }
+        reply = custom_list(p, key)
+        if reply.status == 401 || reply.status == 403 {
+            return problem("${p.name} refused this API key (HTTP ${reply.status}). Nothing saved.")
+        }
+    }
+    let models = if reply.status == 200 { custom_models(reply.body) } else { [] }
+    if models.is_empty() && p.model.is_empty() {
+        return problem("${custom_problem(p, reply.status)} Nothing saved. Use -m MODEL to add it anyway.")
+    }
+    if p.model.is_empty() { p.model = models[0].id.clone() }
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    if key.is_empty() { let _ = data.keys.remove(p.name) } else { data.keys.insert(p.name.clone(), key.clone()) }
+    store_windows(mut data, p.name, models)
+    save_credentials(data)?
+    let saved = settings()?
+    let rest: Vec<Provider> = []
+    for old in saved.providers { if old.name != p.name { rest.push(old.clone()) } }
+    let text = "Added ${p.name} · ${p.url}"
+    for m in models { text.push("\n  ${p.name}:${m.id}") }
+    text.push("\nChoose a model with /models in any chat, or start with ben --provider ${p.name}.")
+    rest.push(move p)
+    saved.providers = move rest
+    save_settings(saved)?
+    Outcome { ok: true, content: text }
+}
+
+priv fn remove_provider(name: str) -> Outcome needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let saved = settings()?
+    let rest: Vec<Provider> = []
+    for p in saved.providers { if p.name != name { rest.push(p.clone()) } }
+    if rest.len() == saved.providers.len() { return problem("No server named $name.") }
+    let lock = auth_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let data = credentials()?
+    let _ = data.keys.remove(name)
+    let windows: Map<str, u64> = Map.new()
+    for (id, size) in data.windows.entries() { if !id.starts_with("$name:") { windows.insert(id.clone(), size) } }
+    data.windows = move windows
+    save_credentials(data)?
+    saved.providers = move rest
+    let text = "Removed $name and its saved key."
+    if saved.provider == name {
+        saved.provider = "openai"
+        saved.model = ""
+        text.push(" Choose a new default with /models --save.")
+    }
+    save_settings(saved)?
+    Outcome { ok: true, content: text }
+}
+
+priv fn provider_command(o: Options, args: str) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let words: Vec<str> = []
+    for word in args.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    if words.is_empty() || (words.len() == 1 && words[0] == "list") {
+        return Outcome { ok: true, content: provider_list(settings()?.providers)? }
+    }
+    if o.clean { return problem("Cannot save with --no-config.") }
+    if words.len() == 2 && words[0] == "remove" { return remove_provider(words[1])? }
+    if words.len() < 3 || words[0] != "add" { return problem(PROVIDER_USAGE) }
+    let p = Provider { name: words[1].clone(), url: words[2].clone() }
+    if !provider_name_ok(p.name) {
+        return problem("Use a new name with lowercase letters, digits and dashes, such as omlx.")
+    }
+    if !endpoint_ok(p.url) { return problem("Use an HTTP(S) address including the API version, such as http://127.0.0.1:8000/v1.") }
+    while p.url.ends_with("/") { p.url = p.url[..p.url.len() - 1].clone() }
+    let i: u64 = 3
+    while i < words.len() {
+        if i + 1 == words.len() { return problem(PROVIDER_USAGE) }
+        let value = words[i + 1].clone()
+        match words[i] {
+            "-m" | "--model" => p.model = move value
+            "--context-window" => {
+                p.context_window = std.num.parse_u64(value) ?? 0
+                if p.context_window == 0 || p.context_window > 1_000_000_000 { return problem("Invalid context window.") }
+            }
+            _ => return problem(PROVIDER_USAGE)
+        }
+        i += 2
+    }
+    add_provider(move p)?
+}
+
+test "named servers use their own address and never a provider's key" {
+    let vars = std.sys.EnvMap.from([("BEN_HOME", "/user/.ben"), ("BEN_API_KEY", "generic"), ("OPENAI_API_KEY", "openai-key")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars) } {
+        save_settings(Settings { providers: [Provider { name: "omlx", url: "http://127.0.0.1:8000/v1", model: "qwen" }] })?
+        let o = Options {}
+        assert configure(mut o, ["--provider", "omlx"])? == ""
+        assert o.model == "qwen" && api_url(o) == "http://127.0.0.1:8000/v1/chat/completions"
+        assert provider_key(o)?.is_empty()
+        let turn = std.json.decode<Options>(std.json.encode(worker_options(o)))?
+        assert api_url(turn) == api_url(o)
+        assert choose_model(mut o, "openai:gpt-4.1")? == "" && provider_key(o)? == "openai-key"
+        assert choose_model(mut o, "omlx:qwen3:8b")? == "" && o.provider == "omlx" && o.model == "qwen3:8b"
+        let both = Options {}
+        assert configure(mut both, ["--provider", "omlx", "--api-base", "http://localhost/v1"])?.contains("--api-base")
+        assert remove_provider("omlx")?.ok && settings()?.providers.is_empty()
+    }
+}
+
+test "server names stay distinct from built-in providers" {
+    assert provider_name_ok("omlx") && provider_name_ok("lm-studio2")
+    for name in ["", "openai", "grok", "chatgpt", "demo", "Omlx", "a:b", "2x", "a b"] { assert !provider_name_ok(name) }
+}
+
+test "server lists keep chat models and published context sizes" {
+    let models = custom_models(r#"{"data":[{"id":"qwen","model_type":"llm","max_model_len":32768},{"id":"e","model_type":"embedding"},{"id":"plain"},{"id":"bad id"}]}"#)
+    assert models.len() == 2 && custom_window(models[0]) == 32768 && custom_window(models[1]) == 0
+    assert custom_models("<html>").is_empty()
+}
