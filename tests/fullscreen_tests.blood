@@ -386,6 +386,7 @@ test "output toggles in place by keyboard and mouse without losing the draft" {
         let f = demo()?
         let c = full(f)?
         defer stop(move c)
+        c.send("/clear\r", ["Ask Ben anything"], ["Welcome!"])?
         c.send("command\r", ["Demo complete.", "tok/s", "test 16 passed", "[13 lines collapsed]"])?
         let view = c.send("preserved draft", ["preserved draft"], ["test 1 passed"])?
         let y = row_of(view, "[13 lines collapsed]")? - 1
@@ -584,5 +585,25 @@ test "a hidden request cannot be approved" {
         c.send("\r", ["Approval declined.", "tok/s"])?
         c.quit()?
         untouched(f)?
+    }
+}
+
+test "demo welcomes, shows a made-up edit with its diff and undoes it in memory" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        put(f, "src/parser.js", "mine\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.wait(["Welcome! This is a demo", "edit approvals hooks secrets", "/ask all Is it safe?"])?
+        c.send("edit\r", ["Edit file", "src/parser.js", "- ", "Allow?"])?
+        c.send("y\r", ["Demo complete.", "Updated src/parser.js +2 -1", "if (!text.trim()) return [];", "tok/s"])?
+        c.send("/undo\r", ["Undid file changes", "Simulated"])?
+        c.send("/redo\r", ["Redid file changes"])?
+        c.send("/diff\r", ["text.trim().split"])?
+        same(text(f, "src/parser.js")?, "mine\n")?
+        c.send("hooks\r", ["Hook guard asks", "git push", "Allow?"])?
+        c.send("y\r", ["back to work (1/3)", "All 16 tests pass now.", "Demo complete.", "tok/s"])?
+        c.send("/new\r", ["Welcome! This is a demo"], ["Demo complete."])?
+        c.quit()?
     }
 }

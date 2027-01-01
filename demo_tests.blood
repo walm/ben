@@ -1,0 +1,38 @@
+namespace ben
+
+test "the welcome message lists every scene, and each one plays and explains itself" {
+    for fullscreen in [true, false] {
+        let menu = demo_welcome(fullscreen)
+        for (_, scenes) in demo_groups() { for scene in scenes { assert menu.contains("`$scene`") && demo_scene(scene) == scene } }
+    }
+    assert demo_scene(" Edit ") == "edit" && demo_scene("hello") == "tour" && demo_scene("[Ben task notification]\n") == "report"
+    for scene in ["files", "script", "mcp", "plan", "edit", "hooks", "secrets", "compact", "menu"] {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
+            let o = Options { demo: true, interactive: true, control: true, json: true, fullscreen: true }
+            let s = Session {}
+            if scene == "edit" || scene == "hooks" { std.sys.Stdio.Capture.feed_text("allow\n") }
+            let reply = demo_turn(o, scene, mut s)
+            assert reply.ok && reply.content.contains("Demo complete.") == (scene != "menu")
+            assert s.changes.files.len() == (if scene == "edit" { 1 } else { 0 })
+            let log = std.sys.Stdio.Capture.stdout_text()?
+            if scene == "secrets" { assert log.contains("made-up-password") && !reply.content.contains("made-up-password") }
+            if scene == "hooks" { assert log.contains("answer-end") && log.contains("back to work") && log.contains("forced") }
+        }
+    }
+}
+
+test "a declined demo edit changes nothing, and undo never leaves memory" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
+        let o = Options { demo: true, interactive: true, control: true, json: true }
+        let s = Session {}
+        std.sys.Stdio.Capture.feed_text("deny\n")
+        assert demo_turn(o, "edit", mut s).content == "Approval declined." && s.changes.files.is_empty()
+    }
+    let log = EditHistory {}
+    assert !demo_undo(mut log, false).ok
+    record_batch(mut log, EditBatch { files: [demo_change()] })
+    assert demo_undo(mut log, false).ok && log.done.is_empty() && demo_undo(mut log, true).ok && log.done.len() == 1
+    // The approval shows the same lines as the diff.
+    let c = demo_change()
+    assert (c.before ?? "").contains("  const tokens = text.split(\" \");")
+}

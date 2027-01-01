@@ -1,0 +1,140 @@
+namespace ben
+
+// The words that play a scene in `ben --demo`, in the order the welcome
+// message lists them. Anything else plays the short tour.
+priv fn demo_groups() -> Vec<(str, Vec<str>)> {
+    [
+        ("Watch Ben work", ["think", "command", "fail", "files", "script", "mcp", "plan"]),
+        ("Stay in control", ["edit", "approvals", "hooks", "secrets"]),
+        ("Use more models", ["tasks"]),
+        ("Find your way around", ["chat", "code", "long", "timeline", "compact"]),
+    ]
+}
+
+priv fn demo_scene(text: str) -> str {
+    let word = std.text.ascii_lower_str(text.trim())
+    if word.starts_with("[ben task") { return "report" }
+    if word == "approve" || word == "menu" { return word }
+    for (_, scenes) in move demo_groups() { if scenes.contains(word) { return word } }
+    "tour"
+}
+
+priv fn demo_welcome(fullscreen: bool) -> str {
+    let out = "**Welcome! This is a demo, so you can try everything safely.** The model is fake, nothing leaves your computer and no file is changed.\n\nType one of these words and press Enter.\n\n"
+    for (title, scenes) in move demo_groups() {
+        out.push("- **$title:** `${std.text.join(scenes, "` `")}`")
+        if title == "Use more models" && fullscreen { out.push(" or `/ask all Is it safe?`") }
+        out.push("\n")
+    }
+    out.push("- **Look around:** ${if fullscreen { "`/help` `/settings` `/agents`" } else { "`/help` `/stats` `/agents`" }}\n\n")
+    out.push("New here? Start with `edit`. Use `tour` for a quick mix, or `menu` to see this list again.\n\n")
+    out.push("Signing in, saved chats and images need a real chat. Start one with `ben`.")
+    out
+}
+
+priv fn show_demo_welcome(o: Options, mut s: Screen) needs { std.sys.Stdio, std.sys.Env } {
+    // A greeting, not a reply. It stays out of the timeline and the session.
+    chat_print(mut s, "${tint("✦ Ben", "1;36", terminal_color())}\n${model_display(o, demo_welcome(o.fullscreen))}")
+}
+
+priv fn demo_change() -> FileChange {
+    FileChange {
+        path: "src/parser.js",
+        before: .Some("export function parse(text) {\n  const tokens = text.split(\" \");\n  return tokens;\n}\n"),
+        after: "export function parse(text) {\n  if (!text.trim()) return [];\n  const tokens = text.trim().split(/\\s+/);\n  return tokens;\n}\n",
+    }
+}
+
+// Undo only moves the made-up edit between the stacks. It must never reach
+// a real file that happens to have the same name.
+priv fn demo_undo(mut log: EditHistory, redo: bool) -> Outcome {
+    let batch = if redo { log.undone.pop() ?? return problem("Nothing to redo.") }
+        else { log.done.pop() ?? return problem("Nothing to undo. Try edit first.") }
+    let note = "${if redo { "Redid" } else { "Undid" }} file changes · ${batch.files[0].path} · Simulated"
+    if redo { log.done.push(move batch) } else { log.undone.push(move batch) }
+    Outcome { ok: true, content: note }
+}
+
+// What just happened and what to try with it.
+priv fn demo_tip(scene: str, fullscreen: bool) -> str {
+    match scene {
+        "think" => if fullscreen { "Click the collapsed thinking line to read all of it." } else { "Use `/expand` to read all of it." }
+        "command" => if fullscreen { "Click the collapsed line count, or press **Ctrl+O**, to see the whole output." } else { "Use `/expand` to see the whole output." }
+        "files" => "Ben reads, lists and searches files on its own. It asks before it changes one."
+        "script" => "In code mode, one script calls several tools and returns only what matters. That saves tokens."
+        "mcp" => "MCP servers add tools. See `/mcp --help`."
+        "plan" => "Use `/plan`, `/design` or `/review` for read-only work, and `/build` to make the change."
+        "edit" => if fullscreen { "The diff is below. Try `/undo`, `/redo` and `/diff`. Press **Shift+Tab** to let Ben edit without asking." }
+            else { "Use `/diff` to see the change, then `/undo` and `/redo`." }
+        "hooks" => "One hook asked before a push. Another ran the tests and sent Ben back to fix them. See `/hooks --help`."
+        "secrets" => "Your screen showed the password. The model only got `[secret:DB_PASSWORD]`, and so do saved chats."
+        "tasks" => if fullscreen { "Press **Ctrl+T** to compare the results in Tasks. Then try `/ask all Is it safe?`" } else { "Subagents work side by side and report back." }
+        "approve" | "approvals" => "**Enter** denies, **Y** allows once and **A** allows everything for this prompt. Send `approve` to see that Ben asks again."
+        "long" => if fullscreen { "Scroll up, then click the button above the prompt to return." } else { "" }
+        "compact" => "When a chat gets long, Ben summarizes the older part. `/compact` does it on request."
+        "tour" => "That was a quick mix. Type `menu` to see each feature on its own."
+        _ => ""
+    }
+}
+
+priv fn demo_run(o: Options, command: str, output: str) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    event(o, "command-start", command)
+    for row in output.lines() {
+        event(o, "command", "$row\n")
+        if !demo_wait(90) { return false }
+    }
+    event(o, "command-end", "")
+    true
+}
+
+priv fn demo_tools(o: Options, calls: Vec<(str, str)>) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    for (name, result) in calls {
+        event(o, "tool", "{}", name)
+        if !demo_wait(300) { return false }
+        event(o, "result", result, name)
+    }
+    true
+}
+
+// The second part of Ben's supported features. The older scenes are in
+// demo_activity. Each returns false when the user stops it.
+priv fn demo_feature(o: Options, scene: str) -> bool
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Poll, std.sys.Clock } {
+    match scene {
+        "files" => demo_tools(o, [("list", "src · 4 files"), ("search", "\"split\" · 2 matches in src/parser.js"), ("read", "src/parser.js · 5 lines")])
+        "script" => demo_tools(o, [("code → list", "src · 4 files"), ("code → read", "4 files · 18 KB read"), ("codemode", "ok · 212 bytes returned to the model")])
+        "plan" => demo_tools(o, [("read", "src/parser.js · 5 lines"), ("read", "test/parser.test.js · 31 lines")])
+        "edit" => demo_tools(o, [("edit", "ok · src/parser.js")])
+        "mcp" => demo_run(o, "ben mcp tools docs", "search  Find pages in the documentation\nfetch   Read one page")
+            && demo_run(o, "ben mcp call docs search '{\"query\":\"split\"}'", "String.split\nRegular expressions")
+        "secrets" => demo_run(o, "cat .env", "DB_HOST=localhost\nDB_PASSWORD=made-up-password")
+        "compact" => {
+            if !demo_wait(300) { return false }
+            send_event(Event { kind: "compacted", content: "Context compacted · Simulated" })
+            true
+        }
+        "hooks" => {
+            if !demo_run(o, "git push --force-with-lease", "Pushed feature/parser") { return false }
+            event(o, "delta", "I pushed the branch.")
+            if !demo_wait(400) { return false }
+            send_event(Event { kind: "answer-end", content: "I pushed the branch.", timing: .Some(ReplyTiming { seconds: now_seconds() }) })
+            event(o, "hook", "Hook tests: 1 test fails. Fix the cause, not the test.")
+            event(o, "hook", "A hook sent Ben back to work (1/3).")
+            demo_run(o, "npm test", "parser handles empty input\nparser handles tabs\n16 passed")
+        }
+        _ => true
+    }
+}
+
+priv fn demo_answer(scene: str) -> str {
+    match scene {
+        "files" => "`parse` in `src/parser.js` splits on single spaces, so tabs and empty input go wrong.\n\n"
+        "script" => "Two of four files call `parse`.\n\n~~~js\nconst files = await tools.list({ path: \"src\" });\nconst used = [];\nfor (const path of files.split(\"\\n\")) {\n  const code = await tools.read({ path });\n  if (code.includes(\"parse(\")) used.push(path);\n}\nreturn used;\n~~~\n\n"
+        "mcp" => "I searched the docs server. `split` accepts a regular expression, so `/\\s+/` covers tabs.\n\n"
+        "plan" => "## Plan\n\n1. Return an empty list for empty input\n2. Split on any whitespace\n3. Add tests for tabs and empty input\n\n| File | Change |\n| --- | --- |\n| `src/parser.js` | 2 lines |\n| `test/parser.test.js` | 2 tests |\n\n"
+        "edit" => "`parse` now returns an empty list for empty input and splits on any whitespace.\n\n"
+        "hooks" => "All 16 tests pass now.\n\n"
+        "secrets" => "The app connects to `localhost`. This is what I can see:\n\n~~~sh\nDB_HOST=localhost\nDB_PASSWORD=[secret:DB_PASSWORD]\n~~~\n\n"
+        _ => ""
+    }
+}

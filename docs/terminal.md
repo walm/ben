@@ -74,21 +74,27 @@ When you press **Ctrl+B** on an agent command, the agent receives the task numbe
 
 ## Try it offline
 
-Start `ben --demo` to use a fake model without signing in. Send any ordinary message for a short tour, or enter one of these words as a prompt.
+Start `ben --demo` to use a fake model without signing in. Ben welcomes you with a list of things to try. Enter one of these words as a prompt, or anything else for a short tour. `menu` shows the list again.
 
 | Prompt | What to try |
 | --- | --- |
 | `think` | Expand the simulated thinking summary. |
 | `command` or `fail` | Watch a passing or failing test run, then click the collapsed line count. |
+| `files`, `script` or `mcp` | See Ben use file tools, [code mode](code-mode.md) and an [MCP server](integrations.md). |
+| `plan` | Read a plan with a list and a table. |
+| `edit` | Approve a made-up edit and see its diff. Then try `/undo`, `/redo` and `/diff`. |
+| `approvals` | Try **A + Enter** to allow both simulated actions. Send `approve` next to see that Ben asks again. |
+| `hooks` | See one [hook](hooks.md) ask before a push and another send Ben back to work. |
+| `secrets` | Compare what you see with what the model sees when Ben [hides a password](tools.md#secrets). |
 | `tasks` | Open Tasks with **Ctrl+T** and compare two subagent results. |
 | `/ask all Is it safe?` | Ask two simulated agents in the background and compare their answers. |
-| `approvals` | Try **A + Enter** to allow both simulated actions. Send `approve` next to see that Ben asks again. |
 | `long` | Scroll a long report while drafting another prompt. |
-| `chat` | Check Markdown headings and inline code. |
+| `chat` | Check headings, links, quotes and tables. |
 | `code` | Copy the whole Markdown reply or just the JSON or TypeScript example. |
 | `timeline` | Fill the chat with sample messages, an error and a compaction, then try the [message timeline](#message-timeline). |
+| `compact` | See how Ben marks a summarized chat. |
 
-The demo simulates usage statistics and tool events. It skips model requests, session storage and user settings. Direct shell commands, code mode, account changes and integrations are disabled. The editor and file picker still use your local environment.
+The demo simulates usage statistics, tool events and edits. Its edit exists only in memory, so undo never touches a file. The demo skips model requests, session storage and user settings. Direct shell commands, code mode, account changes and integrations are disabled. The editor and file picker still use your local environment.
 
 ## Find a command
 

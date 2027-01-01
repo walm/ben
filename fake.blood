@@ -9,8 +9,19 @@ priv fn demo_wait(ms: u64) -> bool needs { std.sys.Poll } {
 
 priv fn demo_approved(o: Options, scene: str) -> bool
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
-    if scene != "approve" && scene != "approvals" { return true }
+    if scene != "approve" && scene != "approvals" && scene != "edit" && scene != "hooks" { return true }
     if o.read_only { return false }
+    if scene == "edit" {
+        let c = demo_change()
+        return confirm(o, "edit", std.json.encode(FileArgs {
+            path: c.path, old_text: .Some("  const tokens = text.split(\" \");"),
+            new_text: .Some("  if (!text.trim()) return [];\n  const tokens = text.trim().split(/\\s+/);"),
+        }))
+    }
+    if scene == "hooks" {
+        event(o, "hook", "Hook guard asks for your approval.")
+        return confirm(o, "bash", "git push --force-with-lease", true)
+    }
     if scene == "approvals" {
         if !confirm(o, "bash", "blood check") { return false }
         if live_chat(o) {
@@ -25,11 +36,7 @@ priv fn demo_approved(o: Options, scene: str) -> bool
 
 priv fn demo_activity(o: Options, scene: str) -> bool
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
-    let tour = match scene {
-        "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "code" | "long" | "timeline" => false
-        _ if scene.starts_with("[ben task") => false
-        _ => true
-    }
+    let tour = scene == "tour"
     if tour || scene == "think" {
         event(o, "phase", "thinking")
         for step in ["Review the test plan.", "Identify parser changes.", "Check empty inputs.",
@@ -83,18 +90,23 @@ priv fn demo_history(o: Options, mut s: Screen) needs { std.sys.Env, std.sys.Clo
 priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll, std.sys.Clock } {
     let started = std.time.Timer.start()
-    let scene = std.text.ascii_lower_str(text.trim())
+    let scene = demo_scene(text)
     let chunks: Vec<str> = []
     if !demo_approved(o, scene) {
         chunks.push("Approval declined.")
     } else {
-        if live_chat(o) && !demo_activity(o, scene) { return problem("Interrupted.") }
-        if scene.starts_with("[ben task") {
+        if live_chat(o) && !(demo_activity(o, scene) && demo_feature(o, scene)) { return problem("Interrupted.") }
+        if scene == "edit" { session.changes.files.push(demo_change()) }
+        if scene == "menu" { chunks.push("${demo_welcome(o.fullscreen)}\n\n") }
+        let said = demo_answer(scene)
+        if !said.is_empty() { chunks.push(said) }
+        if scene == "report" {
             chunks.push("They agree on the unclosed quote. I would add that test first, then check the offsets.\n\n")
         }
         if scene == "chat" {
             chunks.push("## Offline preview\n\n")
-            chunks.push("Try `think` or `tasks` for more examples.\n\n")
+            chunks.push("Replies use **bold**, *italic*, `code` and [links](https://example.org).\n\n> Quotes, lists and tables work too.\n\n")
+            chunks.push("| Column | Value |\n| --- | --- |\n| Tests | 16 |\n| Time | 2 s |\n\n")
         } else if scene == "code" {
             chunks.push("A test report in JSON and a TypeScript function that reads it.\n\n")
             chunks.push("~~~json\n{\n  \"project\": \"ben\",\n  \"tests\": 16,\n  \"passed\": true\n}\n~~~\n\n")
@@ -108,10 +120,12 @@ priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
             for i in 1..81 { chunks.push("- Line $i of the simulated report\n") }
             chunks.push("\n")
         }
+        let tip = demo_tip(scene, o.fullscreen)
+        if !tip.is_empty() { chunks.push("$tip\n\n") }
         if scene == "fail" {
             chunks.push("**Demo failure.** ")
             chunks.push("The simulated test 16 failed.")
-        } else {
+        } else if scene != "menu" {
             chunks.push("**Demo complete.**")
         }
     }

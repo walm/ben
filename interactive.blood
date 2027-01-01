@@ -98,10 +98,18 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
+    if command.starts_with("/") && shared_topics().contains(command[1..]) {
+        let (first, more) = split_command(rest)
+        if first == "help" || help_word(first) || help_word(more) {
+            // Fullscreen output is indented and leaves room for the timeline.
+            let width = terminal_width(2).saturating_sub(if o.fullscreen { 8 } else { 0 })
+            if topic_help(command[1..], width, terminal_color(), true) is .Some(page) { return chat_print(mut pending.screen, page) }
+        }
+    }
     if o.demo && (text.starts_with("!") || text.starts_with("/")) {
         match command {
-            "/" | "/help" | "/settings" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" | "/ask" | "/agents" => ()
-            _ => return chat_error(o, mut pending.screen, "Unavailable in demo mode. Try command, approvals or tasks.")
+            "/" | "/help" | "/settings" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" | "/ask" | "/agents" | "/diff" | "/undo" | "/redo" => ()
+            _ => return chat_error(o, mut pending.screen, "Unavailable in demo mode. Type menu to see what you can try.")
         }
     }
     if o.demo && o.fullscreen && std.text.ascii_lower_str(text) == "timeline" { demo_history(o, mut pending.screen) }
@@ -109,14 +117,6 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         let (verb, _) = split_command(rest)
         if command == "/sandbox" || (command == "/prompt" && verb == "file") || command == "/image" {
             return chat_error(o, mut pending.screen, "Piped file and sandbox controls require --yes.")
-        }
-    }
-    if command.starts_with("/") && shared_topics().contains(command[1..]) {
-        let (first, more) = split_command(rest)
-        if first == "help" || help_word(first) || help_word(more) {
-            // Fullscreen output is indented and leaves room for the timeline.
-            let width = terminal_width(2).saturating_sub(if o.fullscreen { 8 } else { 0 })
-            if topic_help(command[1..], width, terminal_color(), true) is .Some(page) { return chat_print(mut pending.screen, page) }
         }
     }
     let reply = match command {
@@ -246,6 +246,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             if !preview && !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) {
                 return chat_error(o, mut pending.screen, "Piped undo and redo require --yes.")
             }
+            if o.demo && !preview { return respond(o, mut pending.screen, demo_undo(mut edits, command == "/redo")) }
             let action = if rest == "--redo" { "preview" } else { command.clone() }
             let result = edit_command(session.path, mut edits, action, EditBatch {}, terminal_color(), o.fullscreen)?
             if preview && result.ok { return chat_print(mut pending.screen, result.content, "diff") }
@@ -292,6 +293,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             open_timeline(mut pending.screen, session)
             recap(o, session, mut pending.screen)
             show_notes(mut pending.screen, session_hooks(mut o, session, "session_start", command[1..]))
+            if o.demo { return show_demo_welcome(o, mut pending.screen) }
             transcript_path(session)
         }
         "/code" => {
@@ -414,7 +416,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         std.sys.Stdio.eprintln("\n  $title  $VERSION   ·   $path\n  $provider   ·   $info")
     }
     if o.demo {
-        chat_print(mut screen, "${accent("Offline demo")}   Type anything for a tour, or try a scene\nthink · command · tasks · approvals · fail · long · chat · code · timeline")
+        show_demo_welcome(o, mut screen)
     } else {
         if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
             chat_print(mut screen, "  Project instructions skipped. Start with --trust to include them.")
