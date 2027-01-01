@@ -100,6 +100,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
     if help_topic(args) is .Some(topic) { o.action = "help"; o.target = topic; return "" }
     let i: u64 = 0
     let jobs = false
+    let model_named = false
+    let provider_named = false
     let requested: Option<ApprovalMode> = .None
     while i < args.len() {
         let arg = args[i].clone()
@@ -199,6 +201,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                 } else if i < args.len() && !flag(args[i]) {
                     o.action = "set-model"
                     o.model = args[i].clone()
+                    model_named = true
                     i += 1
                 }
             }
@@ -238,8 +241,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                         o.account = std.num.parse_u64(s) ?? 0
                         if o.account == 0 { return "Use a positive account number from ben login status." }
                     }
-                    "--model" | "-m" => o.model = move s
-                    "--provider" => o.provider = move s
+                    "--model" | "-m" => { o.model = move s; model_named = true }
+                    "--provider" => { o.provider = move s; provider_named = true }
                     "--api-base" => o.base = move s
                     "--max-turns" => o.turns = std.num.parse_u64(s) ?? 0
                     "--system-prompt" => o.system = move s
@@ -255,6 +258,17 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                 }
             }
             _ => return "Unknown option or command '$arg'. Try ben --help."
+        }
+    }
+    // PROVIDER:MODEL works as in chat. Some model names contain a colon too,
+    // so only a known provider counts, and --provider always wins.
+    if model_named && !provider_named && (try o.model.find(":")) is .Ok(at) {
+        let prefix = o.model[..at].clone()
+        if known_providers(o).contains(prefix) {
+            if at + 1 == o.model.len() { return "Missing model after $prefix:." }
+            if prefix != o.provider && !o.base.is_empty() { return "Unset BEN_API_BASE and omit --api-base to switch providers." }
+            o.model = o.model[at + 1..].clone()
+            o.provider = move prefix
         }
     }
     if o.action == "each" {

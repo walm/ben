@@ -99,7 +99,7 @@ ben --provider openai --api-base http://127.0.0.1:8080/v1 -m local-model
 | Add another ChatGPT account | `ben login --new-account` |
 | Use account 2 for this chat | `ben --account 2` |
 | Sign out of account 2 | `ben logout --account 2` |
-| List models or save a default | `ben model --list` or `ben model NAME` |
+| List models or save a default | `ben model --list`, `ben model NAME` or `ben model PROVIDER:NAME` |
 
 `--provider` and `-m` override `BEN_PROVIDER` and `BEN_MODEL`, which override saved settings. `--no-config` skips saved preferences but still looks up credentials.
 

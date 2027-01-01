@@ -135,3 +135,22 @@ test "user sessions default to files and code mode, with independent opt-outs" {
         assert !shell.files && !shell.code
     }
 }
+
+test "a provider before the model name switches both, and other colons stay in the name" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BEN_HOME", "/user/.ben")])?) } {
+        save_settings(Settings { provider: "openai", model: "gpt-4.1", providers: [Provider { name: "omlx", url: "http://127.0.0.1:8000/v1", model: "qwen" }] })?
+        for (args, provider, model) in [(["-m", "xai:grok-4.7"].to_vec(), "xai", "grok-4.7"), (["-m", "omlx:qwen3:8b"].to_vec(), "omlx", "qwen3:8b"),
+            (["-m", "ft:gpt-4.1:team"].to_vec(), "openai", "ft:gpt-4.1:team"), (["-m", "xai:custom", "--provider", "omlx"].to_vec(), "omlx", "xai:custom")] {
+            let o = Options {}
+            assert configure(mut o, args)? == "" && o.provider == provider && o.model == model
+        }
+        let bad = Options {}
+        assert configure(mut bad, ["model", "xai:"])?.contains("Missing model")
+        let based = Options { base: "http://127.0.0.1:1/v1" }
+        assert configure(mut based, ["-m", "xai:grok-4.7"])?.contains("BEN_API_BASE")
+        assert settings()?.provider == "openai"
+        let o = Options {}
+        assert configure(mut o, ["model", "xai:grok-4.7"])? == ""
+        assert settings()?.provider == "xai" && settings()?.model == "grok-4.7"
+    }
+}
