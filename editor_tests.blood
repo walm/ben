@@ -40,6 +40,26 @@ test "composer uses grapheme boundaries for movement and deletion" {
     }
 }
 
+test "a prompt after a turn keeps raw input, the draft and an unfinished paste" {
+    provide { EditorTest } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bg = open_background()
+        defer close_background(move bg)
+        let history: Vec<str> = []
+        let ui = EditorUi {}
+        let initial = Followups { held: .Some(std.sys.TtyMode { words: [0; 9] }), pasting: true,
+            draft: Composer { index: 0, text: "see ", at: 4 } }
+        initial.pending.push_bytes(b"one\ntw")
+        std.sys.Stdio.Capture.feed_text("o\x1b[201~!\r")
+        assert edit_prompt("❯ ", mut history, mut ui, mut initial, PanelHistory {}, bg) == .Some("see one\ntwo!")
+        assert initial.held.is_none() && initial.pending.is_empty()
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert !log.contains("<raw>") && log.ends_with("<restore>")
+        release_keys(mut initial)
+        assert std.sys.Stdio.Capture.stderr_text()? == log
+    }
+}
+
 test "Shift+Tab cycles approvals without changing the draft or cursor" {
     provide { EditorTest } {
         std.sys.Stdio.Capture.set_tty(true)

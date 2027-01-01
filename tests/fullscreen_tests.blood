@@ -100,6 +100,38 @@ test "git header refreshes at prompt" {
     }
 }
 
+// Ben checks Git between a turn and the next prompt. A pipe nobody writes to
+// makes that check run into its time limit, so typing overlaps the handover.
+test "keys typed while a turn ends all reach the next prompt" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let _ = system(["/usr/bin/mkfifo", "${f.root}/.gitconfig"])?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("first\r", ["Esc stop"])?
+        until(f, "waiting")?
+        release(f)?
+        let typed = ""
+        let seen = std.bytes.Bytes.new()
+        for i in 0..90u64 {
+            let key = "${two(i)} "
+            c.keys(key)?
+            typed.push(key)
+            let _ = c.read(mut seen, 5)
+        }
+        c.wait(["88 89"], ["Esc stop"])?
+        c.keys("end\r")?
+        for _i in 0..500u64 {
+            if requests(f)?.len() > 1 { break }
+            let _ = c.read(mut seen, 10)
+        }
+        let sent = contents(f)?
+        same(sent[sent.len() - 1], "${typed}end")?
+        c.wait([MODEL], ["Esc stop"])?
+        c.quit()?
+    }
+}
+
 fn git(f: Fixture, args: Vec<str>) needs { Rig } fails { Miss } {
     let all: Vec<str> = ["/usr/bin/git"]
     for a in args { all.push(a.clone()) }

@@ -15,12 +15,21 @@ priv fn edit_prompt(prompt: str, mut history: Vec<str>, mut ui: EditorUi, mut in
     if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
-    let saved = std.sys.Tty.raw_mode(stdin) ?? return line(prompt)
+    let saved = match std.mem.replace(mut initial.held, .None) {
+        .Some(mode) => mode
+        .None => std.sys.Tty.raw_mode(stdin) ?? return line(prompt)
+    }
     defer { let _ = try std.sys.Tty.restore(stdin, saved) }
     let restore = if ui.screen.enabled { "\x1b[?2004l" } else { "\x1b[?2004l\r\n" }
     defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe(restore) }
     if (try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004h")).is_err() { return .None }
-    let input = compose_line(stdin, saved, prompt, history, mut ui, mut initial.draft, mut initial.files,
+    // A key sequence or paste can straddle the end of a turn.
+    let keys = KeyInput {}
+    if initial.pasting { keys.bytes.push_bytes(b"\x1b[200~") }
+    keys.bytes.push_bytes(initial.pending.view_of())
+    initial.pending.clear()
+    initial.pasting = false
+    let input = compose_line(stdin, saved, mut keys, prompt, history, mut ui, mut initial.draft, mut initial.files,
         initial.recent, panels, std.mem.replace(mut initial.expand, ExpandHint {}), bg) ?? return .None
     if input is .Some(value) {
         remember_input(mut history, value)
@@ -263,11 +272,10 @@ priv fn fill_match(mut p: Picker, mut c: Composer, ui: EditorUi) -> bool {
     true
 }
 
-priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, prompt: str, history: Vec<str>, mut ui: EditorUi,
+priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, mut keys: KeyInput, prompt: str, history: Vec<str>, mut ui: EditorUi,
     mut c: Composer, mut files: FileMenu, recent: str, panels: PanelHistory, move expand: ExpandHint, bg: Background) -> Option<str>
     needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     c.index = history.len()
-    let keys = KeyInput {}
     let picker = Picker {}
     let cols: u64 = 80
     let rows: u64 = 24
@@ -515,6 +523,22 @@ priv struct Followups {
     draft_cols: u64 = 80,
     pending: std.bytes.Bytes = std.bytes.Bytes.new(),
     pasting: bool = false,
+    // The mode to restore while raw input stays on between a turn and what
+    // follows it. Changing modes would discard keys typed in between.
+    held: Option<std.sys.TtyMode> = .None,
+    interrupted: bool = false,
+}
+
+// Anything other than the next prompt or turn needs the original terminal.
+priv fn release_keys(mut f: Followups) needs { std.sys.Stdio, std.sys.Tty } {
+    if std.mem.replace(mut f.held, .None) is .Some(saved) {
+        let stdin = std.os.from_raw(0)
+        defer { let _ = std.os.into_raw(move stdin) }
+        defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+        defer { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
+        f.pending.clear()
+        f.pasting = false
+    }
 }
 
 priv fn busy_key(mut f: Followups, key: str) -> str {

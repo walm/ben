@@ -382,6 +382,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
     defer { if fullscreen { screen_leave(mouse) } }
     screen_enter(mut screen)?
     let pending = Followups { screen }
+    defer release_keys(mut pending)
     let edits = EditHistory {}
     let persist = rich && !o.ephemeral
     let history: Vec<str> = if persist { load_inputs() } else { [] }
@@ -442,6 +443,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             input
         }
         let text = expand_command(raw.trim())
+        if text.starts_with("/") { release_keys(mut pending) }
         if text.is_empty() { continue }
         if text == "/quit" { break }
         if command_word(text) == "/continue" {

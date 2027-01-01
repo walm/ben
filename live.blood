@@ -530,7 +530,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
         f.screen = std.mem.replace(mut p.screen, Screen {})
         f.expand = std.mem.replace(mut p.expand, ExpandHint {})
         f.recent = if p.had_panels { std.mem.replace(mut p.scrollback, "") } else { "" }
-        if p.paste { let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("\x1b[?2004l") }
+        f.interrupted = p.stopped
         f.approval = false
         f.view = QueueView {}
         f.can_steer = false
@@ -732,8 +732,19 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
-    let saved = std.sys.Tty.raw_mode(stdin)?
-    defer { let _ = try std.sys.Tty.restore(stdin, saved) }
+    let saved = match std.mem.replace(mut f.held, .None) {
+        .Some(mode) => mode
+        .None => std.sys.Tty.raw_mode(stdin)?
+    }
+    f.interrupted = false
+    // Keep keys typed from here to the next prompt. Inline replies print
+    // plain newlines, which need the original mode. After an interrupt,
+    // discard extra presses so a second Ctrl+D cannot also quit.
+    let hold = o.fullscreen
+    defer {
+        f.held = .Some(saved)
+        if !hold || f.interrupted { release_keys(mut f) }
+    }
     let active = o.clone()
     active.supervise_steering = o.fullscreen && kind is .Prompt && !o.demo
     active.supervise_bash = o.fullscreen && !o.demo && !o.read_only
