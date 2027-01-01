@@ -87,6 +87,7 @@ Start `ben --demo` to use a fake model without signing in. Ben welcomes you with
 | `hooks` | See one [hook](hooks.md) ask before a push and another send Ben back to work. |
 | `secrets` | Compare what you see with what the model sees when Ben [hides a password](tools.md#secrets). |
 | `tasks` | Open Tasks with **Ctrl+T** and compare two subagent results. |
+| `stats` | Fill the chat with a made-up task, then type `/stats` to explore [tokens, speed and cost](stats.md). |
 | `/ask all Is it safe?` | Ask two simulated agents in the background and compare their answers. |
 | `long` | Scroll a long report while drafting another prompt. |
 | `chat` | Check headings, links, quotes and tables. |
@@ -111,7 +112,8 @@ After you move the selection, **Enter** fills the draft so you can review it. Pr
 | `/e` | `/effort` | Select `low`, `medium`, `high` or `default` for compatible models. |
 | `/view` | `/image` | Queue an image from a local path, or clear attachments with `/image clear`. |
 | `/t` | `/tools` | Show tools or change them for this chat. |
-| `/s` | `/stats` | Show the latest request and cumulative session usage, including worker calls. |
+| `/s` | `/stats` | See [tokens, speed and cost](stats.md) by model, agent and prompt. |
+| | `/price` | Show or change prices per model. |
 | `/q` | `/quit` | Exit Ben. |
 
 Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`.

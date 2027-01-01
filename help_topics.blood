@@ -10,14 +10,14 @@ priv struct HelpPage {
 }
 
 // These commands work the same in the shell and in chat.
-priv fn shared_topics() -> Vec<str> { ["agents", "provider", "mcp", "plugins", "hooks"] }
+priv fn shared_topics() -> Vec<str> { ["agents", "provider", "mcp", "plugins", "hooks", "price", "stats"] }
 
 // Several commands can share a page.
 priv fn topic_name(command: str) -> str {
     match command {
         "logout" => "login"
         "resume" => "sessions"
-        "agents" | "provider" | "mcp" | "plugins" | "hooks" | "login" | "model" | "tools" | "sessions" | "each" | "code" => command.clone()
+        "agents" | "provider" | "mcp" | "plugins" | "hooks" | "price" | "stats" | "login" | "model" | "tools" | "sessions" | "each" | "code" => command.clone()
         _ => ""
     }
 }
@@ -163,6 +163,43 @@ priv fn help_page(topic: str, command: str) -> Option<HelpPage> {
             ],
             notes: ["In chat, use `/model` or pick from a list with `/models`."],
         })
+        "price" => .Some(HelpPage {
+            title: "prices Ben uses to estimate what a chat costs",
+            args: "[command]",
+            sections: [
+                ("Commands", [
+                    ("$command", "", "Show prices for your model and agents"),
+                    ("$command update", "[FILE]", "Download the public price list now"),
+                    ("$command set", "PROVIDER:MODEL INPUT OUTPUT [CACHED]", "Use your own price"),
+                    ("$command reset", "PROVIDER:MODEL", "Go back to the public price"),
+                ]),
+                ("Examples", [
+                    ("$command set", "openai:gpt-4.1 2.00 8.00 0.50", "USD per million tokens"),
+                ]),
+            ],
+            notes: ["Chat refreshes the list from `models.dev` once a week. Set `BEN_PRICES=off` to stop that.",
+                "ChatGPT, Grok and OpenCode Go plans show API prices separately. Local servers cost nothing."],
+        })
+        "stats" => .Some(HelpPage {
+            title: "see tokens, speed and cost, and compare setups",
+            args: if command == "/stats" { "[command]" } else { "[compare] [options]" },
+            sections: if command == "/stats" { [
+                ("Commands", [
+                    ("/stats", "", "Show this chat by model, agent and prompt"),
+                    ("/stats name", "NAME", "Name this chat as a run to compare"),
+                    ("/stats rate", "1-5", "Rate the result, where 5 is best"),
+                    ("/stats compare", "[NAME ...]", "Compare named runs in this project"),
+                ]),
+            ] } else { [
+                ("Commands", [
+                    ("ben stats", "", "Show usage across all saved chats"),
+                    ("ben stats compare", "[NAME ...]", "Compare named runs in this project"),
+                    ("--all", "", "Compare runs from every project"),
+                    ("--json", "", "Print the comparison as JSON"),
+                ]),
+            ] },
+            notes: ["Runs with the same name show their average.", "Name and rate a chat with `/stats name` and `/stats rate`."],
+        })
         "tools" => .Some(HelpPage {
             title: "choose what Ben may use by default",
             args: "[enable | disable TOOL]",
@@ -188,7 +225,7 @@ priv fn help_page(topic: str, command: str) -> Option<HelpPage> {
                 ("ben sessions --all", "", "Include other projects"),
                 ("ben resume", "ID", "Reopen a chat"),
                 ("ben -c", "", "Reopen the latest chat here"),
-                ("ben stats", "", "Summarize usage across saved chats"),
+                ("ben stats", "", "Show usage across saved chats"),
                 ("--no-session", "", "Start without reading or saving history"),
             ])],
             notes: ["In chat, use `/sessions`, `/resume` and `/new`."],

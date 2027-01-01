@@ -66,6 +66,7 @@ priv fn apply_agent(mut w: Options, o: Options, a: Agent) {
     // The chat's prices do not apply to another model.
     w.input_price = 0
     w.output_price = 0
+    w.price = Price {}
     w.turns = if a.turns > 0 { a.turns } else { AGENT_TURNS }
     if !a.about.is_empty() { w.system.push("\nYour role: ${a.about}") }
 }
@@ -210,12 +211,16 @@ priv fn worker_turn(mut o: Options, text: str, mut session: Session) -> Outcome
     }
 }
 
-priv fn demo_agent(o: Options, mut session: Session) -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+priv fn demo_agent(o: Options, mut session: Session) -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Poll, std.sys.Clock } {
     for path in ["parser.blood", "parser_tests.blood", "README.md"] {
         event(o, "tool", std.json.encode(FileArgs { path: path.clone() }), "read")
         if !demo_wait(if o.model == "small" { 400 } else { 700 }) { return problem("Interrupted.") }
     }
-    session.add_usage(Usage { turns: 2, input: 5200, output: 340 })
+    let priced = demo_priced(o)
+    for (input, output) in [(1900u64, 120u64), (3300u64, 220u64)] { session.record(Reply { input, output, cached: if input > 2000 { 1900 } else { 0 } }, if o.model == "small" { 900 } else { 2400 }, priced) }
+    let now = wall_ms()
+    session.ledger.mark(Span { from: now.saturating_sub(if o.model == "small" { 1200 } else { 2100 }), to: now })
+    share_spend(o, session)
     let content = if o.model == "small" { "Empty input is covered in `parser_tests.blood`.\n\n- **Missing:** a test for an unclosed quote" }
         else { "The parser is sound, with one gap.\n\n- **Missing:** a test for an unclosed quote\n- **Risk:** offsets count bytes, not characters" }
     Outcome { ok: true, content }
@@ -233,7 +238,7 @@ priv fn agent_log(kind: str, content: str, name: str) needs { std.sys.Stdio } {
 }
 
 priv fn log_end(bytes: [u8]) -> u64 {
-    for i in 0..bytes.len { if bytes[i] == AGENT_MARK { return i } }
+    for i in 0..bytes.len { if bytes[i] == AGENT_MARK || bytes[i] == SPEND_MARK { return i } }
     bytes.len
 }
 
@@ -312,6 +317,7 @@ priv fn take_reports(mut side: Sidebar) -> Vec<TaskPreview> {
             id: side.recent[i].id, agent: true, who: side.recent[i].who.clone(), asked: side.recent[i].asked.clone(),
             group: side.recent[i].group, path: side.recent[i].path.clone(),
             reply: std.mem.replace(mut side.recent[i].reply, .None),
+            spent: std.mem.replace(mut side.recent[i].spent, .None),
         })
     }
     reports

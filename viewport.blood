@@ -40,6 +40,7 @@ priv struct Screen {
     continuation: str = "",
     settings: SettingsPane = SettingsPane {},
     help_open: bool = false,
+    stats: StatsPane = StatsPane {},
     help: HelpPane = HelpPane { width: 0, page: 0, x: 1, y: 1 },
     blocks: Vec<ScreenBlock> = [],
     turn_start: u64 = 0,

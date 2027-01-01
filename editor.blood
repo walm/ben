@@ -296,7 +296,7 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, mut keys: KeyInpu
             }
             if ui.screen.enabled {
                 if refresh_background(bg, mut ui.screen.sidebar) { dirty = true }
-                if !ui.screen.settings.open && has_notification(ui.screen.sidebar) { return .Some("") }
+                if !ui.screen.settings.open && !ui.screen.stats.open && has_notification(ui.screen.sidebar) { return .Some("") }
             }
             if dirty {
                 refresh_files(mut files, c)
@@ -360,6 +360,23 @@ priv fn compose_line(stdin: std.os.Fd, saved: std.sys.TtyMode, mut keys: KeyInpu
             if key.starts_with("<35;") { dirty = prior; continue }
             settings_input(mut ui.screen, key)
             if ui.screen.settings.accepted { return .Some("") }
+            continue
+        }
+        if ui.screen.stats.open {
+            let key = match b {
+                27 => key_escape(mut keys)?
+                3 | 4 | 10 | 13 | 113 => "esc"
+                9 | 108 => "tab"
+                104 => "D"
+                106 => "B"
+                107 => "A"
+                32 => "6~"
+                109 | 77 => "m"
+                _ => continue
+            }
+            if key == "200~" { let _ = key_paste(mut keys)?; continue }
+            if key.starts_with("<35;") { dirty = prior; continue }
+            stats_input(mut ui.screen, key)
             continue
         }
         if ui.screen.help_open {

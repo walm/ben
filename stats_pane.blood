@@ -1,0 +1,146 @@
+namespace ben
+
+// A snapshot taken when /stats opens. Ben waits with agent reports until it
+// closes, so the numbers never change under the reader.
+priv struct StatsPane {
+    open: bool = false,
+    view: u64 = 0,
+    measure: u64 = 0,
+    ledger: Ledger = Ledger {},
+    totals: Usage = Usage {},
+    runs: Vec<RunSummary> = [],
+    running: u64 = 0,
+    extra: Vec<(str, str)> = [],
+    pane: HelpPane = HelpPane { width: 0, page: 0, x: 1, y: 1 },
+}
+
+priv fn stats_tabs(view: u64, color: bool) -> str {
+    let out = ""
+    for i in 0..STAT_VIEWS.len {
+        if i > 0 { out.push("  ") }
+        out.push(if i == view { tint(" ${STAT_VIEWS[i]} ", "1;30;46", color) } else if color { " ${STAT_VIEWS[i]} " } else { " ${STAT_VIEWS[i]} " })
+        if !color && i == view { out = "${out[..out.len() - STAT_VIEWS[i].len() - 2]}[${STAT_VIEWS[i]}]" }
+    }
+    out
+}
+
+// Keep the scroll position when only the size changes.
+priv fn stats_layout(mut p: StatsPane, cols: u64, rows: u64, color: bool) {
+    let width = std.num.min(106, cols.saturating_sub(if cols >= 22 { 5 } else { 1 }))
+    if width < 30 || rows < 10 { p.pane = HelpPane { width, page: 0, x: 1, y: 1 }; return }
+    let room = width - 4
+    let lines: Vec<str> = [stats_tabs(p.view, color), ""]
+    if p.view == 3 { for line in run_details(p.runs, room, color) { lines.push(line.clone()) } }
+    else {
+        for line in stat_summary(p.ledger, p.totals, color) { lines.push(line.clone()) }
+        if p.running > 0 { lines.push("${std.text.repeat(" ", 9)}${tint("${plural(p.running, "agent")} still working. Their numbers arrive with the report.", "33", color)}") }
+        for line in stat_facts(p.extra, color) { lines.push(line.clone()) }
+        lines.push("")
+        for line in stat_details(p.ledger, p.view, p.measure, room, color) { lines.push(line.clone()) }
+    }
+    let page = std.num.min(lines.len(), rows - if rows >= 14 { 6 } else { 4 })
+    let padding = rows >= 14
+    let height = page + if padding { 4 } else { 2 }
+    let top = std.num.min(p.pane.top, lines.len() - page)
+    p.pane = HelpPane { width, page, top, lines, padding, x: (cols - width) / 2 + 1, y: (rows - height) / 2 + 1 }
+}
+
+priv fn stats_input(mut s: Screen, key: str) {
+    let before = (s.stats.view, s.stats.measure)
+    let close = false
+    match key {
+        "C" | "tab" => s.stats.view = (s.stats.view + 1) % 4
+        "D" | "shift-tab" => s.stats.view = (s.stats.view + 3) % 4
+        "m" => s.stats.measure = (s.stats.measure + 1) % 3
+        _ => {
+            let hit = if s.mouse && key.starts_with("<0;") && key.ends_with("M") { stats_tab_at(s.stats.pane, key) } else { Option<u64>.None }
+            if hit is .Some(i) { s.stats.view = i }
+            else { close = help_key(mut s.stats.pane, key, s.mouse) }
+        }
+    }
+    if close { s.stats = StatsPane {}; s.previous.clear(); return }
+    if before != (s.stats.view, s.stats.measure) {
+        if s.stats.view != before.0 { s.stats.pane.top = 0 }
+        stats_layout(mut s.stats, s.cols, s.rows, s.color)
+        // A shorter view must not leave the taller one behind it.
+        s.previous.clear()
+    }
+}
+
+priv fn stats_tab_at(p: HelpPane, key: str) -> Option<u64> {
+    let coords = key[1..key.len() - 1].clone().split(";")
+    if coords.len() != 3 || p.top > 0 { return .None }
+    let x = std.num.parse_u64(coords[1]) ?? return .None
+    let y = std.num.parse_u64(coords[2]) ?? return .None
+    if y != p.y + if p.padding { 2 } else { 1 } { return .None }
+    let at = p.x + 2
+    for i in 0..STAT_VIEWS.len {
+        let size = STAT_VIEWS[i].len() + 2
+        if x >= at && x < at + size { return .Some(i) }
+        at += size + 2
+    }
+    .None
+}
+
+priv fn overlay_stats(mut s: Screen, mut out: str, resized: bool) {
+    if resized || s.stats.pane.width == 0 { stats_layout(mut s.stats, s.cols, s.rows, s.color) }
+    let p = s.stats.pane
+    if p.page == 0 { return out.push("\x1b[1;1H${fit_row("Resize for stats · Esc", s.cols.saturating_sub(1))}") }
+    let scroll = if p.lines.len() > p.page { "↑↓ scroll  " } else { "" }
+    let hint = if p.width < 56 { " Tab view  Esc close " }
+        else if s.stats.view == 3 { " Tab view  ${scroll}Esc close " }
+        else { " Tab view  M ${STAT_MEASURES[(s.stats.measure + 1) % 3]}  ${scroll}Esc close " }
+    overlay_rows(mut out, p.x, p.y, help_rows(p, s.color, " Stats ", hint))
+}
+
+priv fn stat_extra(o: Options, s: Session) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.metrics.context > 0 { out.push(("Context", "${context_label(s.metrics)} in the last request")) }
+    if o.max_cost > 0 { out.push(("Limit", usd(o.max_cost))) }
+    if o.provider == "chatgpt" { out.push(("Limits", USAGE.clone())) }
+    out
+}
+
+priv fn open_stats(o: Options, session: Session, mut s: Screen, runs: Vec<Ledger>, view: u64) {
+    let running: u64 = 0
+    for t in s.sidebar.recent { if t.agent && t.group > 0 && t.status.is_empty() { running += 1 } }
+    s.stats = StatsPane { open: true, view, ledger: session.ledger.clone(), totals: session.totals.clone(), runs: summarize_runs(runs), running, extra: stat_extra(o, session) }
+    s.previous.clear()
+}
+
+priv fn chat_stats(o: Options, mut session: Session, mut s: Screen, args: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+    let (verb, rest) = split_command(args)
+    match verb {
+        "name" => {
+            let name = run_name(rest)
+            if name.is_empty() { return problem("Use /stats name NAME with up to 40 characters, such as opus-plus-scout.") }
+            if o.ephemeral && !o.demo { return problem("This chat is not saved, so there is nothing to compare later.") }
+            session.ledger.name = name.clone()
+            save_ledger(session)?
+            return Outcome { ok: true, content: "This chat is run $name. Start /new for the next setup, then use /stats compare." }
+        }
+        "rate" => {
+            let n = std.num.parse_u64(rest) ?? 0
+            if n == 0 || n > 5 { return problem("Use /stats rate 1-5, where 5 is best.") }
+            session.ledger.rating = n
+            save_ledger(session)?
+            return Outcome { ok: true, content: "Rated this run $n/5." }
+        }
+        "" | "compare" => ()
+        _ => return problem(STATS_USAGE)
+    }
+    let runs = if o.demo { demo_runs() } else if o.ephemeral { [] } else { saved_runs(false)? }
+    if verb == "compare" {
+        let names: Vec<str> = []
+        for word in rest.split(" ") { if !word.is_empty() { names.push(word.clone()) } }
+        runs = pick_runs(move runs, names)
+        if runs.is_empty() && !names.is_empty() { return problem("No run with that name in this project.") }
+    }
+    if s.enabled { open_stats(o, session, mut s, runs, if verb == "compare" { 3 } else { 0 }); return Outcome { ok: true, content: "" } }
+    let width = std.num.min(100, terminal_width(2))
+    let color = terminal_color()
+    let text = if verb == "compare" { std.text.join(run_details(summarize_runs(runs), width, color), "\n") }
+        else { stats_text(session.ledger, session.totals, width, color, stat_extra(o, session)) }
+    chat_print(mut s, text)
+    Outcome { ok: true, content: "" }
+}

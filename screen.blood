@@ -290,9 +290,10 @@ priv fn paint_screen(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPane
         if !resized && !s.timeline.popup && i < s.previous.len() && frame[i] == s.previous[i] { continue }
         out.push("\x1b[${i + 1};1H${frame[i]}\x1b[K")
     }
-    s.timeline.popup = !asking && !s.settings.open && !s.help_open && timeline_preview(s, mut out)
+    s.timeline.popup = !asking && !s.settings.open && !s.help_open && !s.stats.open && timeline_preview(s, mut out)
     out.push("\x1b[${frame.len() + 1};1H\x1b[J$footer")
     if s.settings.open && !asking { overlay_settings(s, mut out) }
+    else if s.stats.open && !asking { overlay_stats(mut s, mut out, resized) }
     else if s.help_open && !asking { overlay_help(mut s, mut out, resized) }
     else { out.push("\x1b[?25h") }
     s.previous = move frame

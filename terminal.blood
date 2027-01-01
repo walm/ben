@@ -57,7 +57,7 @@ pub fn event(o: Options, kind: str, content: str, name: str = "", usage: Option<
     needs { std.sys.Stdio, std.sys.Env } {
     if o.agent_log { agent_log(kind, content, name) }
     else if o.json {
-        send_event(Event { kind: kind.clone(), content: content.clone(), name: name.clone(), usage })
+        send_event(Event { kind: kind.clone(), content: content.clone(), name: name.clone(), usage: usage.clone() })
     } else if kind == "progress" && o.markdown_width > 0 {
         std.sys.Stdio.eprintln(model_display(o, content))
     } else if kind == "answer" {

@@ -48,7 +48,7 @@ priv fn usd(cost: u64) -> str {
     "USD ${cost / 1_000_000_000}.${fraction[1..end]}"
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 pub struct Usage {
     turns: u64 = 0,
     input: u64 = 0,
@@ -58,6 +58,11 @@ pub struct Usage {
     elapsed_ms: u64 = 0,
     missing: u64 = 0,
     unpriced: u64 = 0,
+    written: u64 = 0,
+    // Calls a plan covers, and what the API would have charged for them.
+    plan_turns: u64 = 0,
+    @std.Json(rename: "plan_usd_nanos") plan_cost: u64 = 0,
+    local: u64 = 0,
 }
 
 pub fn Usage.add(mut u: Usage, data: Usage) {
@@ -69,9 +74,13 @@ pub fn Usage.add(mut u: Usage, data: Usage) {
     u.elapsed_ms = u.elapsed_ms.saturating_add(data.elapsed_ms)
     u.missing = u.missing.saturating_add(data.missing)
     u.unpriced = u.unpriced.saturating_add(data.unpriced)
+    u.written = u.written.saturating_add(data.written)
+    u.plan_turns = u.plan_turns.saturating_add(data.plan_turns)
+    u.plan_cost = u.plan_cost.saturating_add(data.plan_cost)
+    u.local = u.local.saturating_add(data.local)
 }
 
-pub fn Session.usage(s: Session) -> Usage { s.totals }
+pub fn Session.usage(s: Session) -> Usage { s.totals.clone() }
 
 pub fn Session.add_usage(mut s: Session, data: Usage) {
     s.totals.add(data)
@@ -88,10 +97,17 @@ priv fn budget_stop(o: Options, totals: Usage) -> str {
     ""
 }
 
+// Calls with a real price, so their sum means something.
+priv fn paid_calls(u: Usage) -> u64 {
+    u.turns.saturating_sub(u.unpriced).saturating_sub(u.missing).saturating_sub(u.plan_turns).saturating_sub(u.local)
+}
+
 priv fn usage_summary(u: Usage) -> str {
     let cache = if u.input == 0 { "—" } else { "${(std.num.min(u.cached, u.input).to_f64() / u.input.to_f64() * 100.0).to_u64()}%" }
-    let cost = if u.turns > u.unpriced.saturating_add(u.missing) { usd(u.cost) } else { "—" }
+    let cost = if paid_calls(u) > 0 { usd(u.cost) } else { "—" }
     let text = "${u.turns} model calls · ${u.input} in · ${u.output} out · ${u.elapsed_ms} ms\nCache reads · ${u.cached} tokens ($cache) · Estimated cost $cost"
+    if u.plan_turns > 0 { text.push("\n${u.plan_turns} calls covered by a plan · ${usd(u.plan_cost)} at API prices") }
+    if u.local > 0 { text.push("\n${u.local} calls to a local model") }
     if u.unpriced > 0 { text.push("\n${u.unpriced} calls without prices") }
     if u.missing > 0 { text.push("\n${u.missing} calls with missing usage") }
     text

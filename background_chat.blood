@@ -22,6 +22,7 @@ priv fn refresh_background(bg: Background, mut side: Sidebar) -> bool {
             side.recent[i].status = move update.status
             side.recent[i].failed = update.failed
             side.recent[i].reply = move update.reply
+            side.recent[i].spent = move update.spent
             if finished && side.recent[i].agent {
                 side.recent[i].log = move update.log
                 side.recent[i].notify = true

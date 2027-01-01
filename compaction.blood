@@ -87,7 +87,11 @@ priv fn compact_context(o: Options, mut s: Session) -> Outcome
     if !result.error.is_empty() { return problem("Compaction failed: ${result.error}") }
     let previous = s.metrics.clone()
     let prior = s.memory.clone()
-    s.record(result, timer.elapsed_ms(), o)
+    let priced = o.clone()
+    load_price(mut priced)
+    s.record(result, timer.elapsed_ms(), priced)
+    let now = wall_ms()
+    s.ledger.mark(Span { from: now.saturating_sub(timer.elapsed_ms()), to: now })
     let summary = result.message.content.trim()
     let ok = result.message.tool_calls.is_empty() && !summary.is_empty() && summary.len() <= 8192
     if ok {

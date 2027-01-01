@@ -79,7 +79,9 @@ priv fn wait_worker(o: Options, move child: std.sys.PipeChild, limit: u64 = 300_
         }
         if stop != 0 && elapsed >= stop {
             std.sys.PipeChild.abort(move child)
-            return problem("Worker timed out or interrupted.")
+            let result = problem("Worker timed out or interrupted.")
+            result.spent = worker_spend(bytes.view_of())
+            return result
         }
         let count = child.read_within(mut bytes, 50_000_000) catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue
@@ -103,10 +105,24 @@ priv fn wait_worker(o: Options, move child: std.sys.PipeChild, limit: u64 = 300_
         let result = std.json.decode<TurnResult>(msg.content) ?? return problem("Malformed worker response.")
         let answer = result.outcome
         answer.usage = .Some(result.session.usage())
+        answer.spent = .Some(result.session.ledger.clone())
         answer.content = clipped(answer.content.trim(), 8192)
         return answer
     }
     problem("Worker did not finish.")
+}
+
+// What a worker had reported when it was stopped.
+priv fn worker_spend(bytes: [u8]) -> Option<Ledger> {
+    let end = bytes.len
+    while end > 0 && bytes[end - 1] != 10 { end -= 1 }
+    let text = std.bytes.to_str(bytes[..end]) ?? return .None
+    let last: Option<Ledger> = .None
+    for row in text.lines() {
+        let msg = std.json.decode<Event>(row) ?? continue
+        if msg.kind == "spent" { last = .Some(std.json.decode<Ledger>(msg.content) ?? continue) }
+    }
+    last
 }
 
 priv fn investigate(o: Options, f: Invocation, dir: str, env: Vec<str>) -> Outcome

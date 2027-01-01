@@ -47,7 +47,9 @@ priv fn report(o: Options, call: Call, result: Outcome, mut session: Session)
 }
 
 priv fn record_tool(call: Call, result: Outcome, mut session: Session) {
-    if result.usage is .Some(data) { session.add_usage(data) }
+    if result.spent is .Some(l) { session.absorb(l) }
+    session.ledger.tools += 1
+    if !result.ok { session.ledger.failed += 1 }
     session.messages.push(result_message(call, result))
 }
 
@@ -180,12 +182,16 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     let stopped = budget_stop(o, session.totals)
     if !stopped.is_empty() { return problem(stopped) }
     let tools = available(o)
-    let before = session.totals
+    let before = session.totals.clone()
     let remaining: u64 = if o.supervise_agents { AGENT_STARTS } else { 4 }
     let started = std.time.Timer.start()
     let compacted = false
     let begun = false
     let live = o.clone()
+    load_price(mut live)
+    let since = wall_ms()
+    // Reports from agents continue the prompt that asked for them.
+    if session.ledger.turn == 0 || !prompt.starts_with("[Ben task notification]") { session.ledger.begin(if submission.original.is_empty() { prompt } else { submission.original }) }
     for step in 0..o.turns {
         if live_chat(o) { send_event(Event { kind: "turn-count", content: "${step + 1}/${o.turns}" }) }
         // Compaction consumes one model call. Only run at a checkpoint and
@@ -208,7 +214,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         }
         let timer = std.time.Timer.start()
         let instructions = turn_instructions(system, o.turns - step)
-        live.scope.usage = session.totals
+        live.scope.usage = session.totals.clone()
         let refused = model_hooks(live, "turn", mut instructions)
         if !refused.is_empty() {
             if !begun { let _ = session.messages.pop() ?? return problem(refused) }
@@ -228,7 +234,9 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         }
         begun = true
         let prior = context_percent(session.metrics)
-        session.record(reply, timer.elapsed_ms(), o)
+        session.record(reply, timer.elapsed_ms(), live)
+        session.ledger.pace(since, wall_ms())
+        share_spend(o, session)
         let warning = context_warning(prior, session.metrics)
         let limit = budget_stop(o, session.totals)
         if o.fullscreen && !reply.message.content.is_empty() {
@@ -264,8 +272,10 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         if !reply.streamed && !reply.message.content.is_empty() && !(o.fullscreen && live_chat(o)) {
             event(o, "progress", reply.message.content)
         }
-        live.scope.usage = session.totals
+        live.scope.usage = session.totals.clone()
         execute(live, reply.message.tool_calls, mut session, mut remaining)
+        session.ledger.pace(since, wall_ms())
+        share_spend(o, session)
         checkpoint(mut session)?
         if interrupted(o) { return problem("Interrupted.") }
     }

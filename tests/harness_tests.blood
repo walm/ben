@@ -139,7 +139,7 @@ fn folder() -> str needs { Rig } fails { Miss } {
 fn fixture(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
     let root = folder()?
     let env: Vec<(str, str)> = [("HOME", root.clone()), ("PATH", root.clone()), ("TERM", "xterm-256color"),
-        ("OPENAI_API_KEY", "fixture"), ("NO_COLOR", "1")]
+        ("OPENAI_API_KEY", "fixture"), ("BEN_PRICES", "off"), ("NO_COLOR", "1")]
     let list: Vec<str> = [ben()?, "--no-config", "--provider", "openai", "-m", MODEL, "--read-only"]
     let f = Fixture { root, args: move list, env: move env }
     f.flags(args)

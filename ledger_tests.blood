@@ -1,0 +1,93 @@
+namespace ben
+
+test "cached, written and long requests each use their own exact price" {
+    let p = Price { known: true, rate: Rate { input: 2_000_000, output: 10_000_000, read: 200_000, write: 2_500_000 },
+        over: 200_000, long: Rate { input: 4_000_000, output: 15_000_000, read: 400_000, write: 5_000_000 } }
+    // 1,000 fresh, 9,000 cached and 500 written tokens, then 100 out.
+    assert price_cost(p, 10_500, 9000, 500, 100) == 2_000_000 + 1_800_000 + 1_250_000 + 1_000_000
+    assert price_cost(p, 200_001, 200_000, 0, 1) == 4000 + 80_000_000 + 15_000
+    assert price_cost(Price { known: true, rate: Rate { read: 2_800 } }, 1000, 1000, 0, 0) == 2800
+}
+
+test "plan and local calls stay apart from money spent" {
+    let price = Price { known: true, rate: Rate { input: 1_000_000, output: 2_000_000, read: 100_000, write: 1_000_000 } }
+    let s = Session {}
+    s.record(Reply { input: 1000, output: 100 }, 1000, Options { provider: "openai", model: "a", price: price.clone() })
+    s.record(Reply { input: 1000, output: 100 }, 1000, Options { provider: "chatgpt", model: "a", price: price.clone(), pay: PLAN.clone() })
+    s.record(Reply { input: 1000, output: 100 }, 1000, Options { provider: "omlx", model: "q", pay: LOCAL.clone() })
+    s.record(Reply { input: 1000, output: 100 }, 1000, Options { provider: "xai", model: "new" })
+    assert s.totals.cost == 1_200_000 && s.totals.plan_cost == 1_200_000
+    assert s.totals.plan_turns == 1 && s.totals.local == 1 && s.totals.unpriced == 1 && paid_calls(s.totals) == 1
+    assert s.ledger.rows.len() == 4 && s.ledger.calls() == 4
+    let text = usage_summary(s.totals)
+    assert text.contains("1 calls covered by a plan") && text.contains("1 calls to a local model") && text.contains("1 calls without prices")
+}
+
+test "the chat absorbs a worker under its current prompt and agent" {
+    let w = Session {}
+    let o = Options { worker_job: true, provider: "xai", model: "grok", scope: HookScope { agent: "scout" } }
+    w.record(Reply { input: 500, output: 50 }, 2000, o)
+    w.record(Reply { input: 700, output: 50 }, 2000, o)
+    w.ledger.mark(Span { from: 1000, to: 5000 })
+    let s = Session {}
+    s.ledger.begin("Plan it\nwith details")
+    s.ledger.begin("Build it")
+    s.record(Reply { input: 10, output: 5 }, 1000, Options { model: "main" })
+    s.ledger.pace(3000, 7000)
+    s.absorb(w.ledger)
+    assert s.totals.turns == 3 && s.totals.input == 1210
+    assert s.ledger.rows.len() == 2
+    let r = s.ledger.rows[1]
+    assert r.turn == 2 && r.agent == "scout" && r.usage.turns == 2 && r.timed_output == 100 && r.timed_ms == 4000
+    assert s.ledger.notes[0].label == "Plan it" && s.ledger.notes[1].ms == 4000
+    // Four seconds each, two of them at the same time.
+    assert s.ledger.real_ms() == 6000
+}
+
+test "spans merge in any order and never count time twice" {
+    let l = Ledger {}
+    for (from, to) in [(50u64, 60u64), (10u64, 20u64), (30u64, 40u64), (15u64, 35u64), (60u64, 70u64), (9u64, 9u64)] { l.mark(Span { from, to }) }
+    assert l.spans.len() == 2 && l.real_ms() == 50
+    for i in 0u64..300 { l.mark(Span { from: 100 + i * 10, to: 101 + i * 10 }) }
+    assert l.spans.len() == 200 && l.real_ms() == 350
+}
+
+test "long chats merge their oldest prompts without losing usage" {
+    let l = Ledger {}
+    for i in 0u64..700 { l.add(Spend { turn: i + 1, model: "m", usage: Usage { turns: 1, input: 10 } }) }
+    assert l.rows.len() <= LEDGER_ROWS && l.calls() == 700
+    let n: u64 = 0
+    for r in l.rows { n += r.usage.input }
+    assert n == 7000
+}
+
+test "an agent's spend survives without a final report" {
+    let (a, b) = (Ledger {}, Ledger {})
+    a.add(Spend { model: "m", usage: Usage { turns: 1, output: 7 } })
+    b.add(Spend { model: "m", usage: Usage { turns: 2, output: 9 } })
+    let text = "· read a\n\x1f${std.json.encode(a)}\n· read b\n\x1f${std.json.encode(b)}\n· read c\n\x1f{\"rows\":["
+    let (rest, l) = split_spend(std.bytes.of_str(text)) ?? (std.bytes.Bytes.new(), Ledger {})
+    assert l.calls() == 2
+    // An unfinished report waits for the next read and stays out of the log.
+    let left = rest.view_of()
+    assert (std.bytes.to_str(left[..log_end(left)]) ?? "") == "· read a\n· read b\n· read c\n"
+    assert split_spend(std.bytes.of_str("plain\n\x1e{}\n")).is_none()
+}
+
+test "the public list and a saved price find the right model" {
+    let body = r#"{"openai":{"id":"openai","models":{"gpt-x":{"id":"gpt-x","cost":{"input":2.5,"output":15,"cache_read":0.25,"tiers":[{"input":5,"output":22.5,"tier":{"type":"context","size":272000}}]}},"draw":{"id":"draw"}}},"anthropic":{"models":{"claude-x":{"cost":{"input":4,"output":20,"cache_read":0.4,"cache_write":5}}}},"google":{"models":{}},"other":{"models":{"z":{"cost":{"input":1,"output":1}}}}}"#
+    let list = read_feed(body, 5) ?? PriceList {}
+    assert list.prices.len() == 2
+    let plan = find_price(Options { provider: "chatgpt", model: "gpt-x" }, [], list)
+    assert plan.known && plan.rate.read == 250_000 && plan.over == 272_000 && plan.long.input == 5_000_000
+    assert find_price(Options { provider: "anthropic", model: "claude-x" }, [], list).rate.write == 5_000_000
+    assert !find_price(Options { provider: "openai", model: "gpt-x", base: "https://proxy.example/v1" }, [], list).known
+    let mine = find_price(Options { provider: "openai", model: "gpt-x" }, [SavedPrice { model: "openai:gpt-x", input: "1", output: "2.5" }], list)
+    assert mine.rate.input == 1_000_000 && mine.rate.output == 2_500_000 && mine.rate.read == 1_000_000
+    assert read_feed("{}", 5).is_none() && read_feed("<html>", 5).is_none()
+}
+
+test "only servers on this network count as local" {
+    for url in ["http://127.0.0.1:8000/v1", "http://localhost/v1", "http://[::1]:8000/v1", "http://192.168.1.4:1234/v1", "http://172.20.0.2/v1", "http://mac.local:8000/v1"] { assert local_url(url) }
+    for url in ["https://api.example.com/v1", "https://10.example.com/v1", "http://172.40.0.2/v1", "https://8.8.8.8/v1", ""] { assert !local_url(url) }
+}

@@ -224,10 +224,12 @@ priv fn remember_changes(o: Options, mut session: Session, mut memory: EditHisto
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     if session.changes.files.is_empty() { return }
     let batch = std.mem.replace(mut session.changes, EditBatch {})
+    for f in batch.files { session.ledger.touch(f.path) }
     try {
         // /code can run before the first conversation message.
         if !session.path.is_empty() && session.snapshot.is_empty() { checkpoint(mut session)? }
         let _ = edit_command(session.path, mut memory, "record", move batch, false)?
+        save_ledger(session)?
     } catch {
         std.sys.IoError { path, kind } => event(o, "error", "File changes made, but undo history could not be saved. $path · ${kind.message()}")
     }

@@ -475,7 +475,7 @@ priv fn session_hooks(mut o: Options, session: Session, event: str, reason: str)
     if !hooks_on(o, event) { return [] }
     let ev = hook_event(o, event)
     ev.session = session_name(session)
-    ev.usage = session.totals
+    ev.usage = session.totals.clone()
     ev.reason = reason.clone()
     let r = run_hooks(o, mut ev)
     if event == "session_start" { o.scope.context = r.context.trim().clone() }

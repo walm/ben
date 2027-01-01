@@ -1,0 +1,197 @@
+namespace ben
+
+// What a chat spent, one row per prompt, agent and model. Workers keep their
+// own ledger and the chat absorbs it. An empty agent is the chat itself.
+@derive(std.Json)
+pub struct Spend {
+    turn: u64 = 0,
+    agent: str = "",
+    provider: str = "",
+    model: str = "",
+    kind: str = "",
+    usage: Usage = Usage {},
+    // Only calls that reported their output count towards speed.
+    timed_ms: u64 = 0,
+    timed_output: u64 = 0,
+}
+
+// Milliseconds since 1970.
+@derive(Copy, std.Json)
+pub struct Span { from: u64, to: u64 }
+
+@derive(std.Json)
+pub struct TurnNote { turn: u64, label: str, ms: u64 = 0 }
+
+@derive(std.Json)
+pub struct Ledger {
+    name: str = "",
+    rating: u64 = 0,
+    turn: u64 = 0,
+    rows: Vec<Spend> = [],
+    notes: Vec<TurnNote> = [],
+    // Time someone worked. Parallel agents share it instead of adding up.
+    spans: Vec<Span> = [],
+    worked_ms: u64 = 0,
+    tools: u64 = 0,
+    failed: u64 = 0,
+    files: Vec<str> = [],
+}
+
+priv const LEDGER_ROWS: u64 = 600
+priv const LEDGER_NOTES: u64 = 200
+
+priv fn same_spend(a: Spend, b: Spend) -> bool {
+    a.turn == b.turn && a.agent == b.agent && a.provider == b.provider && a.model == b.model && a.kind == b.kind
+}
+
+pub fn Spend.add(mut a: Spend, b: Spend) {
+    a.usage.add(b.usage)
+    a.timed_ms = a.timed_ms.saturating_add(b.timed_ms)
+    a.timed_output = a.timed_output.saturating_add(b.timed_output)
+}
+
+priv fn push_spend(mut rows: Vec<Spend>, move row: Spend) {
+    for i in 0..rows.len() { if same_spend(rows[i], row) { rows[i].add(row); return } }
+    rows.push(move row)
+}
+
+// A very long chat keeps its totals but merges its oldest prompts as turn 0.
+pub fn Ledger.trim(mut l: Ledger) {
+    while l.rows.len() > LEDGER_ROWS {
+        let oldest: u64 = 0
+        for r in l.rows { if r.turn > 0 && (oldest == 0 || r.turn < oldest) { oldest = r.turn } }
+        if oldest == 0 { return }
+        let rows: Vec<Spend> = []
+        for r in std.mem.replace(mut l.rows, []) {
+            let row = r.clone()
+            if row.turn == oldest { row.turn = 0 }
+            push_spend(mut rows, move row)
+        }
+        l.rows = move rows
+    }
+}
+
+pub fn Ledger.add(mut l: Ledger, move row: Spend) {
+    push_spend(mut l.rows, move row)
+    l.trim()
+}
+
+// Join overlapping time. Spans stay sorted, and the oldest are only counted.
+pub fn Ledger.mark(mut l: Ledger, span: Span) {
+    if span.to <= span.from { return }
+    let from = span.from
+    let to = span.to
+    let out: Vec<Span> = []
+    let placed = false
+    for s in l.spans {
+        if s.to < from { out.push(s); continue }
+        if s.from > to {
+            if !placed { out.push(Span { from, to }); placed = true }
+            out.push(s)
+            continue
+        }
+        from = std.num.min(from, s.from)
+        to = std.num.max(to, s.to)
+    }
+    if !placed { out.push(Span { from, to }) }
+    while out.len() > 200 {
+        let s = out.try_remove(0) ?? break
+        l.worked_ms += s.to - s.from
+    }
+    l.spans = move out
+}
+
+pub fn Ledger.real_ms(l: Ledger) -> u64 {
+    let total = l.worked_ms
+    for s in l.spans { total += s.to - s.from }
+    total
+}
+
+pub fn Ledger.calls(l: Ledger) -> u64 {
+    let n: u64 = 0
+    for r in l.rows { n += r.usage.turns }
+    n
+}
+
+pub fn Ledger.begin(mut l: Ledger, prompt: str) {
+    l.turn += 1
+    let line = prompt.trim().lines()
+    let label = if line.is_empty() { "" } else { fit_row(visible(line[0]), 60) }
+    l.notes.push(TurnNote { turn: l.turn, label })
+    if l.notes.len() > LEDGER_NOTES { let _ = l.notes.try_remove(0) }
+}
+
+// How long the current prompt has taken so far.
+pub fn Ledger.pace(mut l: Ledger, since: u64, now: u64) {
+    l.mark(Span { from: since, to: now })
+    if l.notes.is_empty() { return }
+    let last = l.notes.len() - 1
+    if l.notes[last].turn == l.turn { l.notes[last].ms = std.num.max(l.notes[last].ms, now.saturating_sub(since)) }
+}
+
+pub fn Ledger.touch(mut l: Ledger, path: str) {
+    if l.files.len() < 500 && !l.files.contains(path) { l.files.push(path.clone()) }
+}
+
+// A worker's calls belong to the prompt the chat is on.
+pub fn Session.absorb(mut s: Session, other: Ledger) {
+    for r in other.rows {
+        let row = r.clone()
+        row.turn = s.ledger.turn
+        s.totals.add(row.usage)
+        s.ledger.add(move row)
+    }
+    for span in other.spans { s.ledger.mark(span) }
+    s.ledger.tools += other.tools
+    s.ledger.failed += other.failed
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(0, std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+// Agents report after every call, so stopping one keeps what it spent.
+priv const SPEND_MARK: u8 = 31
+
+priv fn share_spend(o: Options, s: Session) needs { std.sys.Stdio, std.sys.Env } {
+    if !o.worker_job { return }
+    if o.agent_log { std.sys.Stdio.write_out("\x1f${std.json.encode(s.ledger)}\n") ?? () }
+    else { event(o, "spent", std.json.encode(s.ledger)) }
+}
+
+// Take complete reports out of an agent's output and keep the latest.
+priv fn split_spend(bytes: [u8]) -> Option<(std.bytes.Bytes, Ledger)> {
+    let rest = std.bytes.Bytes.new()
+    let last: Option<Ledger> = .None
+    let kept: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len {
+        if bytes[i] == AGENT_MARK { break }
+        if bytes[i] != SPEND_MARK { i += 1; continue }
+        let end = i + 1
+        while end < bytes.len && bytes[end] != 10 { end += 1 }
+        if end == bytes.len { break }
+        if (try std.json.decode_bytes<Ledger>(bytes[i + 1..end])) is .Ok(l) { last = .Some(l.clone()) }
+        rest.push_bytes(bytes[kept..i])
+        i = end + 1
+        kept = i
+    }
+    let ledger = move last ?? return .None
+    rest.push_bytes(bytes[kept..])
+    .Some((move rest, move ledger))
+}
+
+priv fn stats_path(s: Session) -> str {
+    let dir = std.path.parent(s.path) ?? return ""
+    "$dir/stats.json"
+}
+
+// Apart from usage.json, so older versions of Ben still read their totals.
+priv fn save_ledger(s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.path.is_empty() { return }
+    std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? return)?
+    std.sys.write_text(stats_path(s), std.json.encode(s.ledger))?
+}
+
+priv fn read_ledger(path: str) -> Ledger needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? return Ledger {}
+    std.json.decode_bytes<Ledger>(data.view_of()) ?? Ledger {}
+}

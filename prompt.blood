@@ -109,7 +109,7 @@ pub fn submit(o: Options, text: str, mut session: Session, submission: Submissio
     if !o.scope.problem.is_empty() { return problem(o.scope.problem) }
     let active = o.clone()
     active.scope.session = session_name(session)
-    active.scope.usage = session.totals
+    active.scope.usage = session.totals.clone()
     let asked = text.clone()
     let extra = ""
     let denied = submit_hooks(active, mut asked, mut extra)

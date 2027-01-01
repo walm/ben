@@ -1,0 +1,96 @@
+namespace ben
+
+test "money and time stay short but never hide a small cost" {
+    for (n, text) in [(0u64, "$$0.00"), (1_840_000_000u64, "$$1.84"), (999_600_000u64, "$$1.000"), (123_400_000u64, "$$0.123"), (4_200_000u64, "$$0.0042"), (900u64, "<$$0.0001")] { assert money(n) == text }
+    assert span_label(8_400) == "8.4s" && span_label(760_000) == "12m 40s" && span_label(3_720_000) == "1h 2m"
+    assert short_count(950) == "950" && short_count(48_210) == "48.2k" && short_count(486_000) == "486k" && short_count(1_300_000) == "1.30M"
+}
+
+test "the report groups one ledger by model, agent and prompt" {
+    let l = demo_ledger()
+    let models = stat_rows(l, 0, 1)
+    assert models.len() == 4 && models[0].name == "anthropic:claude-opus-5-6" && models[0].sum.usage.turns == 17
+    assert models[0].sum.usage.cost == 1_070_000_000
+    assert stat_rows(l, 1, 0).len() == 4
+    let prompts = stat_rows(l, 2, 0)
+    assert prompts.len() == 3 && prompts[1].name == "2  Build it with tests" && prompts[1].real_ms == 431_000
+    let sum: u64 = 0
+    for r in prompts { sum += row_tokens(r.sum) }
+    let other: u64 = 0
+    for r in models { other += row_tokens(r.sum) }
+    assert sum == other
+}
+
+test "every view fits narrow and wide terminals" {
+    let l = demo_ledger()
+    let totals = Usage {}
+    for r in l.rows { totals.add(r.usage) }
+    let runs = summarize_runs(demo_runs())
+    for width in [26u64, 40, 60, 79, 102] {
+        for view in 0u64..3 { for measure in 0u64..3 {
+            for line in stat_details(l, view, measure, width, false) { if std.text.str_width(line) > width { assert line.contains("Share of") } }
+        } }
+        for line in run_details(runs, width, false) { assert std.text.str_width(line) <= width || width < 60 }
+    }
+    let wide = std.text.join(stat_details(l, 0, 0, 102, false), "\n")
+    assert wide.contains("grok:grok-4.7") && wide.contains("plan") && wide.contains("local") && wide.contains("█")
+    let head = std.text.join(stat_summary(l, totals, false), "\n")
+    assert head.contains("opus-plus-team") && head.contains("12m 40s real time") && head.contains("$$1.25 · $$0.410 of plan use") && head.contains("84 tool calls (2 failed)")
+}
+
+test "runs with one name average, and gaps stay visible" {
+    let runs = summarize_runs(demo_runs())
+    assert runs.len() == 3 && runs[0].runs == 2 && runs[0].rating_tenths == 45 && runs[0].real_ms == 731_000
+    assert runs[0].usage.cost == 1_250_000_000 && runs[0].setup[0] == "main claude-opus-5-6" && runs[0].setup.len() == 4
+    let (a, b) = (Ledger { name: "x" }, Ledger { name: "x" })
+    a.add(Spend { usage: Usage { turns: 1, cost: 2_000_000_000 } })
+    b.add(Spend { usage: Usage { turns: 2, unpriced: 1, cost: 1_000_000_000 } })
+    let sum = summarize_runs([move a, move b])
+    assert sum[0].usage.unpriced == 1 && cost_label(sum[0].usage) == "$$1.50+"
+    assert cost_label(Usage { turns: 1, unpriced: 1 }) == "?" && cost_label(Usage { turns: 1, plan_turns: 1 }) == "plan"
+}
+
+test "named runs are saved with their chat and compared in this project" {
+    let vars = std.sys.EnvMap.from([("BEN_HOME", "/prefs")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars) } {
+        let root = root_dir()?
+        for (id, name) in [("1", "solo"), ("2", "team"), ("3", "")] {
+            let s = Session { path: "$root/$id/transcript.json", messages: [Message { role: "user", content: "hi" }] }
+            s.ledger.name = name.clone()
+            s.ledger.begin("hi")
+            s.record(Reply { input: 100, output: 10 }, 1000, Options { provider: "openai", model: "m" })
+            checkpoint(mut s)?
+            let again = Session { path: s.path.clone() }
+            assert refresh(mut again)? == "" && again.ledger.name == name && again.ledger.calls() == 1
+        }
+        assert saved_runs(false)?.len() == 2
+        let text = stats_command("compare team", 100, false)?
+        assert text.ok && text.content.contains("team") && !text.content.contains("solo")
+        assert !stats_command("compare nobody", 100, false)?.ok && !stats_command("name x", 100, false)?.ok
+        assert stats_command("compare --json", 100, false)?.content.starts_with("[{\"name\":")
+        assert stats_command("", 100, false)?.content.contains("openai:m")
+    }
+    assert run_name("opus plus scout") == "opus-plus-scout" && run_name("-x").is_empty() && run_name("a\nb").is_empty()
+}
+
+test "the window switches views, scrolls and closes" {
+    let s = Screen { cols: 110, rows: 24, mouse: true }
+    s.stats = StatsPane { open: true, ledger: demo_ledger(), runs: summarize_runs(demo_runs()) }
+    let out = ""
+    overlay_stats(mut s, mut out, true)
+    assert out.contains("[Models]") && out.contains("Esc close")
+    stats_input(mut s, "m")
+    assert s.stats.measure == 1
+    stats_input(mut s, "B")
+    assert s.stats.pane.top == 1
+    stats_input(mut s, "D")
+    assert s.stats.view == 3 && s.stats.pane.top == 0
+    let p = s.stats.pane
+    stats_input(mut s, "<0;${p.x + 13};${p.y + 2}M")
+    assert s.stats.view == 1 && s.stats.open
+    s.cols = 20
+    overlay_stats(mut s, mut out, true)
+    assert s.stats.pane.page == 0
+    stats_input(mut s, "esc")
+    assert !s.stats.open
+}

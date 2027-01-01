@@ -55,7 +55,7 @@ priv fn finish_hooks(mut o: Options, system: str, move first: Outcome, mut sessi
     o.images.clear()
     for attempt in 1..HOOK_ROUNDS + 2 {
         if interrupted(o) { return result }
-        o.scope.usage = session.totals
+        o.scope.usage = session.totals.clone()
         let ev = hook_event(o, name)
         ev.answer = .Some(if result.ok { last_answer(session) } else { "" })
         ev.ok = .Some(result.ok)

@@ -28,17 +28,31 @@ pub fn Session.record(mut session: Session, reply: Reply, elapsed_ms: u64, o: Op
     let output = std.num.min(reply.output, 1_000_000_000)
     let data = Usage {
         turns: 1, elapsed_ms: elapsed_ms, input: input, output: output,
-        cached: std.num.min(input, reply.cached),
+        cached: std.num.min(input, reply.cached), written: std.num.min(input, reply.written),
     }
     let last = Metrics { elapsed_ms }
     apply_window(mut last, o)
     if input == 0 || output == 0 { data.missing = 1 }
-    else if o.input_price == 0 || o.output_price == 0 { data.unpriced = 1 }
-    else {
+    else if o.input_price > 0 && o.output_price > 0 {
+        // Prices given for this run have no separate rate for cached input.
         data.cost = input * o.input_price + output * o.output_price
-        last.cost = usd(data.cost)
+        last.cost = money(data.cost)
+    } else if o.pay == PLAN {
+        data.plan_turns = 1
+        data.plan_cost = if o.price.known { price_cost(o.price, input, data.cached, data.written, output) } else { 0 }
+    } else if o.pay == LOCAL && !o.price.known { data.local = 1 }
+    else if !o.price.known { data.unpriced = 1 }
+    else {
+        data.cost = price_cost(o.price, input, data.cached, data.written, output)
+        last.cost = money(data.cost)
     }
     session.add_usage(data)
+    let timed = elapsed_ms > 0 && output > 0
+    session.ledger.add(Spend {
+        turn: session.ledger.turn, agent: if o.worker_job { o.scope.agent.clone() } else { "" },
+        provider: o.provider.clone(), model: o.model.clone(), kind: o.pay.clone(), usage: data,
+        timed_ms: if timed { elapsed_ms } else { 0 }, timed_output: if timed { output } else { 0 },
+    })
     if input > 0 { last.context = input + output }
     if elapsed_ms > 0 && output > 0 {
         // Include time to first token. Never charge tool time to this rate.
@@ -93,14 +107,6 @@ priv fn context_warning(before: u64, last: Metrics) -> str {
     ""
 }
 
-pub fn session_stats(o: Options, s: Session) -> str {
-    let m = s.metrics
-    let speed = if m.speed.is_empty() { "—" } else { "${m.speed} tok/s" }
-    let plan = if o.provider == "chatgpt" { "\nChatGPT usage · $USAGE" } else { "" }
-    let cap = if o.max_cost == 0 { "" } else { "\nSession limit · ${usd(o.max_cost)}" }
-    "${o.provider} · ${o.model} · ${s.messages.len()} messages\nLast request · context ${context_label(m)} · output $speed · ${m.elapsed_ms} ms\n${usage_summary(s.totals)}$cap$plan"
-}
-
 pub fn context_info(o: Options, s: Session) -> str needs { std.sys.Fs, std.sys.Env } {
     let path = if s.path.is_empty() { "History disabled" } else { s.path.clone() }
     let text = "$path\n${s.messages.len()} messages · Last request ${context_label(s.metrics)}"
@@ -135,7 +141,7 @@ test "context thresholds warn once on each crossing and costs include reported c
     assert !context_warning(79, s.metrics).is_empty()
     assert context_warning(80, s.metrics).is_empty()
     assert s.totals.cached == 45 && s.totals.cost == 208000
-    assert session_stats(o, s).contains("92%")
+    assert context_label(s.metrics).contains("92%")
     assert !budget_stop(o, s.totals).is_empty()
     s.record(Reply { input: 92, output: 5 }, 100, o)
     assert !context_warning(92, s.metrics).is_empty()

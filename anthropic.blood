@@ -97,6 +97,7 @@ priv fn claude_usage(mut reply: Reply, usage: std.json.Cursor) fails { std.json.
         let read = usage.u64_or("cache_read_input_tokens", 0)?
         let written = usage.u64_or("cache_creation_input_tokens", 0)?
         reply.cached = read
+        reply.written = written
         reply.input = input.saturating_add(read).saturating_add(written)
     }
     reply.output = usage.u64_or("output_tokens", reply.output)?

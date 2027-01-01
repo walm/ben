@@ -65,12 +65,47 @@ test("a transient failure retries without repeating output, usage survives resum
   assert.ok(elapsed_ms > 0);
   assert.deepEqual(totals, {
     turns: 2, input: 160, output: 24, cached: 80, cost_usd_nanos: 416000, missing: 0, unpriced: 0,
+    written: 0, plan_turns: 0, plan_usd_nanos: 0, local: 0,
   });
   const summary = (await ben("stats")).stdout;
   assert.match(summary, /2 model calls · 160 in · 24 out/);
   assert.match(summary, /80 tokens \(50%\)/);
   assert.match(summary, /USD 0\.000416/);
   assert.match((await ben("sessions", "--all")).stdout, /project +one/);
+});
+
+test("saved prices and named runs can be compared", async t => {
+  const { ben, session } = await fixture(t, [[200, answer], [200, answer]]);
+  await ben("price", "set", "openai:gpt-4.1", "2", "4", "0.5");
+  await ben("-p", "one");
+  const path = join(session(), "stats.json");
+  const first = JSON.parse(readFileSync(path, "utf8"));
+  // 40 fresh tokens at 2, 40 cached at 0.5 and 12 output at 4 USD per million.
+  assert.equal(first.rows[0].usage.cost_usd_nanos, 148000);
+  assert.equal(first.rows[0].model, "gpt-4.1");
+  assert.equal(first.notes[0].label, "one");
+  writeFileSync(path, JSON.stringify({ ...first, name: "solo", rating: 4 }));
+  // The price at the time of a call stays with it.
+  await ben("price", "set", "openai:gpt-4.1", "20", "40");
+  const [run] = JSON.parse((await ben("stats", "compare", "--json")).stdout);
+  assert.deepEqual([run.name, run.runs, run.rating_tenths, run.usage.cost_usd_nanos], ["solo", 1, 40, 148000]);
+  await ben("-c", "-p", "two");
+  const second = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(second.name, "solo");
+  assert.deepEqual(second.rows.map(r => [r.turn, r.usage.cost_usd_nanos]), [[1, 148000], [2, 2080000]]);
+  assert.match((await ben("stats", "compare", "solo")).stdout, /solo .*4\.0\/5/);
+  await assert.rejects(ben("stats", "compare", "missing"), /No run named missing/);
+});
+
+test("the price list loads from a file and keeps the old one on bad data", async t => {
+  const { ben, cwd } = await fixture(t, []);
+  const feed = join(cwd, "feed.json");
+  const model = cost => ({ models: { m: { cost } } });
+  writeFileSync(feed, JSON.stringify({ openai: model({ input: 1, output: 2 }), anthropic: model({ input: 3, output: 4 }), google: { models: {} } }));
+  assert.match((await ben("price", "update", feed)).stdout, /2 models/);
+  writeFileSync(feed, "<html>");
+  await assert.rejects(ben("price", "update", feed), /Kept the prices you had/);
+  assert.match((await ben("price")).stdout, /2 public prices/);
 });
 
 test("no retry after the start of a streamed response", async t => {

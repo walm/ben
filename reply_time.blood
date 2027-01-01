@@ -79,7 +79,7 @@ test "reply times use the saved instant, label UTC fallback and omit missing or 
 
 test "reply tokens exclude prior turns and omit incomplete usage" {
     let totals = Usage { input: 500, output: 100, missing: 1 }
-    let before = totals
+    let before = totals.clone()
     totals.add(Usage { input: 30, output: 5, cached: 10 })
     assert turn_tokens(before, totals) == .Some(35)
     totals.add(Usage { input: 40, output: 7 })

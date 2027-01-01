@@ -17,6 +17,7 @@ priv struct TaskPreview {
     group: u64 = 0,
     path: str = "",
     reply: Option<AgentReply> = .None,
+    spent: Option<Ledger> = .None,
 }
 
 priv struct Sidebar {

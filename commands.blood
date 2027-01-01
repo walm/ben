@@ -15,7 +15,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/help", alias: "/h", hint: "Show commands and shortcuts" },
         Suggestion { value: "/model", alias: "/m", args: "[id | --list]", hint: "Choose by number or provider:model" },
         Suggestion { value: "/tools", alias: "/t", args: "[enable|disable name]", hint: "Show or change active tools" },
-        Suggestion { value: "/stats", alias: "/s", hint: "Show token usage and speed" },
+        Suggestion { value: "/stats", alias: "/s", args: "[compare]", hint: "See tokens, speed and cost" },
         Suggestion { value: "/new", hint: "Start fresh and keep saved chats" },
         Suggestion { value: "/quit", alias: "/q", alternate: "/exit", hint: "Leave Ben" },
         Suggestion { value: "/settings", hint: "Edit chat and display preferences" },
@@ -31,6 +31,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/transcript", hint: "Show the editable transcript path" },
         Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
         Suggestion { value: "/provider", args: "[add | remove]", hint: "Add a local or custom model server" },
+        Suggestion { value: "/price", args: "[set | update]", hint: "Show or change prices per model" },
         Suggestion { value: "/agents", args: "[add | remove]", hint: "Name subagents that use other models" },
         Suggestion { value: "/hooks", args: "[add | test | disable]", hint: "Run your own code on Ben's events" },
         Suggestion { value: "/trust", args: "", hint: "Trust this project and review its hooks" },
@@ -130,6 +131,16 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
             options.push(Suggestion { value: "$word add", hint: "NAME URL, such as omlx http://127.0.0.1:8000/v1" })
             options.push(Suggestion { value: "$word remove", hint: "Forget a server and its key" })
             options.push(Suggestion { value: "$word list", hint: "Show added servers" })
+        }
+        "/stats" => {
+            options.push(Suggestion { value: "$word name", hint: "NAME, to compare this chat as a run" })
+            options.push(Suggestion { value: "$word rate", hint: "1-5, where 5 is best" })
+            options.push(Suggestion { value: "$word compare", hint: "Compare named runs in this project" })
+        }
+        "/price" => {
+            options.push(Suggestion { value: "$word update", hint: "Download the public price list now" })
+            options.push(Suggestion { value: "$word set", hint: "PROVIDER:MODEL INPUT OUTPUT [CACHED]" })
+            options.push(Suggestion { value: "$word reset", hint: "PROVIDER:MODEL" })
         }
         "/agents" => {
             options.push(Suggestion { value: "$word add", hint: "NAME PROVIDER:MODEL DESCRIPTION" })

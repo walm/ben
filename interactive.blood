@@ -236,7 +236,17 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             else if !rest.is_empty() { attach(mut o, rest)? }
             "${o.images.len()} image(s) queued for your next message."
         }
-        "/stats" => session_stats(o, session)
+        "/stats" => {
+            let result = chat_stats(o, mut session, mut pending.screen, rest)?
+            return respond(o, mut pending.screen, result)
+        }
+        "/price" => {
+            let (verb, _) = split_command(rest)
+            if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {
+                return chat_error(o, mut pending.screen, "Piped price changes require --yes.")
+            }
+            return respond(o, mut pending.screen, price_command(o, rest)?)
+        }
         "/diff" | "/undo" | "/redo" => {
             let preview = command == "/diff"
             if !rest.is_empty() && !(preview && rest == "--redo") {
@@ -377,6 +387,7 @@ pub fn chat(mut o: Options, exe: str = "") -> u8
 priv fn run_chat(mut o: Options, exe: str) -> ChatExit
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(2) { refresh_prices(o) }
     let bg = open_background()
     defer close_background(move bg)
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
@@ -459,7 +470,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         }
         apply_window(mut session.metrics, o)
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
-        let notifying = !pending.screen.settings.open && has_notification(pending.screen.sidebar)
+        let notifying = !pending.screen.settings.open && !pending.screen.stats.open && has_notification(pending.screen.sidebar)
         let raw = if notifying {
             let text = "[Ben task notification]\n"
             let notes = take_notifications(mut pending.screen.sidebar)
@@ -470,12 +481,13 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
             let reports = take_reports(mut pending.screen.sidebar)
             if !reports.is_empty() {
                 show_reports(o, mut pending.screen, reports)
-                for t in reports { if t.reply is .Some(r) { session.add_usage(r.usage) } }
+                for t in reports { if t.spent is .Some(l) { session.absorb(l) } }
                 text.push(report_prompt(reports))
             }
             text.trim_end().clone()
         } else if queued_count(pending) > 0 {
             // No further tool boundary: steer before ordinary follow-ups.
+            pending.screen.stats = StatsPane {}
             let item = if pending.steering.is_empty() { pending.queue.try_remove(0) ?? break }
                 else { pending.steering.try_remove(0) ?? break }
             if !fullscreen { std.sys.Stdio.eprintln("$prompt${visible(item)}") }

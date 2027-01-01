@@ -89,6 +89,7 @@ priv fn demo_history(o: Options, mut s: Screen) needs { std.sys.Env, std.sys.Clo
 
 priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll, std.sys.Clock } {
+    let since = wall_ms()
     let started = std.time.Timer.start()
     let scene = demo_scene(text)
     let chunks: Vec<str> = []
@@ -142,6 +143,10 @@ priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
         timestamp: .Some(now_seconds()), elapsed_ms: .Some(started.elapsed_ms()) })
     let input = session.metrics.context + text.len() / 4 + 1
     let output = answer.len() / 4 + 1
-    session.record(Reply { input, output }, 100 + output * 20, o)
+    let priced = demo_priced(o)
+    session.ledger.begin(text)
+    session.record(Reply { input, output }, 100 + output * 20, priced)
+    session.ledger.pace(since, wall_ms())
+    if scene == "stats" { demo_usage(mut session) }
     Outcome { ok: true, content: answer }
 }

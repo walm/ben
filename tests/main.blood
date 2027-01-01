@@ -147,6 +147,10 @@ fn team(request: str) needs { Host } fails { Miss, std.sys.IoError } {
     record(request)?
     let last = dig(request, "messages.-1")?
     let text = dig(last, "content")?
+    if model == "slow-model" && text.ends_with("Look first?") {
+        reply(calls([tool_call("l", "list", r#"{"path":"."}"#)]), 7000, 30)?
+        return
+    }
     if model == "slow-model" { hold()?; reply(said("Slow **opinion**."), 1200, 30)?; return }
     if text.ends_with("edit it") {
         reply(calls([tool_call("w", "write", r#"{"path":"result.txt","content":"from the agent"}"#)]), 40, 5)?

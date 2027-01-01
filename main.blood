@@ -66,6 +66,11 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
+        "price" => {
+            let result = price_command(o, o.prompt)?
+            if !result.ok { return fatal(result.content) }
+            event(o, "answer", result.content)
+        }
         "agents" => {
             let result = agent_command(o, o.prompt)?
             if !result.ok { return fatal(result.content) }
@@ -86,7 +91,12 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             event(o, "answer", result.content)
         }
         "sessions" => std.sys.Stdio.write_out(sessions(o.all_sessions)?)?
-        "stats" => std.sys.Stdio.write_out(usage_report()?)?
+        "stats" => {
+            let tty = std.sys.Stdio.is_tty(1)
+            let result = stats_command(o.prompt, if tty { std.num.min(100, terminal_width(1)) } else { 100 }, tty && terminal_color())?
+            if !result.ok { return fatal(result.content) }
+            std.sys.Stdio.write_out("${result.content}\n")?
+        }
         "each" => return run_each(o)?
         "run" => {
             if o.prompt == "-" { o.prompt = std.sys.Stdio.read_all_bytes(1_048_576)?.to_str()? }

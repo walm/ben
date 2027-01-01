@@ -607,3 +607,23 @@ test "demo welcomes, shows a made-up edit with its diff and undoes it in memory"
         c.quit()?
     }
 }
+
+test "stats shows models, agents, prompts and runs in the demo" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = full(demo()?)?
+        defer stop(move c)
+        c.wait(["Welcome"])?
+        c.send("stats\r", ["Demo complete.", "tok/s"])?
+        c.send("/stats\r", ["$$1.25", "12m 40s real time", "omlx:qwen", "Share of tokens"])?
+        c.send("m", ["Share of cost"], ["Share of tokens"])?
+        c.send("\t", ["builder · grok-4.7"])?
+        c.send("\t", ["Build it with tests"], ["builder · grok-4.7"])?
+        c.send("\t", ["opus-plus-team ×2", "opus-only"], ["Build it with tests"])?
+        c.send("q", [IDLE], ["opus-only"])?
+        c.send("/stats name my run\r", ["run my-run"])?
+        c.send("/stats rate 9\r", ["Use /stats rate 1-5"])?
+        c.send("/stats compare opus-only\r", ["Real time", "$$1.98"], ["opus-plus-team"])?
+        c.send("\x1b", [IDLE], ["$$1.98"])?
+        c.quit()?
+    }
+}

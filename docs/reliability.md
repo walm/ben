@@ -3,7 +3,7 @@
 ## While chatting
 
 - `/context` shows the transcript path, message count, last measured context and active instruction sources. Edits take effect at the next task.
-- `/stats` or `/s` shows model calls, input and output tokens, cache reads and estimated cost for the session, including completed workers that report usage.
+- `/stats` or `/s` shows [tokens, speed and cost](stats.md) by model, agent and prompt.
 - `ben sessions --all` lists conversations across projects. Resume a session from its project directory.
 - `ben stats` totals recorded usage across saved sessions. Older sessions without usage records are counted separately.
 
@@ -21,7 +21,7 @@ Summaries can omit details. Re-state critical instructions if needed. `/context`
 
 ## JSON usage
 
-With `--json`, the final answer includes a `usage` object with cumulative session counters. `turns` counts completed requests. `input`, `output` and `cached` are token counts. `elapsed_ms` adds request times, including concurrent worker calls. `cost_usd_nanos` is the estimated total in billionths of a US dollar. `missing` and `unpriced` count calls excluded from this amount because usage or rates were unavailable.
+With `--json`, the final answer includes a `usage` object with cumulative session counters. `turns` counts completed requests. `input`, `output` and `cached` are token counts. `elapsed_ms` adds request times, including concurrent worker calls. `cost_usd_nanos` is the estimated total in billionths of a US dollar. `missing` and `unpriced` count calls excluded from this amount because usage or rates were unavailable. `plan_turns` counts calls covered by a plan and `plan_usd_nanos` is their value at API prices. `local` counts calls to a local server.
 
 ## Estimating costs
 

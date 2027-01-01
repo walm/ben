@@ -21,6 +21,7 @@ priv struct BackgroundUpdate {
     status: str = "",
     failed: bool = false,
     reply: Option<AgentReply> = .None,
+    spent: Option<Ledger> = .None,
 }
 
 priv struct BackgroundJob {
@@ -29,6 +30,7 @@ priv struct BackgroundJob {
     started: std.time.Timer,
     keep_log: bool = true,
     agent: bool = false,
+    spent: Option<Ledger> = .None,
     // Stop a notification hook that runs past its own limit.
     limit: u64 = 0,
     last_update: u64 = 0,
@@ -103,6 +105,11 @@ priv fn read_background(mut job: BackgroundJob) -> bool fails { std.sys.IoError 
     }
     let count = job.tail.len() - before
     if count > 0 { job.dirty = true }
+    if count > 0 && job.agent && (move split_spend(job.tail.view_of())) is .Some(found) {
+        let (rest, ledger) = move found
+        job.tail = move rest
+        job.spent = .Some(move ledger)
+    }
     let limit: u64 = if job.keep_log { BASH_LIMIT } else { 8192 }
     if job.id > 0 && job.tail.len() > limit + 65536 {
         let start = job.tail.len() - limit
@@ -181,7 +188,8 @@ priv fn update_job(mut job: BackgroundJob, stop: bool) -> (Option<BackgroundUpda
             log.push("\n${visible(r.content)}")
             output = log[log.floor_char_boundary(log.len().saturating_sub(8192))..].clone()
         }
-        return (.Some(BackgroundUpdate { id: job.id, output, log, status, failed, reply }), more)
+        let spent = if finished { job.spent.clone() } else { Option<Ledger>.None }
+        return (.Some(BackgroundUpdate { id: job.id, output, log, status, failed, reply, spent }), more)
     }
     (.None, more)
 }

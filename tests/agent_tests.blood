@@ -40,7 +40,9 @@ test "ask several agents, keep chatting and compare the answers once" {
             has(r[0], "Still chatting.")?
             for tool in ["bash", "write", "subagent"] { lacks(r[0], "\"name\":\"$tool\"")? }
         }
-        c.send("/stats\r", ["5 model calls"])?
+        c.send("/stats\r", ["5 model calls", "openai:slow-model", "openai:fast-model", "Share of tokens"])?
+        c.send("\t", ["main · $MODEL", "slow · slow-model"])?
+        c.send("q", [IDLE], ["Share of tokens"])?
         c.quit()?
     }
 }
@@ -80,6 +82,21 @@ test "stopping or quitting ends an agent and its request" {
         reaped([work[0].clone()])?
         c.quit()?
         reaped(work)?
+    }
+}
+
+test "stopping an agent keeps the tokens it already used" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = team_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/ask slow Look first?\r", ["Asked slow", IDLE])?
+        until(f, "waiting")?
+        c.send("\x18", ["Stopped", "One report: true", IDLE])?
+        // One finished agent call and the chat's reply to the notification.
+        c.send("/stats\r", ["2 model calls", "openai:slow-model", "7,000", "Share of tokens"])?
+        c.send("q", [IDLE], ["Share of tokens"])?
+        c.quit()?
     }
 }
 

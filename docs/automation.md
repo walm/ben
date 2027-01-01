@@ -50,7 +50,8 @@ ben sessions              # List saved chats in this directory
 ben sessions --all        # Include other projects
 ben -c                    # Continue the latest chat here
 ben resume SESSION_ID     # Reopen by ID
-ben stats                 # Total recorded usage across sessions
+ben stats                 # Usage across sessions, by model
+ben stats compare --json  # Compare named runs
 ```
 
 In chat, use `/sessions` to list saved conversations and `/resume` to reopen the latest one. Use `/resume ID` for a specific conversation.

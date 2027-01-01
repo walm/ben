@@ -24,6 +24,8 @@ priv struct Settings {
     providers: Vec<Provider> = [],
     @std.Json(omit_empty)
     agents: Vec<Agent> = [],
+    @std.Json(omit_empty)
+    prices: Vec<SavedPrice> = [],
 }
 
 priv fn settings() -> Settings needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {

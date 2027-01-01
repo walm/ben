@@ -1,0 +1,282 @@
+namespace ben
+
+// Prices per model, in picodollars per token. That is USD per million tokens
+// times 1,000,000, so even the cheapest cached token stays exact.
+@derive(Copy, std.Json)
+pub struct Rate { input: u64 = 0, output: u64 = 0, read: u64 = 0, write: u64 = 0 }
+
+@derive(std.Json)
+pub struct Price {
+    known: bool = false,
+    rate: Rate = Rate {},
+    // Requests with more input than this use the higher rate. Zero is never.
+    over: u64 = 0,
+    long: Rate = Rate {},
+}
+
+// How a call is paid for. Plan calls keep their API price, but apart from money
+// actually spent. Local calls are free.
+priv const PAID: str = ""
+priv const PLAN: str = "plan"
+priv const LOCAL: str = "local"
+
+// A price the user set. Decimal text in USD per million tokens, as typed.
+@derive(std.Json)
+pub struct SavedPrice { model: str, input: str, output: str, cached: str = "" }
+
+@derive(std.Json)
+priv struct PriceList { updated: u64 = 0, prices: Map<str, Price> = Map.new() }
+
+priv const PRICE_FEED: str = "https://models.dev/api.json"
+priv const PRICE_AGE: u64 = 604_800
+priv const PRICE_USAGE: str = "Use price, price update, price set PROVIDER:MODEL INPUT OUTPUT [CACHED] or price reset PROVIDER:MODEL."
+
+// The public list names a few providers differently.
+priv fn price_owner(provider: str) -> str {
+    match provider { "chatgpt" => "openai", "grok" => "xai", _ => provider.clone() }
+}
+
+priv fn rate_part(tokens: u64, rate: u64) -> u64 { tokens / 1000 * rate + tokens % 1000 * rate / 1000 }
+
+// Nanodollars for one request. Input includes cached and written tokens.
+priv fn price_cost(p: Price, input: u64, cached: u64, written: u64, output: u64) -> u64 {
+    let r = if p.over > 0 && input > p.over { p.long } else { p.rate }
+    let fresh = input.saturating_sub(cached).saturating_sub(written)
+    rate_part(fresh, r.input) + rate_part(cached, r.read) + rate_part(written, r.write) + rate_part(output, r.output)
+}
+
+priv fn url_host(url: str) -> str {
+    let start = (url.find("://") ?? return "") + 3
+    let rest = url[start..].clone()
+    if rest.starts_with("[") { return rest[..rest.find("]") ?? return ""].clone() }
+    for i in 0..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == ':' { return rest[..i].clone() } }
+    rest
+}
+
+// A server on this computer or the local network has no token price.
+priv fn local_url(url: str) -> bool {
+    let host = std.text.ascii_lower_str(url_host(url))
+    if host == "localhost" || host == "[::1" || host.ends_with(".local") { return true }
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts { if (std.num.parse_u64(p) ?? 999) > 255 { return false } }
+    let second = std.num.parse_u64(parts[1]) ?? 0
+    parts[0] == "127" || parts[0] == "10" || (parts[0] == "192" && second == 168) || (parts[0] == "172" && second >= 16 && second < 32)
+}
+
+priv fn pay_kind(o: Options) -> str {
+    if o.demo { return match o.model { "small" => PLAN.clone(), _ => PAID.clone() } }
+    if o.provider == "chatgpt" || o.provider == "grok" || o.provider == "opencode-go" { return PLAN.clone() }
+    let url = if custom_provider(o) is .Some(p) { p.url.clone() } else { o.base.clone() }
+    if local_url(url) { LOCAL.clone() } else { PAID.clone() }
+}
+
+priv fn saved_price(s: SavedPrice) -> Price {
+    let input = price_units(s.input) * 1000
+    let output = price_units(s.output) * 1000
+    let cached = if s.cached.is_empty() { input } else { price_units(s.cached) * 1000 }
+    Price { known: true, rate: Rate { input, output, read: cached, write: input } }
+}
+
+priv fn demo_price(model: str) -> Price {
+    let (input, output) = match model { "small" => (400_000u64, 1_600_000u64), "large" => (4_000_000u64, 20_000_000u64), _ => (2_000_000u64, 10_000_000u64) }
+    Price { known: true, rate: Rate { input, output, read: input / 10, write: input } }
+}
+
+// The demo never reads saved prices or settings.
+priv fn demo_priced(o: Options) -> Options {
+    let out = o.clone()
+    out.pay = pay_kind(o)
+    out.price = demo_price(o.model)
+    out
+}
+
+priv fn find_price(o: Options, saved: Vec<SavedPrice>, list: PriceList) -> Price {
+    for name in [o.provider.clone(), price_owner(o.provider)] {
+        for s in saved { if s.model == "$name:${o.model}" { return saved_price(s) } }
+    }
+    // A custom address may charge anything.
+    if !o.base.is_empty() || custom_provider(o).is_some() { return Price {} }
+    list.prices.lookup("${price_owner(o.provider)}:${o.model}") ?? Price {}
+}
+
+priv fn price_list() -> PriceList needs { std.sys.Env, std.sys.Fs } {
+    let dir = home()
+    if dir.is_empty() { return PriceList {} }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/prices.json", 4_194_304) ?? return PriceList {}
+    std.json.decode_bytes<PriceList>(data.view_of()) ?? PriceList {}
+}
+
+// Each task looks prices up once, in its own process. Changes apply from the
+// next prompt, and never to calls already made.
+priv fn load_price(mut o: Options) needs { std.sys.Env, std.sys.Fs } {
+    o.pay = pay_kind(o)
+    if o.input_price > 0 { return }
+    let saved: Vec<SavedPrice> = if o.clean && !o.worker_job { [] } else { (settings() ?? Settings {}).prices }
+    o.price = find_price(o, saved, price_list())
+}
+
+@derive(std.Json)
+priv struct FeedTier { input: f64 = 0.0, output: f64 = 0.0, cache_read: Option<f64> = .None, cache_write: Option<f64> = .None, tier: std.json.Value = .Null }
+
+@derive(std.Json)
+priv struct FeedCost {
+    input: f64 = 0.0, output: f64 = 0.0, cache_read: Option<f64> = .None, cache_write: Option<f64> = .None,
+    tiers: Vec<FeedTier> = [],
+}
+
+@derive(std.Json)
+priv struct FeedModel { cost: Option<FeedCost> = .None }
+
+@derive(std.Json)
+priv struct FeedProvider { models: Map<str, FeedModel> = Map.new() }
+
+@derive(std.Json)
+priv struct PriceFeed {
+    openai: FeedProvider, anthropic: FeedProvider, google: FeedProvider,
+    xai: FeedProvider = FeedProvider {}, openrouter: FeedProvider = FeedProvider {},
+    opencode: FeedProvider = FeedProvider {},
+    @std.Json(rename: "opencode-go") opencode_go: FeedProvider = FeedProvider {},
+}
+
+priv fn feed_units(usd: f64) -> u64 {
+    if !(usd > 0.0) || usd > 10_000.0 { return 0 }
+    (usd * 1_000_000.0 + 0.5).to_u64()
+}
+
+priv fn feed_rate(input: f64, output: f64, read: Option<f64>, write: Option<f64>) -> Rate {
+    let base = feed_units(input)
+    Rate { input: base, output: feed_units(output),
+        read: if read is .Some(v) { feed_units(v) } else { base }, write: if write is .Some(v) { feed_units(v) } else { base } }
+}
+
+priv fn feed_price(c: FeedCost) -> Price {
+    let p = Price { known: true, rate: feed_rate(c.input, c.output, c.cache_read, c.cache_write) }
+    for t in c.tiers {
+        let .Some(size) = t.tier.get_view("size") else { continue }
+        let n = size.as_u64() ?? continue
+        if n == 0 || (p.over > 0 && n >= p.over) { continue }
+        p.over = n
+        p.long = feed_rate(t.input, t.output, t.cache_read, t.cache_write)
+    }
+    p
+}
+
+priv fn read_feed(body: str, now: u64) -> Option<PriceList> {
+    let feed = std.json.decode<PriceFeed>(body) ?? return .None
+    let list = PriceList { updated: now }
+    for (name, p) in [("openai", feed.openai), ("anthropic", feed.anthropic), ("gemini", feed.google), ("xai", feed.xai),
+        ("openrouter", feed.openrouter), ("opencode", feed.opencode), ("opencode-go", feed.opencode_go)] {
+        for (id, m) in p.models.entries() {
+            if !valid_secret(id) || id.len() > 128 || list.prices.len() >= 8192 { continue }
+            if m.cost is .Some(c) { list.prices.insert("$name:$id", feed_price(c)) }
+        }
+    }
+    if list.prices.len() == 0 { return .None }
+    .Some(move list)
+}
+
+priv fn update_prices(path: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = home()
+    if !dir.starts_with("/") { return problem("Set BEN_HOME to an absolute path.") }
+    let body = if path.is_empty() {
+        let reply = secret_http(SecretRequest { url: PRICE_FEED.clone(), large: true }) ?? return problem("Could not download prices from $PRICE_FEED.")
+        if reply.status != 200 { return problem("Could not download prices (HTTP ${reply.status}).") }
+        reply.body
+    } else {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 33_554_432)?
+        data.to_str() ?? return problem("$path is not text.")
+    }
+    let list = read_feed(body, now_seconds()) ?? return problem("Unexpected price list. Kept the prices you had.")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/prices.json", std.json.encode(list))?
+    Outcome { ok: true, content: "Saved prices for ${list.prices.len()} models." }
+}
+
+// Fetch the public list in the background when it is missing or a week old.
+// The request says nothing about the user, and BEN_PRICES=off stops it.
+priv fn refresh_prices(o: Options) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if o.demo || o.clean || !o.base.is_empty() || std.sys.Env.var("BEN_PRICES") == .Some("off") { return }
+    if custom_provider(o).is_some() && o.agents.is_empty() { return }
+    if price_list().updated + PRICE_AGE > now_seconds() { return }
+    let exe = std.sys.Process.self_path() ?? return
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", "\"$$0\" price update >/dev/null 2>&1 </dev/null &", exe]
+    cmd.timeout_ns = 2_000_000_000
+    let _ = std.sys.Process.run(cmd) ?? return
+}
+
+priv fn rate_text(pico: u64) -> str {
+    let (whole, part) = (pico / 1_000_000, "${pico % 1_000_000 + 1_000_000}")
+    let end = part.len()
+    while end > 3 && part.byte(end - 1) == '0' { end -= 1 }
+    "$$$whole.${part[1..end]}"
+}
+
+priv fn price_text(p: Price) -> str {
+    if !p.known { return "no price" }
+    if p.rate.input == 0 && p.rate.output == 0 { return "free" }
+    let text = "${rate_text(p.rate.input)} in · ${rate_text(p.rate.output)} out · ${rate_text(p.rate.read)} cached"
+    if p.over > 0 { text.push(" · over ${short_count(p.over)} input: ${rate_text(p.long.input)} in · ${rate_text(p.long.output)} out") }
+    text
+}
+
+// The chat's model and every agent, since these are what a session pays for.
+priv fn price_report(o: Options) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let list = price_list()
+    let saved = (settings() ?? Settings {}).prices
+    let lines: Vec<str> = ["USD per million tokens"]
+    let seen: Vec<str> = []
+    let targets: Vec<(str, str)> = [(o.provider.clone(), o.model.clone())]
+    for a in o.agents { targets.push(agent_target(a)) }
+    for (provider, model) in move targets {
+        let id = "$provider:$model"
+        if seen.contains(id) { continue }
+        seen.push(id.clone())
+        let probe = o.clone()
+        probe.provider = move provider
+        probe.model = move model
+        if probe.provider != o.provider { probe.base = "" }
+        let price = find_price(probe, saved, list)
+        let kind = pay_kind(probe)
+        let text = if kind == LOCAL && !price.known { "local · no cost" } else { price_text(price) }
+        lines.push("$id · $text${if kind == PLAN { " · covered by your plan" } else { "" }}")
+    }
+    for s in saved { if !seen.contains(s.model) { lines.push("${s.model} · ${price_text(saved_price(s))}") } }
+    lines.push(if list.updated == 0 { "No price list yet. Use price update to download one." }
+        else { "${list.prices.len()} public prices from models.dev · ${(now_seconds().saturating_sub(list.updated)) / 86_400} days old" })
+    std.text.join(lines, "\n")
+}
+
+priv fn price_command(o: Options, args: str) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let (verb, rest) = split_command(args.trim())
+    if verb.is_empty() || verb == "list" { return Outcome { ok: true, content: price_report(o) } }
+    if verb == "update" { return update_prices(rest)? }
+    if verb != "set" && verb != "reset" { return problem(PRICE_USAGE) }
+    if o.clean { return problem("Cannot save with --no-config.") }
+    let words: Vec<str> = []
+    for word in rest.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    if words.is_empty() { return problem(PRICE_USAGE) }
+    let name = words[0].clone()
+    let at = name.find(":") ?? return problem("Use PROVIDER:MODEL, such as openai:gpt-4.1.")
+    let saved = settings()?
+    let rest_prices: Vec<SavedPrice> = []
+    for s in saved.prices { if s.model != name { rest_prices.push(s.clone()) } }
+    if verb == "reset" {
+        if words.len() != 1 { return problem(PRICE_USAGE) }
+        if rest_prices.len() == saved.prices.len() { return problem("You have not set a price for $name.") }
+        saved.prices = move rest_prices
+        save_settings(saved)?
+        return Outcome { ok: true, content: "Removed your price for $name." }
+    }
+    if words.len() != 3 && words.len() != 4 { return problem(PRICE_USAGE) }
+    if !known_providers(o).contains(name[..at]) || !valid_secret(name[at + 1..].clone()) { return problem("Use PROVIDER:MODEL, such as openai:gpt-4.1.") }
+    for word in words[1..] { if price_units(word) == 0 { return problem("Use prices above zero in USD per million tokens, such as 2.50.") } }
+    let price = SavedPrice { model: name.clone(), input: words[1].clone(), output: words[2].clone(), cached: if words.len() == 4 { words[3].clone() } else { "" } }
+    let text = price_text(saved_price(price))
+    rest_prices.push(move price)
+    saved.prices = move rest_prices
+    save_settings(saved)?
+    Outcome { ok: true, content: "$name · $text\nApplies to new calls." }
+}
