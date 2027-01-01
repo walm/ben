@@ -1,6 +1,6 @@
 namespace ben
 
-pub const VERSION: str = "0.9.0"
+pub const VERSION: str = "0.10.0"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, Workspace } {
