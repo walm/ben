@@ -74,7 +74,7 @@ pub fn event(o: Options, kind: str, content: str, name: str = "", usage: Option<
             _ => "ben",
         }
         let display = visible(content)
-        std.sys.Stdio.eprintln("${accent(visible(tag))}  $display")
+        std.sys.Stdio.eprintln("${tint(visible(tag), if kind == "error" { "1;31" } else { "1;36" }, terminal_color())}  $display")
     }
 }
 

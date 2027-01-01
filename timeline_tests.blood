@@ -1,0 +1,25 @@
+namespace ben
+
+priv fn hover_card(kind: str, text: str, color: bool) -> str {
+    let s = Screen { width: 100, page: 30, color }
+    screen_add(mut s, kind, text)
+    if kind != "error" { s.blocks[0].source = text.clone() }
+    s.timeline.blocks = [0]
+    s.timeline.focus = .Some(0)
+    s.timeline.per = 1
+    let out = ""
+    assert timeline_preview(s, mut out)
+    out
+}
+
+test "the timeline card formats a message like the chat and marks errors red" {
+    let card = hover_card("ben", "## Plan\n\n**Fix** the `parser`\n\n- one\n- two\n- three\n", true)
+    assert card.contains("\x1b[1;36mBen\x1b[0m")
+    assert !card.contains("**") && !card.contains("`") && !card.contains("## ")
+    assert card.contains("\x1b[1mFix") && card.contains("one") && card.contains("Message 1 of 1")
+    assert hover_card("error", "Connection failed", true).contains("\x1b[1;31mError\x1b[0m")
+    assert hover_card("error", "Connection failed", true).contains("Connection failed")
+    assert hover_card("user", "!echo **x**", true).contains("echo **x**")
+    let plain = hover_card("ben", "**Fix** it", false)
+    assert plain.contains("Fix it") && !plain.contains("\x1b[1") && !plain.contains("\x1b[48")
+}

@@ -227,6 +227,20 @@ priv fn timeline_key(mut s: Screen, key: str) needs { std.sys.Fs } {
     s.timeline.focus = .Some(i)
 }
 
+// The start of a message, drawn like the message itself.
+priv fn preview_text(s: Screen, b: ScreenBlock, width: u64) -> str {
+    if b.source.is_empty() {
+        let text = plain_cells(b.body, if b.kind == "error" { 10 } else { 1 }, 512)
+        return md_wrap(visible(text).replace("\t", "  ").replace("\n", " "), width, 0)
+    }
+    let source = clipped(b.source, 1024)
+    if b.kind == "user" && source.trim_start().starts_with("!") { return md_wrap(visible(source).replace("\t", "  "), width, 0) }
+    let md = Markdown { width, color: s.color }
+    let out = md_feed(mut md, source)
+    out.push(md_finish(mut md))
+    out
+}
+
 priv fn timeline_preview(s: Screen, mut out: str) -> bool {
     let t = s.timeline
     if s.drag.is_some() || t.blocks.is_empty() { return false }
@@ -235,21 +249,20 @@ priv fn timeline_preview(s: Screen, mut out: str) -> bool {
     let author = match b.kind { "user" => "You", "ben" => "Ben", "compact" => "Compaction", _ => "Error" }
     let label = if b.marked { "$author · Bookmarked" } else { author.clone() }
     let width = std.num.min(54, s.width - 6)
-    let text = if b.source.is_empty() { plain_cells(b.body, if b.kind == "error" { 10 } else { 1 }, 512) } else { clipped(b.source, 512) }
-    let excerpt = visible(text).replace("\t", "  ").replace("\n", " ")
-    let lines: Vec<str> = [aligned(label, b.time, width - 4)]
-    for line in md_wrap(excerpt, width - 4, 0).lines() {
-        if lines.len() == 3 { break }
+    let style = match author { "You" => "1;38;5;253", "Ben" => "1;36", "Error" => "1;31", _ => "1;33" }
+    let title = aligned(label, b.time, width - 4)
+    let lines: Vec<str> = [if title.starts_with(author) { "${tint(author, style, s.color)}${title[author.len()..]}" } else { title.clone() }]
+    let last = 1 + std.num.clamp(s.page.saturating_sub(6), 1, 4)
+    for line in preview_text(s, b, width - 4).lines() {
+        if lines.len() == last { break }
+        if plain_cells(line, 1, 512).trim().is_empty() { continue }
         lines.push(line.clone())
     }
-    lines.push("Message ${i + 1} of ${t.blocks.len()}")
+    lines.push(tint("Message ${i + 1} of ${t.blocks.len()}", "2", s.color))
     let hint = if width < 32 { " Enter jump · B mark " } else if t.focus.is_some() { " B mark · N/P · Enter jump " } else { " Click jump · Right mark " }
     let y = std.num.clamp((t.y + i.saturating_sub(t.first) / t.per).saturating_sub(2), 2, s.page - lines.len())
     let pane = HelpPane { width, page: lines.len(), lines, x: 6, y }
-    let rows = help_rows(pane, false, " History ", hint)
-    if s.color {
-        for k in 0..rows.len() { rows[k] = tint(rows[k], "48;5;235;38;5;253", true) }
-    }
+    let rows = help_rows(pane, s.color, " History ", hint)
     overlay_rows(mut out, 6, y, rows)
     true
 }
