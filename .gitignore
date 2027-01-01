@@ -15,3 +15,4 @@ auth.json
 
 __pycache__/
 /dist/
+/tests/build/

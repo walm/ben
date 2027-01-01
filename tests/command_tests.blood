@@ -1,0 +1,487 @@
+namespace ben_tests
+
+// Piped and single commands: file history, code mode, compaction and MCP.
+
+fn plain_project() -> Fixture needs { Rig } fails { Miss } {
+    let root = folder()?
+    Fixture { root: root.clone(), args: [ben()?], env: [("HOME", root), ("PATH", "")] }
+}
+
+fn history(f: Fixture, commands: Vec<str>, flags: Vec<str>) -> str needs { Rig } fails { Miss } {
+    let chat = f.plus(["--no-config", "--code-mode"])
+    chat.flags(flags)
+    chat.pipe("${std.text.join(commands, "\n")}\n/q\n")?.all()
+}
+
+test "resume, conflict recovery and redo" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        put(f, "a", "in progress")?
+        history(f, ["/code await tools.write({path:\"a\",content:\"updated\"}); await tools.write({path:\"b\",content:\"created\"})"], ["--yes"])?
+        let journal = only(f, "edits.json")?
+        assert (std.sys.Fs.stat("${f.root}/$journal")?.mode & 63) == 0
+        assert size(text(f, journal)?, "done")? == 1
+        lacks(text(f, only(f, "transcript.json")?)?, "in progress")?
+        has(history(f, ["/undo"], ["-c"])?, "Piped undo")?
+        has(history(f, ["/undo"], ["-c", "--read-only", "--yes"])?, "read-only")?
+        put(f, "b", "manual edit")?
+        has(history(f, ["/undo"], ["-c", "--yes"])?, "Conflict")?
+        same(text(f, "a")?, "updated")?
+        same(text(f, "b")?, "manual edit")?
+        put(f, "b", "created")?
+        has(history(f, ["/undo", "/diff --redo"], ["-c", "--yes"])?, "Next redo")?
+        assert !exists(f, "b")
+        same(text(f, "a")?, "in progress")?
+        history(f, ["/redo"], ["-c", "--yes"])?
+        same(text(f, "a")?, "updated")?
+        same(text(f, "b")?, "created")?
+    }
+}
+
+test "a failed script keeps undo and an ephemeral chat never writes history" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        let out = history(f, ["/code await tools.write({path:\"out\",content:\"first\"}); throw Error(\"stop\")", "/diff", "/undo"], ["--no-session", "--yes"])?
+        has(out, "+first")?
+        assert !exists(f, "out") && !exists(f, ".ben")
+    }
+}
+
+test "a new chat detaches history and a malformed journal fails closed" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        has(history(f, ["/code await tools.write({path:\"out\",content:\"work\"})", "/new", "/undo"], ["--yes"])?, "Nothing to undo")?
+        let journal = only(f, "edits.json")?
+        put(f, journal, "bad data")?
+        has(history(f, ["/undo"], ["-c", "--yes"])?, "edits.json")?
+        same(text(f, "out")?, "work")?
+        same(text(f, journal)?, "bad data")?
+    }
+}
+
+test "conflicting spellings of one file do not break undo" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        history(f, ["/code await tools.write({path:\"a\",content:\"one\"}); await tools.write({path:\"A\",content:\"two\"})"], ["--yes"])?
+        history(f, ["/undo"], ["-c", "--yes"])?
+        assert !exists(f, "a") && !exists(f, "A")
+    }
+}
+
+test "a replaced workspace cannot replay an old journal" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        history(f, ["/code await tools.write({path:\"out\",content:\"identical\"})"], ["--yes"])?
+        let older = "${f.root}-older"
+        std.sys.Fs.rename(f.root, older)?
+        std.sys.Fs.make_dir_all(f.root)?
+        for name in [".ben", "out"] { std.sys.Fs.rename("$older/$name", "${f.root}/$name")? }
+        has(history(f, ["/undo"], ["-c", "--yes"])?, "Workspace changed")?
+        same(text(f, "out")?, "identical")?
+    }
+}
+
+// Code mode, through the native worker and the public command, with an empty PATH.
+struct Script { done: str, calls: Vec<str> }
+
+const TOOLS: str = r#"[{"name":"read","description":"Read a file"}]"#
+
+fn script(f: Fixture, code: str, state: str, replies: Vec<str>) -> Script needs { Rig } fails { Miss } {
+    let input = "{\"code\":${q(code)},\"tools\":$TOOLS,\"state\":${q(state)}}\n"
+    for r in replies { input.push("$r\n") }
+    let calls = f.plus(["--code-worker"]).pipe(input)?.out.trim_end().lines()
+    let done = calls.pop() ?? fail miss("no result")
+    same(dig(done, "kind")?, "done")?
+    for c in calls { same(dig(c, "kind")?, "call")? }
+    Script { done, calls }
+}
+
+fn Script.get(s: Script, key: str) -> str fails { Miss } { dig(s.done, key)? }
+
+fn Script.ok(s: Script, want: bool) fails { Miss } {
+    if s.get("ok")? != "$want" { fail miss("expected ok $want in ${s.done}") }
+}
+
+test "the standalone binary checks tool permissions" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        std.sys.Fs.copy_file(ben()?, "${f.root}/ben")?
+        let _ = system(["/bin/chmod", "700", "${f.root}/ben"])?
+        f.args = ["${f.root}/ben"]
+        put(f, "hello.txt", "private\nhéllo 🌎\n")?
+        let r = f.plus(["--read-only", "code", "-"]).pipe("const data = await tools.read({path: \"hello.txt\"}); return [data.split(\"\\n\")[1], \"write\" in tools, \"bash\" in tools];")?
+        same_all(each(r.out, "", "")?, ["héllo 🌎", "false", "false"])?
+
+        // A non-interactive script cannot approve its own write.
+        let denied = f.plus(["code", "await tools.write({path:\"blocked.txt\", content:\"no\"})"]).pipe("yes\n", 1)?
+        has(denied.err, "Permission denied")?
+        assert !exists(f, "blocked.txt")
+    }
+}
+
+test "auto mode allows native writes and edits but denies piped Bash" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        let code = "await tools.write({path:\"note\", content:\"old\"})\nawait tools.edit({path:\"note\", oldText:\"old\", newText:\"edited\"})\nreturn await tools.bash({command:\"echo ran > blocked\"})"
+        has(f.plus(["--mode", "auto", "code", code]).pipe("yes\n", 1)?.err, "Permission denied")?
+        same(text(f, "note")?, "edited")?
+        assert !exists(f, "blocked")
+    }
+}
+
+// One line from the worker. Nothing may follow it until we reply.
+fn worker_line(mut child: std.sys.IoChild) -> str needs { Rig } fails { Miss } {
+    let row = std.bytes.Bytes.new()
+    for _i in 0..200u64 {
+        let _ = child.read_stdout_within(mut row, 25_000_000) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { 0u64 } else { fail miss("the worker closed its output") }
+        }
+        let out = std.text.from_utf8_lossy(row.view_of())
+        if out.ends_with("\n") { return out }
+    }
+    fail miss("no line from the worker")
+}
+
+test "Promise.all serializes nested requests and keeps replies private" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        let cmd = std.sys.argv_command([ben()?, "--code-worker"])
+        cmd.cwd = f.root.clone()
+        cmd.env = .Some(f.vars())
+        cmd.timeout_ns = 10_000_000_000
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let code = "const data = await Promise.all([\"a\", \"b\"].map(path => tools.read({path}))); text(data[0].length); return data[1];"
+        child.write_all(std.bytes.of_str("{\"code\":${q(code)},\"tools\":$TOOLS,\"state\":\"\"}\n"))?
+        for (path, content) in [("a", "private"), ("b", "two")] {
+            let call = worker_line(mut child)?
+            assert call.trim_end().lines().len() == 1
+            same(dig(call, "kind")?, "call")?
+            same(dig(call, "name")?, "read")?
+            same(dig(dig(call, "arguments")?, "path")?, path)?
+            let extra = std.bytes.Bytes.new()
+            let _ = child.read_stdout_within(mut extra, 25_000_000) ?? 0
+            assert extra.is_empty()
+            child.write_all(std.bytes.of_str("{\"ok\":true,\"content\":${q(content)}}\n"))?
+        }
+        let done = worker_line(mut child)?
+        same(dig(done, "kind")?, "done")?
+        same(dig(done, "ok")?, "true")?
+        same(dig(done, "content")?, "7\ntwo")?
+    }
+}
+
+test "scripts see only declared tools and no ambient APIs" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let r = script(plain_project()?, "return [typeof process, typeof fetch, typeof require, \"codemode\" in tools, ALL_TOOLS.map(t => t.name)]", "", [])?
+        r.ok(true)?
+        same_all(each(r.get("content")?, "", "")?, ["undefined", "undefined", "undefined", "false", "[\"read\"]"])?
+        assert r.calls.is_empty()
+    }
+}
+
+test "only successful scripts commit store writes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        let saved = script(f, "store(\"n\", 4); console.log(\"saved\")", "", [])?
+        same(saved.get("content")?, "saved")?
+        same(saved.get("state")?, "{\"n\":4}")?
+        let failed = script(f, "store(\"n\", 5); await tools.read({path:\"x\"})", saved.get("state")?, [r#"{"ok":false,"content":"Denied"}"#])?
+        failed.ok(false)?
+        has(failed.get("content")?, "Denied")?
+        same(failed.get("state")?, saved.get("state")?)?
+        let loaded = script(f, "const n = load(\"n\"); store(\"n\", undefined); return n", failed.get("state")?, [])?
+        same(loaded.get("content")?, "4")?
+        assert size(loaded.get("state")?)? == 0
+    }
+}
+
+test "UTF-8 byte limits for state, arguments and output" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = plain_project()?
+        let large = script(f, "store(\"x\", \"é\".repeat(16384))", "", [])?
+        large.ok(false)?
+        same(large.get("state")?, "")?
+        let args = script(f, "await tools.read({path: \"é\".repeat(32768)})", "", [])?
+        args.ok(false)?
+        assert args.calls.is_empty()
+        let clipped = script(f, "return \"x\" + \"🚁\".repeat(5000)", "", [])?
+        clipped.ok(true)?
+        let out = clipped.get("content")?
+        assert out.len() <= 16384 && out.starts_with("x🚁")
+        lacks(out, "\u{fffd}")?
+        has(out, "truncated")?
+        let smaller = script(f, "// @options: {\"max_output_tokens\": 8}\nreturn \"x\".repeat(80)", "", [])?
+        same(smaller.get("content")?, "xxxxxxxxxxxxxxxxxxxx\n[truncated]")?
+    }
+}
+
+test "a script's 33rd call never reaches Ben" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let replies: Vec<str> = []
+        for _i in 0..32u64 { replies.push(r#"{"ok":true,"content":""}"#) }
+        let r = script(plain_project()?, "for (let i = 0; i < 33; i++) await tools.read({i})", "", replies)?
+        r.ok(false)?
+        has(r.get("content")?, "32")?
+        assert r.calls.len() == 32
+    }
+}
+
+test "a runaway script is interrupted" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        // A short deadline should interrupt the VM before the step budget does.
+        let r = script(plain_project()?, "// @options: {\"timeout_ms\": 10}\nwhile (true) {}", "", [])?
+        r.ok(false)?
+        like(r.get("content")?, "(?i)(timed out|timeout)")?
+    }
+}
+
+// Compaction: what reaches the model, what is saved and what it costs.
+fn compaction_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--no-stream", "--context-window", "1000"])?
+    f.script("compaction")?
+    f
+}
+
+fn Fixture.chat(f: Fixture, prompts: str, args: Vec<str>) -> str needs { Rig } fails { Miss } {
+    f.plus(args).pipe("$prompts\n/q\n")?.all()
+}
+
+fn last(list: Vec<str>) -> str { list[list.len() - 1].clone() }
+
+fn no_tools(request: str) fails { Miss } {
+    let v = std.json.Value.parse(request) ?? fail miss("not JSON")
+    if v.get_view("tools") is .Some(t) { if t.len() > 0 { fail miss("the summary request offers tools") } }
+}
+
+test "manual compaction keeps the exact transcript and resumes with a summary" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = compaction_fixture()?
+        f.chat("old details\nrecent one\nrecent two", ["--no-auto-compact"])?
+        let path = only(f, "transcript.json")?
+        let original = text(f, path)?
+        has(f.chat("/compact", ["-c"])?, "Context compacted")?
+        same(text(f, path)?, original)?
+        f.chat("continue", ["-c"])?
+        let sent = requests(f)?
+        let summary = sent[sent.len() - 2].clone()
+        let resumed = last(sent)
+        no_tools(summary)?
+        has(summary, "old details")?
+        lacks(summary, "recent one")?
+        lacks(resumed, "old details")?
+        same_all(each(resumed, "messages", "content")?[2..].to_vec(),
+            ["Project summary", "recent one", "Answer for recent one", "recent two", "Answer for recent two", "continue"])?
+        let now = text(f, path)?
+        for i in 0..6u64 { same(dig(now, "$i")?, dig(original, "$i")?)? }
+        assert size(original)? == 6
+        same(dig(text(f, only(f, "usage.json")?)?, "totals.turns")?, "5")?
+    }
+}
+
+test "automatic compaction at ninety percent, and opting out" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = compaction_fixture()?
+        f.chat("one\ntwo\nthree", [])?
+        let sent = requests(f)?
+        assert sent.len() == 4
+        no_tools(sent[2])?
+        has(sent[3], "Project summary")?
+        same(dig(sent[3], "messages.-1.content")?, "three")?
+        f.chat("four", ["-c", "--no-auto-compact"])?
+        assert requests(f)?.len() == 5
+    }
+}
+
+test "external edits invalidate the summary" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = compaction_fixture()?
+        f.chat("old details\nrecent\n/compact", ["--no-auto-compact"])?
+        let path = only(f, "transcript.json")?
+        put(f, path, text(f, path)?.replace("old details", "updated history"))?
+        f.chat("continue", ["-c"])?
+        let request = last(requests(f)?)
+        has(request, "updated history")?
+        lacks(request, "Project summary")?
+    }
+}
+
+test "the cost of a summary can stop the next request" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = compaction_fixture()?
+        has(f.chat("first\nsecond\nthird", ["--input-price", "1", "--output-price", "1", "--max-cost", "0.002"])?, "max-cost")?
+        let sent = requests(f)?
+        assert sent.len() == 3
+        no_tools(sent[2])?
+    }
+}
+
+test "compaction in the terminal is silent except for its status" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = compaction_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("first\r", MODEL)?
+        c.turn("second\r", MODEL)?
+        let frame = c.turn("/compact\r", MODEL)?
+        has(frame, "Context compacted")?
+        lacks(frame, "Project summary")?
+        c.turn("third\r", MODEL)?
+        has(last(requests(f)?), "Project summary")?
+        c.quit()?
+    }
+}
+
+test "a summary with a tool call is rejected without replacing the context" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = compaction_fixture()?
+        put(f, "bad", "")?
+        has(f.chat("old\nnew\n/compact\nmore", ["--no-auto-compact"])?, "Invalid or oversized summary")?
+        assert !exists(f, "unsafe")
+        let request = last(requests(f)?)
+        has(request, "\"old\"")?
+        lacks(request, "Project summary")?
+    }
+}
+
+// MCP settings in a temporary Ben home. Saving or reloading a definition
+// must never start a server or curl.
+fn mcp_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let root = folder()?
+    let f = Fixture {
+        root: root.clone(), args: [ben()?],
+        env: [("HOME", root.clone()), ("BEN_HOME", "$root/config"), ("PATH", root), ("TERM", "xterm-256color"),
+            ("NO_COLOR", "1"), ("DOCS_TOKEN", "fixture-secret")],
+    }
+    for name in ["curl", "local server"] { tool(f, name, "#!/bin/sh\n: > invoked\nexit 1\n")? }
+    f
+}
+
+const CONFIG: str = "config/mcp.json"
+const SPARA: str = "https://spara.page/mcp"
+
+fn mcp_run(f: Fixture, flags: Vec<str>, args: Vec<str>, ok: bool) -> str needs { Rig } fails { Miss } {
+    let g = f.plus(flags)
+    g.flags(["mcp"])
+    g.flags(args)
+    let r = capture(g.args, g.root, .Some(g.vars()), b"")?
+    if (r.code == 0) != ok { fail miss("exit ${r.code} from ${std.json.encode(args)}\n${r.all()}") }
+    lacks(r.all(), "fixture-secret")?
+    if exists(f, "invoked") { fail miss("a server or curl ran") }
+    r.out.trim()
+}
+
+fn mcp(f: Fixture, args: Vec<str>) -> str needs { Rig } fails { Miss } { mcp_run(f, [], args, true)? }
+fn mcp_refused(f: Fixture, args: Vec<str>) needs { Rig } fails { Miss } { let _ = mcp_run(f, [], args, false)? }
+fn add_spara(f: Fixture) needs { Rig } fails { Miss } { let _ = mcp(f, ["add", "--transport", "http", "spara", SPARA])? }
+
+test "MCP HTTP servers can be added, listed and removed" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mcp_fixture()?
+        add_spara(f)?
+        mcp(f, ["add", "--transport", "http", "--bearer-env", "DOCS_TOKEN", "docs", "https://example.org/mcp"])?
+        same(mcp(f, ["servers"])?, "docs\nspara")?
+        same(mcp(f, ["list"])?, "docs\nspara")?
+        let saved = text(f, CONFIG)?
+        lacks(saved, "fixture-secret")?
+        same(dig(saved, "mcpServers.spara.url")?, SPARA)?
+        same(dig(saved, "mcpServers.docs.bearer_env")?, "DOCS_TOKEN")?
+        mcp_refused(f, ["add", "--transport", "http", "spara", "https://example.org"])?
+        same(text(f, CONFIG)?, saved)?
+        mcp(f, ["remove", "spara"])?
+        same(mcp(f, ["servers"])?, "docs")?
+        mcp_refused(f, ["remove", "spara"])?
+    }
+}
+
+test "MCP stdio arguments and lazy reload" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mcp_fixture()?
+        let command = "${f.root}/local server"
+        mcp(f, ["add", "--transport", "stdio", "local", "--", command.clone(), "--stdio", "two words", "", "--verbose"])?
+        add_spara(f)?
+        let saved = text(f, CONFIG)?
+        same(dig(saved, "mcpServers.local.command")?, command)?
+        same_all(each(saved, "mcpServers.local.args", "")?, ["--stdio", "two words", "", "--verbose"])?
+        let refreshed = mcp(f, ["reload"])?
+        has(refreshed, "local")?
+        has(refreshed, "spara")?
+        let selected = mcp(f, ["refresh", "local"])?
+        has(selected, "local")?
+        lacks(selected, "spara")?
+        mcp_refused(f, ["reload", "missing"])?
+    }
+}
+
+fn mcp_chat(f: Fixture) -> Fixture { f.plus(["--no-session", "--provider", "openai", "-m", MODEL]) }
+
+test "an open chat sees external MCP changes and can add servers" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mcp_fixture()?
+        let c = inline(mcp_chat(f))?
+        defer stop(move c)
+        add_spara(f)?
+        has(body(c.turn("/mcp reload\r", MODEL)?), "spara")?
+        c.frame("/mcp tools sp\t", "/mcp tools spara")?
+        c.turn("\x03", MODEL)?
+        c.turn("/mcp add --transport http docs https://example.org/mcp\r", MODEL)?
+        has(body(c.turn("/mcp servers\r", MODEL)?), "docs")?
+        mcp(f, ["remove", "spara"])?
+        let updated = body(c.turn("/mcp refresh\r", MODEL)?)
+        has(updated, "docs")?
+        lacks(updated, "spara")?
+        lacks(c.frame("/mcp tools ", "/mcp tools docs")?, "spara")?
+        c.turn("\x03", MODEL)?
+        c.quit()?
+        assert !exists(f, "invoked")
+    }
+}
+
+test "restricted and piped commands cannot change MCP configuration" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mcp_fixture()?
+        for flag in ["--read-only", "--sandbox", "--no-config"] {
+            mcp_run(f, [flag.clone()], ["add", "--transport", "http", "spara", SPARA], false)?
+            assert !exists(f, CONFIG)
+        }
+        has(mcp_chat(f).pipe("/mcp add --transport http spara $SPARA\n/q\n")?.err, "--yes")?
+        assert !exists(f, CONFIG)
+        put(f, "config/settings.json", r#"{"sandbox":true}"#)?
+        mcp_refused(f, ["add", "local", "--", "server", "--no-config", "--help"])?
+        assert !exists(f, CONFIG)
+    }
+}
+
+test "MCP reload reports invalid definitions without showing private fields" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mcp_fixture()?
+        add_spara(f)?
+        put(f, CONFIG, "{\"mcpServers\":{\"spara\":{\"url\":\"$SPARA\"},\"broken\":{\"url\":\"https://example.org/mcp?token=fixture-secret\"}}}")?
+        mcp_refused(f, ["reload"])?
+        has(mcp(f, ["reload", "spara"])?, "spara")?
+        mcp(f, ["remove", "broken"])?
+        has(mcp(f, ["refresh"])?, "spara")?
+    }
+}
+
+test "invalid MCP servers are refused without creating a config" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mcp_fixture()?
+        for line in [
+            "--transport http s http://example.org/mcp",
+            "--transport http s https://example.org/mcp?token=fixture-secret",
+            "--transport http s not-a-url",
+            "--transport http s https://user@example.org/mcp",
+            "--transport http ../bad https://example.org/mcp",
+            "--transport http --bearer-env invalid-var s https://example.org",
+            "--transport stdio s --",
+            "--transport stdio --bearer-env TOKEN s command",
+            "--transport unknown s https://example.org/mcp",
+        ] {
+            let args: Vec<str> = ["add"]
+            for a in line.split(" ") { args.push(a.clone()) }
+            mcp_refused(f, args)?
+            assert !exists(f, CONFIG)
+        }
+    }
+}

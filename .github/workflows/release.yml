@@ -65,6 +65,7 @@ jobs:
           blood check
           blood test
           ./scripts/package.sh
+          ./scripts/test-terminal.sh
           test "$(./ben --version)" = "Ben $BEN_VERSION"
           cd dist
           shasum -a 256 -c ./ben-*.sha256

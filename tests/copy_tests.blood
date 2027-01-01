@@ -1,0 +1,451 @@
+namespace ben_tests
+
+// The fullscreen copy controls and image previews. OSC 52 is captured inside
+// the private terminal, so the system clipboard is never touched.
+
+const FIRST: str = "{\n\t\"name\": \"猫\",\n\t\"enabled\": true\n}"
+const LAST: str = "if ready:\n    print(\"hello\")  \n\n    save()"
+const CLOCK: str = r"(?:[01]\d|2[0-3]):[0-5]\d"
+const DURATION: str = r"Done in (?:<0\.1|\d+(?:\.\d)?)s"
+
+fn samples() -> Vec<str> {
+    ["Select **one 猫 cafe\u{301}** here.\n\n``", "`json\n${FIRST[0..9]}",
+        "${FIRST[9..]}\n```\n\n~~~python\n", "$LAST\n~~~\n\nComplete.  \n"]
+}
+
+fn source() -> str { std.text.join(samples(), "") }
+
+fn reply_line() -> str { "$CLOCK +· +$DURATION +· +234 tokens" }
+
+fn copy_fixture(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(args)?
+    f.colored()
+    f.answers(samples())?
+    f.set("BEN_CLIPBOARD", "osc52")
+    f.set("BEN_NO_ANIMATION", "1")
+    f.set("LANG", "en_US.UTF-8")
+    f.set("TZ", "UTC0")
+    f
+}
+
+// Send keys and return the raw output of the repaint they cause.
+fn Chat.paint(mut c: Chat, keys: str) -> str needs { Rig } fails { Miss } {
+    c.keys(keys)?
+    let deadline = std.perf.now_ns() + 10_000_000_000
+    let out = std.bytes.Bytes.new()
+    loop {
+        // The status row comes last, then the cursor returns to the draft.
+        let more = c.read(mut out, 20)
+        let raw = std.text.from_utf8_lossy(out.view_of())
+        if !more && after(raw, "ctx ").contains("\x1b[?25h") { return raw }
+        if std.perf.now_ns() > deadline { fail miss("no repaint after ${std.json.encode(keys)} in ${std.json.encode(raw)}") }
+    }
+}
+
+fn ask(f: Fixture, prompt: str) -> Chat needs { Rig } fails { Miss } {
+    let c = full_at(f, 30, 95)?
+    errdefer stop(move c)
+    let _ = c.wait(["ctx "])?
+    let response = c.send_raw("$prompt\r", ["234 tokens"])?
+    lacks(response, "\x1b]52;")?
+    // The controls belong in the footers, not beside the headings.
+    for row in c.view().lines() {
+        let head = row.trim_start()
+        if head.starts_with("❯ You") || head.starts_with("✦ Ben") || head.starts_with("╭─") { unlike(row, "⧉|Copy")? }
+    }
+    has(c.paint("draft")?, "draft")?
+    c
+}
+
+fn Chat.send_raw(mut c: Chat, keys: str, present: Vec<str>) -> str needs { Rig } fails { Miss } {
+    c.keys(keys)?
+    let deadline = std.perf.now_ns() + 10_000_000_000
+    let out = std.bytes.Bytes.new()
+    loop {
+        let more = c.read(mut out, 20)
+        if !more && shows(c.view(), present, []) { return std.text.from_utf8_lossy(out.view_of()) }
+        if std.perf.now_ns() > deadline { fail miss("expected ${std.json.encode(present)} in\n${c.view()}") }
+    }
+}
+
+fn copied(raw: str) -> Vec<str> fails { Miss } {
+    let out: Vec<str> = []
+    for data in found(raw, r"\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)", 1)? {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? fail miss("bad clipboard data")
+        out.push(std.text.from_utf8_lossy(bytes))
+    }
+    out
+}
+
+fn Chat.copies(mut c: Chat, keys: str, want: str) needs { Rig } fails { Miss } {
+    let raw = c.paint(keys)?
+    same_all(copied(raw)?, [want.clone()])?
+    has(c.view(), "draft")?
+}
+
+@derive(Copy)
+enum Button { Reply, Prompt, Code(u64), LastReply }
+
+// The one-based position of a control's last cell.
+fn Chat.button(c: Chat, which: Button) -> (u64, u64) fails { Miss } {
+    let label = "(?:⧉|Copy)"
+    let shape = match which {
+        .Prompt => "^$label +$CLOCK$$"
+        .Code(_) => "^╰─ +$label$$"
+        _ => "^$label +${reply_line()}$$"
+    }
+    let rows = c.view().split("\n")
+    let hits: Vec<u64> = []
+    for i in 0..rows.len() { if matches(rows[i].trim(), shape)? { hits.push(i) } }
+    if hits.is_empty() { fail miss("no $shape in\n${c.view()}") }
+    let i = match which { .Code(n) => hits[n], .LastReply => hits[hits.len() - 1], _ => hits[0] }
+    let icon = found(rows[i], label)?[0].clone()
+    (column(rows[i], icon)? + std.text.str_width(icon), i + 1)
+}
+
+fn Chat.click_copy(mut c: Chat, which: Button, want: str) needs { Rig } fails { Miss } {
+    let (x, y) = c.button(which)?
+    c.copies(click(x, y), want)?
+}
+
+fn Chat.styles(c: Chat, y: u64) -> Vec<vt.Style> {
+    let out: Vec<vt.Style> = []
+    for x in 0..c.screen.cols() { out.push(c.screen.style_at(y - 1, x)) }
+    out
+}
+
+fn Chat.style_of(c: Chat, text: str) -> vt.Style fails { Miss } {
+    let rows = c.view().split("\n")
+    for i in 0..rows.len() { if rows[i].contains(text) { return c.screen.style_at(i, column(rows[i], text)?) } }
+    fail miss("no $text in\n${c.view()}")
+}
+
+fn Chat.finish(mut c: Chat) needs { Rig } fails { Miss } { c.quit("\x15/q\r")? }
+
+test "user Markdown highlights code and copies its source after resume" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let code = "\t{\"count\": 1234}"
+        let prompt = "## Check **this**\n```json\n$code\n```"
+        let c = ask(copy_fixture([])?, "\x1b[200~$prompt\x1b[201~")?
+        defer stop(move c)
+        for resume in [false, true] {
+            if resume {
+                c.paint("\x15/resume\r")?
+                // Reveal the prompt above the reply.
+                c.paint("\x1b[5~")?
+                c.paint("draft")?
+            }
+            has(c.view(), "▌ Check this")?
+            assert !(c.style_of("\"count\"")?.fg() is .Default) && !(c.style_of("1234")?.fg() is .Default)
+            assert c.style_of("\"count\"")? != c.style_of("1234")?
+            c.click_copy(.Code(0), code)?
+            c.click_copy(.Prompt, prompt)?
+            c.click_copy(.Code(1), FIRST)?
+        }
+        c.finish()?
+    }
+}
+
+fn clock(seconds: u64) -> str { "${two(seconds / 3600 % 24)}:${two(seconds / 60 % 60)}" }
+
+test "a multiline prompt and saved times survive resume" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = copy_fixture([])?
+        let prompt = "  Review this snippet:\n\tprint('猫')  \n\nKeep **formatting**.  "
+        let c = ask(f, "\x1b[200~$prompt\x1b[201~")?
+        defer stop(move c)
+        c.click_copy(.Prompt, prompt)?
+        // Backdate both messages independently. A fresh clock reading or a
+        // duration calculated from the displayed minutes cannot pass here.
+        let path = only(f, "transcript.json")?
+        let saved = text(f, path)?
+        assert size(saved)? == 2
+        let user = dig(saved, "0")?
+        let reply = dig(saved, "1")?
+        let asked = std.num.parse_u64(dig(user, "timestamp")?)?
+        let answered = std.num.parse_u64(dig(reply, "timestamp")?)?
+        let spent = dig(reply, "elapsed_ms")?
+        assert std.num.parse_u64(spent)? > 0
+        same(dig(reply, "turn_tokens")?, "234")?
+        user = user.replace("\"timestamp\":$asked", "\"timestamp\":${asked - 7200}")
+        reply = reply.replace("\"timestamp\":$answered", "\"timestamp\":${answered - 3600}").replace("\"elapsed_ms\":$spent", "\"elapsed_ms\":2300")
+        put(f, path, "[$user,$reply]")?
+        c.paint("\x15/resume\r")?
+        c.paint("draft")?
+        let rows = c.view().split("\n")
+        let (_px, py) = c.button(.Prompt)?
+        has(rows[py - 1], clock(asked - 7200))?
+        let (_rx, ry) = c.button(.Reply)?
+        like(rows[ry - 1], "${clock(answered - 3600)} +· +Done in 2\\.3s")?
+        c.click_copy(.Prompt, prompt)?
+        c.click_copy(.Reply, source())?
+        c.finish()?
+    }
+}
+
+test "repeated restarts keep the typed skill command and reply" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = copy_fixture([])?
+        let prompt = "/review @src/main.blood"
+        let c = ask(f, prompt)?
+        defer stop(move c)
+        c.click_copy(.Prompt, prompt)?
+        let path = only(f, "transcript.json")?
+        let saved = text(f, path)?
+        assert dig(saved, "0.content")? != prompt
+        same(dig(saved, "0.original_prompt")?, prompt)?
+        for _i in 0..2u64 {
+            c.send("\x15/restart\r", ["Resumed 2 messages"], ["draft"])?
+            c.paint("draft")?
+            c.click_copy(.Prompt, prompt)?
+            c.click_copy(.Reply, dig(saved, "1.content")?)?
+            same(text(f, path)?, saved)?
+        }
+        c.finish()?
+    }
+}
+
+test "a streamed reply and earlier replies after resume copy raw Markdown" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = copy_fixture([])?
+        let c = ask(f, "examples")?
+        defer stop(move c)
+        c.click_copy(.Reply, source())?
+        // A long second reply puts both the first footer and its own heading
+        // outside the viewport. The button must still copy the entire reply.
+        let second = "## Summary\n\n"
+        for i in 0..24u64 { second.push("- Item $i\n") }
+        second.push("\nA [link](https://example.test/) and `inline code`.")
+        f.answers([second.clone()])?
+        c.send("\x15another\r", ["inline code", "234 tokens"], ["Working"])?
+        c.paint("/resume\r")?
+        c.paint("draft")?
+        c.click_copy(.LastReply, second)?
+        // PgUp to the older footer.
+        c.paint("\x1b[5~")?
+        c.click_copy(.Reply, source())?
+        c.paint("\x1b[5~")?
+        c.click_copy(.Prompt, "examples")?
+        c.finish()?
+    }
+}
+
+test "unstreamed source and code use a text fallback in the C locale" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = copy_fixture(["--no-session", "--no-stream"])?
+        f.set("NO_COLOR", "1")
+        f.set("LANG", "C")
+        let c = ask(f, "examples")?
+        defer stop(move c)
+        assert !(c.screen.modes().mouse_tracking is .Any)
+        lacks(c.view(), "⧉")?
+        c.click_copy(.Prompt, "examples")?
+        c.click_copy(.Reply, source())?
+        c.click_copy(.Code(0), FIRST)?
+        c.finish()?
+    }
+}
+
+test "icons can be turned off in a UTF-8 terminal" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = copy_fixture(["--no-session"])?
+        f.set("BEN_NO_ICONS", "1")
+        let c = ask(f, "examples")?
+        defer stop(move c)
+        lacks(c.view(), "⧉")?
+        let (x, y) = c.button(.Reply)?
+        let raw = c.paint(mouse(35, x, y))?
+        lacks(raw, "\x1b]52;")?
+        has(raw, "\x1b[1;36mCopy\x1b[0m")?
+        c.click_copy(.Reply, source())?
+        c.click_copy(.Code(1), LAST)?
+        c.finish()?
+    }
+}
+
+test "a click copies only its code, then the shortcut copies the latest" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = ask(copy_fixture(["--no-session"])?, "examples")?
+        defer stop(move c)
+        // Each kind of JSON token has its own color.
+        let name = c.style_of("\"name\"")?
+        let cat = c.style_of("\"猫\"")?
+        let truth = c.style_of("true")?
+        assert name != cat && cat != truth && name != truth
+        // Tabs in the first block expand on screen. The second button still
+        // needs to point at the correct source after display formatting.
+        c.click_copy(.Code(1), LAST)?
+        c.click_copy(.Code(0), FIRST)?
+        c.copies("\x19", LAST)?
+        c.finish()?
+    }
+}
+
+fn Chat.hover(mut c: Chat, at: (u64, u64)) needs { Rig } fails { Miss } {
+    let (x, y) = at
+    lacks(c.paint(mouse(35, x, y))?, "\x1b]52;")?
+    has(c.view(), "draft")?
+}
+
+// Only the control itself may change, to bold cyan.
+fn accented(got: Vec<vt.Style>, normal: Vec<vt.Style>, x: u64) -> bool {
+    for i in 0..got.len() {
+        if i + 1 == x {
+            if got[i].fg() != vt.Color.Indexed(6) || got[i] == normal[i] { return false }
+        } else if got[i] != normal[i] { return false }
+    }
+    true
+}
+
+test "hover highlights only one copy control and leaves the time dimmed" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = ask(copy_fixture(["--no-session"])?, "examples")?
+        defer stop(move c)
+        assert c.screen.modes().mouse_tracking is .Any
+        let prompt = c.button(.Prompt)?
+        let reply = c.button(.Reply)?
+        let code = c.button(.Code(0))?
+        let first_prompt = c.styles(prompt.1)
+        let first_reply = c.styles(reply.1)
+        let first_code = c.styles(code.1)
+        // Controls and times share one quiet color until the pointer arrives.
+        let quiet_style = first_code[code.0 - 1]
+        assert quiet_style.fg() == vt.Color.Indexed(5)
+        assert first_prompt[prompt.0 - 1] == quiet_style && first_reply[reply.0 - 1] == quiet_style
+        let row = c.view().split("\n")[reply.1 - 1].clone()
+        for word in [found(row, CLOCK)?[0].clone(), "Done in"] { assert first_reply[column(row, word)?] == quiet_style }
+
+        c.hover(prompt)?
+        assert accented(c.styles(prompt.1), first_prompt, prompt.0)
+        c.hover(reply)?
+        assert c.styles(prompt.1) == first_prompt && c.styles(code.1) == first_code
+        assert accented(c.styles(reply.1), first_reply, reply.0)
+        c.hover(code)?
+        assert accented(c.styles(code.1), first_code, code.0) && c.styles(reply.1) == first_reply
+        c.hover((60, code.1))?
+        assert c.styles(code.1) == first_code
+        c.click_copy(.Reply, source())?
+        c.finish()?
+    }
+}
+
+test "a drag across styled wide text copies only on release" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = ask(copy_fixture(["--no-session"])?, "examples")?
+        defer stop(move c)
+        let y = row_of(c.view(), "Select one")?
+        let from = column(c.view().split("\n")[y - 1], "one")? + 1
+        // Wide 猫 uses two cells and the combining accent uses zero.
+        let to = from + 10
+        lacks(c.paint("${mouse(0, from, y)}${mouse(32, to, y)}")?, "\x1b]52;")?
+        c.copies(mouse(0, to, y, true), "one 猫 cafe\u{301}")?
+        c.finish()?
+    }
+}
+
+test "a paste and a cleared transcript cannot trigger a copy" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = ask(copy_fixture(["--no-session"])?, "examples")?
+        defer stop(move c)
+        lacks(c.paint("\x1b[200~\x19\x1b[201~")?, "\x1b]52;")?
+        c.paint("\x15/clear\r")?
+        lacks(c.paint("\x19")?, "\x1b]52;")?
+        c.finish()?
+    }
+}
+
+test "keyboard copy works with mouse and color disabled" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = copy_fixture(["--no-session", "--no-stream"])?
+        f.set("NO_COLOR", "1")
+        f.set("BEN_NO_MOUSE", "1")
+        let c = full_at(f, 30, 95)?
+        defer stop(move c)
+        assert c.screen.modes().mouse_tracking is .None
+        unlike(c.send_raw("examples\r", ["234 tokens"])?, r"\x1b\[[\d;]*m")?
+        c.paint("draft")?
+        unlike(c.view(), r"⧉|\bCopy\b")?
+        let times_only: u64 = 0
+        let replies: u64 = 0
+        for row in c.view().split("\n") {
+            if matches(row.trim(), "^$CLOCK$$")? { times_only += 1 }
+            if matches(row.trim(), "^${reply_line()}$$")? { replies += 1 }
+        }
+        assert times_only == 1 && replies == 1
+        c.copies("\x19", LAST)?
+        c.finish()?
+    }
+}
+
+// Preview protocols, never the real clipboard.
+const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+fn image_chat(f: Fixture) -> Chat needs { Rig } fails { Miss } {
+    std.sys.Fs.write("${f.root}/pixel.png", std.enc.base64_decode_vec(std.bytes.of_str(PNG), .Standard) ?? fail miss("bad image")) ?? fail miss("cannot write the image")
+    let c = open(f, 24, 80)?
+    errdefer stop(move c)
+    let _ = c.frame("", "1 image attached")?
+    c
+}
+
+fn image_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--no-session", "--image", "pixel.png"])?
+    f.set("SSH_TTY", "private-test")
+    f
+}
+
+test "a kitty preview preserves the draft and attachment" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = image_fixture()?
+        f.set("TERM", "xterm-kitty")
+        let c = image_chat(f)?
+        defer stop(move c)
+        c.frame("draft", "draft")?
+        let preview = c.frame("\x10", PNG)?
+        has(preview, "\x1b_Ga=T,f=100,")?
+        has(preview, "c=40,r=20,m=0;")?
+        let closed = c.frame("\x1b", "1 image attached")?
+        has(closed, "draft")?
+        has(closed, "\x1b_Ga=d,")?
+        let _ = c.frame("\x15/image clear\r", "0 image(s) queued")?
+    }
+}
+
+test "a sent image survives removal of its source and its preview keeps the draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = image_fixture()?
+        f.set("TERM", "xterm-kitty")
+        let c = image_chat(f)?
+        defer stop(move c)
+        move_file(f, "pixel.png", "moved.png")?
+        c.frame("describe\r", "[1 image]")?
+        c.wait(["Last line", "234 tokens"], ["Working"])?
+        c.frame("new draft", "new draft")?
+        let y = row_of(c.view(), "[1 image]")?
+        let x = column(c.view().split("\n")[y - 1], "[1 image]")? + 2
+        has(c.frame(click(x, y), PNG)?, "Image 1/1")?
+        let closed = c.frame("q", "new draft")?
+        has(closed, "[1 image]")?
+        lacks(closed, "1 image attached")?
+    }
+}
+
+test "an iTerm preview" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = image_fixture()?
+        f.set("TERM_PROGRAM", "iTerm.app")
+        let c = image_chat(f)?
+        defer stop(move c)
+        has(c.frame("\x10", "$PNG\x07")?, "\x1b]1337;File=inline=1;")?
+    }
+}
+
+test "remote clipboards and unknown displays explain themselves" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = image_chat(image_fixture()?)?
+        defer stop(move c)
+        has(c.frame("draft\x16", "No local clipboard access")?, "draft")?
+        lacks(c.frame("\x10", "Preview unavailable")?, PNG)?
+        let _ = c.frame("q", "1 image attached")?
+    }
+}

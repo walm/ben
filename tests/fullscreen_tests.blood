@@ -1,0 +1,556 @@
+namespace ben_tests
+
+// The real screen, drawn by the compiled binary in a private terminal.
+
+// A timeline row. Two ticks share it, a box line and an underline.
+struct Tick { y: u64, line: Vec<vt.Color>, under: Vec<vt.Color> }
+
+fn Chat.ticks(c: Chat) -> Vec<Tick> {
+    let out: Vec<Tick> = []
+    for i in 0..c.screen.rows() {
+        if !c.screen.row_text(i).starts_with(" ─") { continue }
+        let line: Vec<vt.Color> = []
+        let under: Vec<vt.Color> = []
+        for col in 1..5u64 {
+            let s = c.screen.style_at(i, col)
+            line.push(s.fg())
+            under.push(s.underline_color())
+        }
+        out.push(Tick { y: i + 1, line, under })
+    }
+    out
+}
+
+fn Tick.uses(t: Tick, color: u8) -> bool {
+    t.line.contains(vt.Color.Indexed(color)) || t.under.contains(vt.Color.Indexed(color))
+}
+
+fn marked(ticks: Vec<Tick>) -> bool {
+    for t in ticks { if t.uses(6) { return true } }
+    false
+}
+
+fn lit(ticks: Vec<Tick>, i: u64) -> bool { i < ticks.len() && ticks[i].uses(252) }
+
+@derive(Copy)
+enum Want { Count(u64), Marked, Unmarked, Lit { on: u64, off: u64 }, SomeLit }
+
+fn Chat.timeline(mut c: Chat, want: Want) -> Vec<Tick> needs { Rig } fails { Miss } {
+    let deadline = std.perf.now_ns() + 10_000_000_000
+    loop {
+        let buf = std.bytes.Bytes.new()
+        if c.read(mut buf, 20) { continue }
+        let t = c.ticks()
+        let ok = match want {
+            .Count(n) => t.len() == n
+            .Marked => marked(t)
+            .Unmarked => !marked(t)
+            .Lit { on, off } => lit(t, on) && !lit(t, off)
+            .SomeLit => {
+                let any = false
+                for i in 0..t.len() { if lit(t, i) { any = true } }
+                any
+            }
+        }
+        if ok { return t }
+        if std.perf.now_ns() > deadline { fail miss("unexpected timeline with ${t.len()} rows in\n${c.view()}") }
+    }
+}
+
+fn Chat.uses_background(c: Chat, color: u8) -> bool {
+    for y in 0..c.screen.rows() {
+        for x in 0..c.screen.cols() { if c.screen.style_at(y, x).bg() == vt.Color.Indexed(color) { return true } }
+    }
+    false
+}
+
+fn row_of(view: str, text: str) -> u64 fails { Miss } {
+    let rows = view.lines()
+    for i in 0..rows.len() { if rows[i].contains(text) { return i + 1 } }
+    fail miss("no row with $text in\n$view")
+}
+
+test "piped demo stays offline and cannot run real commands" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let out = f.pipe("!echo executed > invoked\n/model real\nchat\n/q\n")?.all()
+        times(out, "Unavailable in demo mode", 2)?
+        has(out, "Demo complete.")?
+        lacks(out, "\x1b")?
+        untouched(f)?
+    }
+}
+
+test "git header refreshes at prompt" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.set("PATH", "/usr/bin:/bin")
+        git(f, ["init", "-q"])?
+        git(f, ["symbolic-ref", "HEAD", "refs/heads/feature/ui-settings"])?
+        git(f, ["add", "curl"])?
+        put(f, "curl", "changed")?
+        put(f, "new", "new")?
+        let c = full(f)?
+        defer stop(move c)
+        c.wait(["(feature/ui-settings =1!1?1)", "Tasks - Settings - Help"])?
+        git(f, ["add", "curl", "new"])?
+        c.send("/context\r", ["(feature/ui-settings =2)"], ["!1?1"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+fn git(f: Fixture, args: Vec<str>) needs { Rig } fails { Miss } {
+    let all: Vec<str> = ["/usr/bin/git"]
+    for a in args { all.push(a.clone()) }
+    let r = capture(all, f.root, .Some(["HOME=${f.root}", "PATH=/usr/bin:/bin"]), b"")?
+    if r.code != 0 { fail miss(r.all()) }
+}
+
+test "header text controls without icons" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.set("BEN_NO_ICONS", "1")
+        let c = full(f)?
+        defer stop(move c)
+        let header = c.wait(["Tasks - Settings - Help"], ["❔", "⚙"])?.lines()[0].clone()
+        for (label, pane) in [("Settings", "Save to"), ("Help", "Ben help")] {
+            c.send(click(column(header, label)? + 1, 1), [pane.clone()])?
+            c.send("\x1b", ["Tasks - Settings - Help"], [pane.clone()])?
+        }
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "settings preview, cancel and apply" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/settings\r", ["Settings", "Classic", "Effort", "Session"])?
+        c.send("\x1b[C", ["Blood"])?
+        assert c.uses_background(125)
+        c.send("\x1b", ["fake · default"], ["Save to"])?
+        assert !c.uses_background(125)
+        c.send("/settings\r", ["Classic"])?
+        c.send(" j \t", ["Blood", "low", "Session"])?
+        c.send("\r", ["fake · low"], ["Save to"])?
+        assert c.uses_background(125)
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "settings save for the project and globally" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.drop_flag("--no-config")
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/settings\r", ["Classic"])?
+        c.send("j \t", ["Project", "low"])?
+        c.send("\r", ["fixture-model · low", "Project settings saved"])?
+        c.send("/settings\r", ["Classic"])?
+        c.send(" \t\t", ["Blood", "Global"])?
+        c.send("\r", ["Global settings saved"])?
+        let projects = std.sys.Fs.list("${f.root}/.ben/projects")?
+        assert projects.len() == 1 && projects[0].name.ends_with(".json")
+        assert exists(f, ".ben/settings.json")
+        c.quit()?
+    }
+}
+
+test "turn counter and explicit continuation" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session", "--no-stream", "--max-turns", "1"])?
+        f.writable()
+        let first = r#"{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"one","type":"function","function":{"name":"list","arguments":"{\"path\":\".\"}"}}]},"finish_reason":"tool_calls"}]}"#
+        let last = r#"{"choices":[{"message":{"role":"assistant","content":"Continued successfully"},"finish_reason":"stop"}]}"#
+        tool(f, "curl", "#!/bin/sh\n/bin/cat >> requests\n/bin/sleep 0.4\nif [ -e called ]; then printf %s ${sh_quote("$last\n200")}; else : > called; printf %s ${sh_quote("$first\n200")}; fi\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/review inspect\r", ["turn 1/1", "read only"])?
+        c.wait(["Turn limit reached", "/continue", "tok/s"])?
+        has(text(f, "requests")?, "Final model call")?
+        c.send("/continue\r", ["turn 1/1", "read only"])?
+        c.wait(["Continued successfully", "tok/s"])?
+        let requests = text(f, "requests")?
+        times(requests, "data-binary =", 2)?
+        has(requests, "Continue the interrupted task")?
+        c.send("/continue\r", ["Use /continue after"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "timeline hover, bookmark and resume" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture([])?
+        f.colored()
+        f.answers(["short reply"])?
+        let c = full(f)?
+        defer stop(move c)
+        for prompt in ["before", "after"] { c.send("$prompt\r", [prompt.clone(), "short reply", "tok/s"])? }
+        c.send("draft", ["draft"])?
+        let y = c.timeline(.Count(2))?[0].y
+        // The right half of a row reaches its lower tick.
+        c.send(mouse(35, 4, y), ["History", "Message 2 of 4", "short reply"])?
+        c.send(mouse(35, 2, y), ["History", "Message 1 of 4", "before"])?
+        c.send("${mouse(2, 2, y)}${mouse(2, 2, y, true)}", ["Bookmark added", "Bookmarked"])?
+        c.timeline(.Marked)?
+        c.send(mouse(35, 50, 5), ["draft"], ["History"])?
+        c.send("\x15/resume\r", ["Resumed 4 messages"])?
+        c.timeline(.Marked)?
+        c.send("saved draft\x0c", ["Message 4 of 4"])?
+        c.send("p", ["Message 1 of 4", "Bookmarked"])?
+        c.send("b", ["Bookmark removed"], ["Bookmarked"])?
+        c.timeline(.Unmarked)?
+        c.send("\r", ["saved draft"], ["History"])?
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "demo timeline" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("timeline\r", ["Demo complete.", "Context compacted"])?
+        let ticks = c.timeline(.Count(10))?
+        // The error is message 9, the upper tick of the fifth row.
+        let y = ticks[4].y
+        assert ticks[4].line.contains(vt.Color.Indexed(1))
+        assert ticks[8].under.contains(vt.Color.Indexed(3))
+        c.send(mouse(35, 2, y), ["History", "Error", "│ Simulated connection failure", "Message 9 of 19"])?
+        c.send(click(2, y), ["! Error  Simulated connection failure"], ["History"])?
+        c.send("\x0b", ["Bookmark added"])?
+        c.timeline(.Marked)?
+        c.send("\x0c", ["Bookmarked", "Message 9 of 19"])?
+        c.send("b", ["Bookmark removed"])?
+        c.timeline(.Unmarked)?
+        c.send("\x1b", ["Ask Ben anything"], ["History"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "scroll to bottom button" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("long\r", ["Demo complete."], ["Scroll to bottom"])?
+        c.send("draft", ["draft"])?
+        let view = c.send(std.text.repeat(mouse(64, 50, 5), 3), ["↓ Scroll to bottom", "draft"], ["Demo complete."])?
+        let y = row_of(view, "Scroll to bottom")?
+        let row = view.lines()[y - 1].clone()
+        // Centered on the composer's top edge.
+        let left = column(row, "↓")?.to_i64() - 1
+        let right = std.text.str_width(row).to_i64() - column(row, "bottom")?.to_i64() - 7
+        assert left - right <= 1 && right - left <= 1
+        has(view.lines()[y], "draft")?
+        c.send(click(column(row, "Scroll")? + 1, y), ["Demo complete.", "draft"], ["Scroll to bottom"])?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "timeline follows scrolling" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("timeline\r", ["Demo complete."])?
+        c.timeline(.Count(10))?
+        c.timeline(.Lit { on: 9, off: 0 })?
+        c.keys(std.text.repeat(mouse(64, 50, 5), 60))?
+        c.timeline(.Lit { on: 0, off: 9 })?
+        c.keys(std.text.repeat(mouse(65, 50, 5), 60))?
+        c.timeline(.Lit { on: 9, off: 0 })?
+        // More messages than fit. Browse away, then scroll the chat to resync.
+        c.send("timeline\r", ["↑", "Context compacted", "ctx 68"], ["↓"])?
+        let y = c.timeline(.Count(10))?[0].y
+        c.send(std.text.repeat(mouse(64, 2, y), 12), ["↓"], ["↑"])?
+        c.send(mouse(64, 50, 5), ["↑"])?
+        c.timeline(.SomeLit)?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "inline diff and history" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session", "--yes", "--code-mode"])?
+        f.writable()
+        f.colored()
+        put(f, "file.js", "let x = 1;\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/code await tools.write({path:\"file.js\",content:\"let x = 2;\\n\"})\r",
+            ["Updated file.js +1 -1", "1 - let x = 1;", "1 + let x = 2;"])?
+        c.send("/diff\r", ["Last file changes", "Updated file.js +1 -1"])?
+        c.send("/code await tools.write({path:\"large\",content:\"abc\\n\".repeat(16)})\r",
+            ["Created large +16", "/expand"], ["16 + abc"])?
+        c.send("\x0f", ["16 + abc"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "default chat streams markdown and restores the terminal" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.colored()
+        let c = full(f)?
+        defer stop(move c)
+        let view = c.send("hello\r", ["Last line", "tok/s"])?
+        times(view, "Some important text", 1)?
+        has(view, "**literal**")?
+        lacks(view, "## Release")?
+        c.send("/clear\r", [MODEL], ["Last line"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "external editor and model picker restore the chat" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.answers(["prior answer"])?
+        // Simulate a terminal editor that takes over the alternate screen.
+        tool(f, "editor", "#!/bin/sh\nprintf '\\033[?1049heditor active\\033[?1049l'\necho \"edited draft\" > \"$$1\"\n")?
+        f.set("EDITOR", "${f.root}/editor")
+        let c = full(f)?
+        defer stop(move c)
+        c.send("question\r", ["prior answer", "tok/s"])?
+        c.send("original draft\x07", ["prior answer", "edited draft"], ["editor active", "original draft"])?
+        c.full_modes()?
+        c.send("\x15/models\r", ["Select model", "Esc cancel"])?
+        c.send("\x1b", ["prior answer", MODEL], ["Select model"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "turn activity folds only after the reply and reopens in place" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo(false)?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("tour\r", ["Summarize the results.", "test 16 passed", "Inspect parser"])?
+        let label = "1 Bash command · 1 thinking block"
+        let view = c.wait(["▸ $label", "Demo complete.", "Review tests", "tok/s"], ["test 16 passed", "Summarize the results."])?
+        times(view, label, 1)?
+        let opened = c.send("draft\x0f", ["▾ $label", "draft", "test 16 passed", "Summarize the results."])?
+        c.send(click(5, row_of(opened, label)?), ["▸ $label", "draft", "Demo complete."], ["test 16 passed"])?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "output toggles in place by keyboard and mouse without losing the draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("command\r", ["Demo complete.", "tok/s", "test 16 passed", "[13 lines collapsed]"])?
+        let view = c.send("preserved draft", ["preserved draft"], ["test 1 passed"])?
+        let y = row_of(view, "[13 lines collapsed]")? - 1
+        has(view.lines()[y - 1], "blood test")?
+        let opened = c.send("\x0f", ["[16 lines expanded]", "test 1 passed", "Demo complete.", "preserved draft"])?
+        has(opened.lines()[y - 1], "blood test")?
+        times(opened, "test 16 passed", 1)?
+        has(after(opened, "test 16 passed"), "Demo complete.")?
+
+        // A click toggles once. A drag on this row selects text instead.
+        assert c.screen.modes().mouse_encoding is .Sgr
+        let closed = c.send(click(5, y + 1), ["lines collapsed", "preserved draft"], ["test 1 passed"])?
+        has(closed.lines()[y - 1], "blood test")?
+        times(closed, "Demo complete.", 1)?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "demo code reflows with reply and code copy buttons" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.keys("code\r")?
+        for width in [110u16, 50u16] {
+            c.resize(35, width)?
+            let view = c.wait(["✦ Ben", "╭─ json", "╭─ ts", "╰─  ⧉", "Demo complete.", "Done in", "Tasks", "Help"], ["Ctrl+Y copy code"])?
+            times(view, "⧉", 4)?
+            times(view, "╰─  ⧉", 2)?
+            like(view, r"❯ You *\n  code *\n  ⧉  \d\d:\d\d\n")?
+            like(view, r"Demo complete\.\n  ⧉  \d\d:\d\d +· +Done in \d+(?:\.\d)?s")?
+        }
+        let m = c.screen.modes()
+        assert m.mouse_tracking is .Any && m.mouse_encoding is .Sgr
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "minimal header and help preserve the draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo(false)?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("command\r", ["Demo complete.", "tok/s"])?
+        let header = c.send("my draft", ["my draft"])?.lines()[0].clone()
+        has(header, "Tasks - Settings - Help")?
+        c.send(click(column(header, "Settings")? + 1, 1), ["Save to", "Classic"])?
+        c.send("j \r", ["my draft", "fake · low"], ["Save to"])?
+        let view = c.send("!", ["my draft!"], ["Settings applied"])?
+        for hint in ["Ctrl+O toggle", "PgUp/Dn scroll", "/h help", "Ctrl+T Tasks"] { lacks(view, hint)? }
+        c.send(click(column(header, "Help")? + 1, 1), ["Ben help", "Esc close"])?
+        same(c.send("\x1b[200~ignored\x1b[201~\x1bOP", ["my draft"], ["Ben help"])?, view)?
+        c.send("\x1b[11~", ["Ben help"])?
+        c.send("\x1b", ["my draft"], ["Ben help"])?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "composer wraps, scrolls and edits visual rows" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo(false)?
+        let c = full(f)?
+        defer stop(move c)
+        c.resize(20, 40)?
+        let long = std.text.repeat("a", 37)
+        c.send("${long}tail", [long.clone(), "│ tail"])?
+        c.send("\x1b\rthree\x1b[13;2ufour\x1b\rfive\x1b\rsix", ["│ tail", "│ three", "│ four", "│ five", "│ six"], [long.clone()])?
+        c.send("\x1b[A!", ["│ fiv!e", "│ six"])?
+        c.send("\x01", [long.clone(), "│ tail", "│ fiv!e"], ["│ six"])?
+        c.resize(20, 60)?
+        c.wait(["${long}tail", "│ three", "│ six"])?
+        c.quit("\x05\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "scroll and resize while editing" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo(false)?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("long\r", ["Line 80", "Demo complete.", "tok/s"])?
+        c.send("keep this", ["keep this", "Line 80"])?
+        let row = c.screen.cursor().row
+        c.send(mouse(64, 5, 10), ["keep this"], ["Demo complete."])?
+        c.send(std.text.repeat("\x1b[5~", 4), ["keep this", "Line 1 of"], ["Line 80"])?
+        assert c.screen.cursor().row == row
+        c.send(std.text.repeat("\x1b[6~", 4), ["keep this", "Line 80"])?
+        c.resize(10, 42)?
+        c.wait(["keep this", "fake", "Demo complete."])?
+        c.resize(35, 110)?
+        c.wait(["keep this", "Line 80", "fake"])?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "thinking summary is still addressable after another turn" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("think\r", ["Summarize the results.", "Demo complete.", "tok/s"], ["Review the test plan."])?
+        // Slash commands can only run once the editor has the keyboard back.
+        c.send("command\r", ["test 16 passed", "13 lines collapsed", "tok/s"])?
+        let opened = c.send("/expand 1\r", ["Review the test plan.", "test 16 passed"], ["test 1 passed"])?
+        has(after(opened, "Review the test plan."), "test 16 passed")?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "sidebar switches between subagent outputs" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("tasks\r", ["Demo complete.", "tok/s", "Inspect parser", "Review tests"], ["16 cases checked", "Checked token boundaries"])?
+        c.send("draft\x14", ["draft", "subagent · Inspect parser", "16 cases checked"])?
+        c.send("\x1b[A", ["draft", "Checked token boundaries"], ["16 cases checked"])?
+        c.send("\x1b", ["draft"], ["subagent · Inspect parser", "Checked token boundaries"])?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "live follow-up keeps its five row window when a command finishes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.writable()
+        f.system_path()
+        let c = full(f)?
+        defer stop(move c)
+        c.send("!for i in {1..300}; do [ -f release ] && break; /bin/sleep .02; done\r", ["Running…"])?
+        let wide = std.text.repeat("w", 107)
+        c.send("\x1b[200~hidden-oldest\nsecond\nthird\nfourth\n${wide}last\x1b[201~",
+            ["Running…", "│ second", "│ third", "│ fourth", wide.clone(), "│ last"], ["hidden-oldest"])?
+        c.send("\x1b[A!", ["│ wwww!", "│ wlast"])?
+        put(f, "release", "")?
+        c.wait(["Done in", "tok/s", "│ wwww!", "│ wlast"])?
+        c.quit("\x05\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "sidebar keeps scroll position and draft as a live command finishes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.writable()
+        f.system_path()
+        let c = full(f)?
+        defer stop(move c)
+        // Keep the command alive until we have scrolled its preview.
+        c.send("!printf 'step-%02d\\n' {1..32}; for i in {1..250}; do [ -f release ] && break; /bin/sleep .02; done\r",
+            ["Running…", "step-32"])?
+        c.send("meeting notes\x14", ["meeting notes", "bash · printf"], ["step-01"])?
+        c.send("\x1b[5~", ["step-01", "Running…"])?
+        put(f, "release", "")?
+        c.wait(["step-01", "Done in", "meeting notes", "tok/s"])?
+        c.send("\x1b", ["meeting notes", "step-32"], ["bash · printf", "step-01"])?
+        c.quit("\x15/q\r")?
+        untouched(f)?
+    }
+}
+
+test "approval is mocked and scoped to one prompt" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("approvals\r", ["Allow? [y/a/N]", "blood check", "Allow all for this prompt"])?
+        c.send("A\r", ["Demo complete.", "tok/s", "▸ 2 Bash commands", "Allowed all for this prompt"], ["Allow? [y/a/N]", "test 16 passed"])?
+        c.send("approve\r", ["Allow? [y/a/N]", "blood test"])?
+        // A pasted letter must not approve this turn.
+        c.send("\x1b[200~A\x1b[201~\r", ["Approval declined.", "tok/s"], ["Allow? [y/a/N]"])?
+        c.quit()?
+        untouched(f)?
+    }
+}
+
+test "a hidden request cannot be approved" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("approve\r", ["Allow? [y/a/N]", "blood test"])?
+        c.resize(5, 80)?
+        c.wait(["Resize to review"])?
+        c.keys("a\r")?
+        pause(150)
+        c.resize(25, 100)?
+        c.wait(["Allow? [y/a/N]", "blood test"], ["Allowed all"])?
+        c.send("\r", ["Approval declined.", "tok/s"])?
+        c.quit()?
+        untouched(f)?
+    }
+}

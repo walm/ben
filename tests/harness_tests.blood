@@ -1,0 +1,477 @@
+namespace ben_tests
+
+// Everything a test needs from the host. Tests provide it once at the top.
+bundle Rig = { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+
+const EDITING: str = "\x1b[?2004h\r\x1b[J"
+const RESTORED: str = "\x1b[?2004l"
+const MODEL: str = "fixture-model"
+
+// Delimiter boundaries intentionally fall inside separate SSE events.
+fn parts() -> Vec<str> {
+    ["## Rel", "ease\n\nSome *", "*important** text\n\n``", "`sh\n**literal**\n`", "``\n\nLast line"]
+}
+
+fn has(text: str, needle: str) fails { Miss } {
+    if !text.contains(needle) { fail miss("missing ${std.json.encode(needle)} in\n$text") }
+}
+
+fn lacks(text: str, needle: str) fails { Miss } {
+    if text.contains(needle) { fail miss("unexpected ${std.json.encode(needle)} in\n$text") }
+}
+
+fn same(got: str, want: str) fails { Miss } {
+    if got != want { fail miss("got  ${std.json.encode(got)}\nwant ${std.json.encode(want)}") }
+}
+
+fn same_all(got: Vec<str>, want: Vec<str>) fails { Miss } {
+    same(std.json.encode(got), std.json.encode(want))?
+}
+
+fn times(text: str, needle: str, want: u64) fails { Miss } {
+    let n = std.text.count(text, needle)
+    if n != want { fail miss("found ${std.json.encode(needle)} $n times instead of $want in\n$text") }
+}
+
+fn pattern(p: str) -> regex.Matcher fails { Miss } {
+    regex.Matcher.compile(p, regex.CompileOptions {}) catch { regex.Refused { .. } => fail miss("bad pattern $p") }
+}
+
+fn matches(text: str, p: str) -> bool fails { Miss } { regex.is_match(pattern(p)?, text) }
+
+fn like(text: str, p: str) fails { Miss } {
+    if !matches(text, p)? { fail miss("no match for $p in\n$text") }
+}
+
+fn unlike(text: str, p: str) fails { Miss } {
+    if matches(text, p)? { fail miss("unexpected match for $p in\n$text") }
+}
+
+// Group n of every match.
+fn found(text: str, p: str, n: u64 = 0) -> Vec<str> fails { Miss } {
+    let out: Vec<str> = []
+    for c in pattern(p)?.captures_all(text) { out.push(c.text(text, n) ?? "") }
+    out
+}
+
+fn before(text: str, mark: str) -> str {
+    let i = text.find(mark) ?? return text.clone()
+    text[0..i].clone()
+}
+
+fn after(text: str, mark: str) -> str {
+    let i = text.find(mark) ?? return ""
+    text[i + mark.len()..].clone()
+}
+
+fn after_last(text: str, mark: str) -> str {
+    let i = std.text.rfind(text, mark) ?? return text.clone()
+    text[i + mark.len()..].clone()
+}
+
+fn strip(text: str, p: str) -> str fails { Miss } {
+    let out = ""
+    let at: u64 = 0
+    for c in pattern(p)?.captures_all(text) {
+        let (lo, hi) = c.group(0) ?? (at, at)
+        out.push(text[at..lo])
+        at = hi
+    }
+    out.push(text[at..])
+    out
+}
+
+fn plain(frame: str) -> str fails { Miss } { strip(frame, r"\x1b\[[0-9;?]*[A-Za-z]")? }
+
+fn sh_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+// Children of the value at a path.
+fn size(text: str, path: str = "") -> u64 fails { Miss } {
+    let v = std.json.Value.parse(dig(text, path)?) ?? fail miss("not JSON")
+    v.len()
+}
+
+fn each(text: str, path: str, key: str) -> Vec<str> fails { Miss } {
+    let out: Vec<str> = []
+    for i in 0..size(text, path)? {
+        let at = if path.is_empty() { "$i" } else { "$path.$i" }
+        out.push(dig(text, if key.is_empty() { at.clone() } else { "$at.$key" })?)
+    }
+    out
+}
+
+struct Fixture {
+    root: str,
+    args: Vec<str>,
+    env: Vec<(str, str)>,
+}
+
+fn Fixture.set(mut f: Fixture, key: str, value: str) {
+    let env: Vec<(str, str)> = []
+    for (k, v) in f.env { if k != key { env.push((k.clone(), v.clone())) } }
+    env.push((key.clone(), value.clone()))
+    f.env = move env
+}
+
+fn Fixture.system_path(mut f: Fixture) { f.set("PATH", "${f.root}:/bin:/usr/bin") }
+fn Fixture.flags(mut f: Fixture, args: Vec<str>) { for a in args { f.args.push(a.clone()) } }
+
+// Give the fake curl a scripted model from main.blood.
+fn Fixture.script(f: Fixture, mode: str) needs { Rig } fails { Miss } {
+    let program = built("BEN_TEST_FIXTURE", "build/fixture")?
+    tool(f, "curl", "#!/bin/sh\nexec ${sh_quote(program)} $mode\n")?
+}
+
+fn built(name: str, fallback: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Miss } {
+    let path = std.sys.Env.var(name) ?? fallback
+    std.sys.Fs.resolve(path) ?? fail miss("$path is missing. Run scripts/test-terminal.sh")
+}
+
+fn ben() -> str needs { Rig } fails { Miss } { built("BEN_TEST_BINARY", "../ben")? }
+
+// The test runner gives every test its own temporary root and removes it.
+fn folder() -> str needs { Rig } fails { Miss } {
+    let dir = std.r#test.TempDir.with_prefix("ben-") ?? fail miss("no temporary folder")
+    std.r#test.TempDir.keep(move dir)
+}
+
+// A read-only chat without color. The setters below change that.
+fn fixture(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let root = folder()?
+    let env: Vec<(str, str)> = [("HOME", root.clone()), ("PATH", root.clone()), ("TERM", "xterm-256color"),
+        ("OPENAI_API_KEY", "fixture"), ("NO_COLOR", "1")]
+    let list: Vec<str> = [ben()?, "--no-config", "--provider", "openai", "-m", MODEL, "--read-only"]
+    let f = Fixture { root, args: move list, env: move env }
+    f.flags(args)
+    f.answers(parts())?
+    f
+}
+
+fn Fixture.colored(mut f: Fixture) {
+    let env: Vec<(str, str)> = []
+    for (k, v) in f.env { if k != "NO_COLOR" { env.push((k.clone(), v.clone())) } }
+    f.env = move env
+}
+
+// The same project with extra flags.
+fn Fixture.plus(f: Fixture, args: Vec<str>) -> Fixture {
+    let copy = Fixture { root: f.root.clone(), args: f.args.clone(), env: f.env.clone() }
+    copy.flags(args)
+    copy
+}
+
+fn Fixture.writable(mut f: Fixture) { f.drop_flag("--read-only") }
+
+fn Fixture.drop_flag(mut f: Fixture, flag: str) {
+    let args: Vec<str> = []
+    for a in f.args { if a != flag { args.push(a.clone()) } }
+    f.args = move args
+}
+
+// curl is the only executable on the child's PATH. Drain the config pipe and
+// return a timed reply with fixed counts, without a network.
+fn Fixture.answers(f: Fixture, parts: Vec<str>) needs { Rig } fails { Miss } {
+    let usage = r#""usage":{"prompt_tokens":220,"completion_tokens":14}"#
+    let whole = f.args.contains("--no-stream") || (f.args.contains("-p") && !f.args.contains("--json"))
+    let reply = ""
+    if !whole {
+        for i in 0..parts.len() {
+            let stop = if i + 1 == parts.len() { r#","finish_reason":"stop""# } else { "" }
+            reply.push("data: {\"choices\":[{\"delta\":{\"content\":${std.json.encode(parts[i])}}$stop}]}\n\n")
+        }
+        reply.push("data: {\"choices\":[],$usage}\n\ndata: [DONE]\n")
+    } else {
+        reply = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":${std.json.encode(std.text.join(parts, ""))}},\"finish_reason\":\"stop\"}],$usage}"
+    }
+    tool(f, "curl", "#!/bin/sh\nwhile IFS= read -r line; do :; done\n/bin/sleep 0.03\nprintf '%s' ${sh_quote("$reply\n200")}\n")?
+}
+
+fn put(f: Fixture, name: str, text: str) needs { Rig } fails { Miss } {
+    let path = "${f.root}/$name"
+    let dir = std.path.parent(path) ?? f.root
+    std.sys.Fs.make_dir_all(dir) ?? fail miss("cannot create $dir")
+    std.sys.write_text(path, text) ?? fail miss("cannot write $path")
+}
+
+fn tool(f: Fixture, name: str, text: str) needs { Rig } fails { Miss } {
+    put(f, name, text)?
+    let _ = system(["/bin/chmod", "700", "${f.root}/$name"])?
+}
+
+fn exists(f: Fixture, name: str) -> bool needs { Rig } { std.sys.Fs.exists("${f.root}/$name") ?? false }
+
+fn text(f: Fixture, name: str) -> str needs { Rig } fails { Miss } {
+    std.sys.Fs.read_text("${f.root}/$name") ?? fail miss("cannot read $name")
+}
+
+fn lines(f: Fixture, name: str) -> Vec<str> needs { Rig } fails { Miss } { text(f, name)?.trim_end().lines() }
+
+fn move_file(f: Fixture, from: str, to: str) needs { Rig } fails { Miss } {
+    std.sys.Fs.rename("${f.root}/$from", "${f.root}/$to") ?? fail miss("cannot rename $from")
+}
+
+// Paths below the fixture that end with a name, relative to its root.
+fn search(f: Fixture, name: str, dir: str = "") -> Vec<str> needs { Rig } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list("${f.root}/$dir") ?? return out
+    for e in entries {
+        let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        if e.name == name { out.push(path.clone()) }
+        if e.kind is .Dir { for p in search(f, name, path) { out.push(p.clone()) } }
+    }
+    out
+}
+
+fn only(f: Fixture, name: str) -> str needs { Rig } fails { Miss } {
+    let all = search(f, name)
+    if all.len() != 1 { fail miss("expected one $name, found ${all.len()}") }
+    all[0].clone()
+}
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+fn until(f: Fixture, name: str) needs { Rig } fails { Miss } {
+    for _i in 0..500u64 {
+        if exists(f, name) { return }
+        pause(10)
+    }
+    fail miss("timed out waiting for $name")
+}
+
+struct Ran { code: u64, out: str, err: str }
+
+fn Ran.all(r: Ran) -> str { "${r.out}${r.err}" }
+
+fn capture(args: Vec<str>, cwd: str, env: Option<Vec<str>>, input: [u8], seconds: u64 = 10) -> Ran
+    needs { Rig } fails { Miss } {
+    let cmd = std.sys.argv_command(args)
+    cmd.cwd = cwd.clone()
+    cmd.env = env.clone()
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        // A program may exit before it reads its input.
+        child.write_all(input) ?? ()
+        let r = child.close()?
+        Ran { code: match r.status { .Code { code } => code.to_u64(), _ => 255 }, out: r.stdout, err: r.stderr }
+    } catch { std.sys.IoError { kind, path } => fail miss("${args[0]}: ${kind.message()} $path") }
+}
+
+fn system(args: Vec<str>) -> Ran needs { Rig } fails { Miss } { capture(args, "", .None, b"")? }
+
+fn Fixture.vars(f: Fixture) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in f.env { out.push("$k=$v") }
+    out
+}
+
+// Run Ben with piped input instead of a terminal.
+fn Fixture.pipe(f: Fixture, input: str, code: u64 = 0) -> Ran needs { Rig } fails { Miss } {
+    let r = capture(f.args, f.root, .Some(f.vars()), std.bytes.of_str(input))?
+    if r.code != code { fail miss("exit ${r.code} instead of $code\n${r.all()}") }
+    r
+}
+
+// A dead process can stay listed until its parent collects it, so check the
+// state instead of whether the PID still exists.
+fn alive(pid: str) -> bool needs { Rig } fails { Miss } {
+    let state = system(["/bin/ps", "-o", "stat=", "-p", pid.clone()])?.out.trim().clone()
+    !state.is_empty() && !state.starts_with("Z")
+}
+
+fn running(pids: Vec<str>) needs { Rig } fails { Miss } {
+    for pid in pids { if !alive(pid)? { fail miss("process $pid is gone") } }
+}
+
+fn reaped(pids: Vec<str>) needs { Rig } fails { Miss } {
+    // A descendant can take a moment longer than its parent to disappear.
+    for pid in pids {
+        for i in 0..100u64 {
+            if !alive(pid)? { break }
+            if i == 99 { fail miss("process $pid survived") }
+            pause(25)
+        }
+    }
+}
+
+// Ben in a private terminal. The emulator holds the visible screen, and
+// frame() returns raw output for tests of the escape sequences themselves.
+linear struct Chat {
+    child: pty.Pty,
+    screen: vt.Terminal,
+    ended: bool,
+    started: str,
+}
+
+// A shell stays behind after Ben exits, to show that the terminal was restored.
+fn open(f: Fixture, rows: u16, cols: u16) -> Chat needs { Rig } fails { Miss } {
+    let command = "/usr/bin/env -i"
+    for v in f.vars() { command.push(" ${sh_quote(v)}") }
+    for a in f.args { command.push(" ${sh_quote(a)}") }
+    let script = "PATH=/usr/bin:/bin; echo original-screen; state=$$(stty -g); $command; code=$$?; "
+    script.push("[ \"$$state\" = \"$$(stty -g)\" ] && echo \"exit-code $$code restored\" || echo \"exit-code $$code changed\"; read -r _")
+    let child = pty.Pty.spawn("/bin/sh", ["-c", script], pty.SpawnOptions {
+        cwd: f.root.clone(), env: .Clear([]), size: pty.WinSize.new(rows, cols),
+    }) catch { std.sys.IoError { kind, .. } => fail miss("cannot start a terminal: ${kind.message()}") }
+    Chat { child: move child, screen: vt.Terminal.new(rows.to_u64(), cols.to_u64()), ended: false, started: "" }
+}
+
+fn stop(move c: Chat) needs { Rig } {
+    let Chat { child, .. } = move c
+    let _ = child.kill_and_close()
+}
+
+fn Chat.keys(mut c: Chat, keys: str) needs { Rig } fails { Miss } {
+    if keys.is_empty() { return }
+    c.child.write_all(std.bytes.of_str(keys)) ?? fail miss("the terminal closed")
+}
+
+fn Chat.resize(mut c: Chat, rows: u16, cols: u16) needs { Rig } fails { Miss } {
+    // Resize the screen first, so no redraw arrives at the old size.
+    c.screen.resize(rows.to_u64(), cols.to_u64())
+    c.child.resize(pty.WinSize.new(rows, cols)) ?? fail miss("cannot resize")
+}
+
+// Output that arrived within a short time, which may be nothing.
+fn Chat.read(mut c: Chat, mut into: std.bytes.Bytes, ms: i64) -> bool needs { Rig } {
+    if c.ended { pause(ms); return false }
+    let start = into.len()
+    let _ = c.child.read_within(mut into, std.time.millis(ms)) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .TimedOut) { c.ended = true }
+            0u64
+        }
+    }
+    if into.len() == start { return false }
+    c.screen.feed(into.view_of()[start..])
+    true
+}
+
+fn Chat.view(c: Chat) -> str {
+    let rows: Vec<str> = []
+    for i in 0..c.screen.rows() { rows.push(c.screen.row_text(i).trim_end()) }
+    std.text.join(rows, "\n")
+}
+
+fn shows(view: str, present: Vec<str>, absent: Vec<str>) -> bool {
+    for w in present { if !view.contains(w) { return false } }
+    for w in absent { if view.contains(w) { return false } }
+    true
+}
+
+// Wait until the screen shows every phrase and none of the absent ones.
+fn Chat.wait(mut c: Chat, present: Vec<str>, absent: Vec<str> = []) -> str needs { Rig } fails { Miss } {
+    let deadline = std.perf.now_ns() + 10_000_000_000
+    loop {
+        // Judge a settled screen, never half a frame.
+        let buf = std.bytes.Bytes.new()
+        let more = c.read(mut buf, 20)
+        let late = std.perf.now_ns() > deadline
+        if more && !late { continue }
+        let view = c.view()
+        if shows(view, present, absent) { return view }
+        if late { fail miss("expected ${std.json.encode(present)} without ${std.json.encode(absent)} in\n$view") }
+    }
+}
+
+fn Chat.send(mut c: Chat, keys: str, present: Vec<str>, absent: Vec<str> = []) -> str needs { Rig } fails { Miss } {
+    c.keys(keys)?
+    c.wait(present, absent)?
+}
+
+// Send keys and return the raw output up to a marker.
+fn Chat.frame(mut c: Chat, keys: str, marker: str) -> str needs { Rig } fails { Miss } { c.collect(keys, marker, false)? }
+
+// The same, but the marker must follow a fresh editor. Each submission owns
+// one, so a banner or an echoed draft cannot satisfy a test.
+fn Chat.turn(mut c: Chat, keys: str, marker: str) -> str needs { Rig } fails { Miss } {
+    quiet(c.collect(keys, marker, true)?)?
+}
+
+priv fn Chat.collect(mut c: Chat, keys: str, marker: str, prompt: bool) -> str needs { Rig } fails { Miss } {
+    c.keys(keys)?
+    let deadline = std.perf.now_ns() + 8_000_000_000
+    let out = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(out.view_of())
+        let part = if prompt { after(text, EDITING) } else { text.clone() }
+        if part.contains(marker) { return text }
+        if std.perf.now_ns() > deadline {
+            fail miss("expected ${std.json.encode(marker)} after ${std.json.encode(keys)}, received ${std.json.encode(text)}")
+        }
+        let _ = c.read(mut out, 100)
+    }
+}
+
+// Busy turns also enable bracketed paste. Only the editor paints an input row
+// immediately afterwards. Ignore status rows erased between chunks.
+fn quiet(text: str) -> str fails { Miss } {
+    let out = strip(text, r"(?:\x1b\[\?2004h)?\r\n  [^\r\n]*(?:Working|Writing|Thinking) [^\r]+\r\n[^\r]*\r\x1b\[A\x1b\[J\x1b\[A(?:\x1b\[\d+C)?")?
+    if !out.contains(RESTORED) { return out }
+    "${before(out, RESTORED)}$RESTORED${after(out, RESTORED).replace(RESTORED, "")}"
+}
+
+// What a turn printed between leaving one editor and opening the next.
+fn body(turn: str) -> str { before(after(turn, RESTORED), EDITING) }
+
+// Fullscreen chat. Its tests check the rendered screen.
+fn full(f: Fixture) -> Chat needs { Rig } fails { Miss } { full_at(f, 35, 110)? }
+
+fn full_at(f: Fixture, rows: u16, cols: u16) -> Chat needs { Rig } fails { Miss } {
+    let c = open(f, rows, cols)?
+    errdefer stop(move c)
+    c.wait(["Ben", "Tasks - Settings - Help", if f.args.contains("--demo") { "fake" } else { MODEL }])?
+    c.full_modes()?
+    c
+}
+
+fn Chat.full_modes(c: Chat) fails { Miss } {
+    if !c.screen.is_alt_screen() || !c.screen.modes().bracketed_paste { fail miss("not in fullscreen mode") }
+}
+
+// Inline chat. Its tests check the protocol byte by byte.
+fn inline(f: Fixture) -> Chat needs { Rig } fails { Miss } {
+    let copy = Fixture { root: f.root.clone(), args: [f.args[0].clone(), "--inline"], env: f.env.clone() }
+    copy.flags(f.args[1..].to_vec())
+    let c = open(copy, 24, 100)?
+    errdefer stop(move c)
+    c.started = c.turn("", MODEL)?
+    c
+}
+
+fn Chat.quit(mut c: Chat, keys: str = "/q\r") needs { Rig } fails { Miss } {
+    c.keys(keys)?
+    c.wait(["exit-code 0 restored"])?
+    let m = c.screen.modes()
+    if c.screen.is_alt_screen() || m.bracketed_paste || !(m.mouse_tracking is .None) || !m.cursor_visible {
+        fail miss("Ben left terminal modes on: $m")
+    }
+}
+
+// The demo gets no account and no access to the user's commands.
+fn demo(color: bool = true) -> Fixture needs { Rig } fails { Miss } {
+    let root = folder()?
+    let env: Vec<(str, str)> = [("HOME", root.clone()), ("PATH", root.clone()), ("TERM", "xterm-256color")]
+    if !color { env.push(("NO_COLOR", "1")) }
+    let f = Fixture { root, args: [ben()?, "--demo"], env }
+    for name in ["curl", "blood"] { tool(f, name, "#!/bin/sh\necho invoked > invoked\nexit 1\n")? }
+    f
+}
+
+fn untouched(f: Fixture) needs { Rig } fails { Miss } {
+    if exists(f, "invoked") { fail miss("a real command ran") }
+    if exists(f, ".ben") { fail miss("Ben saved files") }
+}
+
+fn mouse(button: u64, x: u64, y: u64, release: bool = false) -> str {
+    "\x1b[<$button;$x;$y${if release { "m" } else { "M" }}"
+}
+
+fn click(x: u64, y: u64) -> str { "${mouse(0, x, y)}${mouse(0, x, y, true)}" }
+
+// The zero-based screen column where some text starts.
+fn column(row: str, text: str) -> u64 fails { Miss } {
+    let i = row.find(text) ?? fail miss("no $text in $row")
+    std.text.str_width(row[0..i])
+}

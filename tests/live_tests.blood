@@ -1,0 +1,716 @@
+namespace ben_tests
+
+// The active terminal against a scripted model. The model waits for signals,
+// so nothing depends on the terminal and model running at a relative speed.
+
+fn live_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--files"])?
+    f.writable()
+    f.system_path()
+    f.script("live")?
+    f
+}
+
+fn requests(f: Fixture) -> Vec<str> needs { Rig } fails { Miss } { lines(f, "requests.jsonl")? }
+
+fn contents(f: Fixture) -> Vec<str> needs { Rig } fails { Miss } {
+    let out: Vec<str> = []
+    for r in requests(f)? { out.push(dig(r, "content")?) }
+    out
+}
+
+fn release(f: Fixture) needs { Rig } fails { Miss } { put(f, "release", "")? }
+
+// The number of an output row, such as 07 for a printf pattern of %02d.
+fn numbered(name: str, from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..to + 1 { out.push("$name${two(i)}") }
+    out
+}
+
+test "completed output is dim until expanded" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture([])?
+        f.writable()
+        f.colored()
+        f.system_path()
+        let c = inline(f)?
+        defer stop(move c)
+        let panel = c.turn("!printf 'step-%d\\n' {1..4}\r", MODEL)?
+        has(plain(panel)?, "[1 line collapsed]")?
+        for i in 2..5u64 { like(panel, "\\x1b\\[2m(?:│ )?step-$i\\x1b\\[0m")? }
+        let expanded = c.turn("/expand\r", MODEL)?
+        has(plain(expanded)?, "│ step-1\r\n│ step-2\r\n│ step-3\r\n│ step-4")?
+        unlike(expanded, r"\x1b\[2m(?:│ )?step-")?
+        c.quit()?
+    }
+}
+
+test "edit history stays local across a supervised turn" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        put(f, "result.txt", "unsaved local draft")?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("allow\r", "Allow once?")?
+        c.turn("y\r", MODEL)?
+        same(text(f, "result.txt")?, "changed")?
+        let diff = c.turn("/diff\r", MODEL)?
+        has(diff, "-unsaved local draft")?
+        has(diff, "+changed")?
+        c.turn("/undo\r", MODEL)?
+        same(text(f, "result.txt")?, "unsaved local draft")?
+        c.turn("/redo\r", MODEL)?
+        same(text(f, "result.txt")?, "changed")?
+        assert requests(f)?.len() == 2
+        lacks(text(f, "requests.jsonl")?, "unsaved local draft")?
+        c.quit()?
+    }
+}
+
+test "Shift+Tab switches back to ask before a live write" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("pro\x1b[Z", "auto edits")?
+        like(c.frame("pose\r", "Esc stop")?, r"\r\n  auto edits +· +fixture-model · default · Working")?
+        until(f, "waiting")?
+        c.frame("\x1b[Z", "full")?
+        like(c.frame("\x1b[Z", "ask before changes")?, r"\r\n  ask before changes +· +fixture-model · default · Working")?
+        release(f)?
+        c.frame("", "Allow once?")?
+        c.turn("\r", "ask before changes")?
+        assert !exists(f, "result.txt")
+        has(contents(f)?[1], "Permission denied")?
+        c.quit()?
+    }
+}
+
+test "Shift+Tab enables auto approval without losing the follow-up" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("propose\r", "Esc stop")?
+        until(f, "waiting")?
+        c.frame("follow up\x1b[Z", "auto edits")?
+        release(f)?
+        lacks(c.turn("", "auto edits")?, "Allow once?")?
+        same(text(f, "result.txt")?, "changed")?
+        c.frame("\x1b[Z", "full")?
+        c.frame("\x1b[Z", "ask before changes")?
+        c.turn("\r", MODEL)?
+        let sent = contents(f)?
+        same(sent[sent.len() - 1], "follow up")?
+        c.quit()?
+    }
+}
+
+test "Shift+Tab does not answer a pending approval" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("allow\r", "Allow once?")?
+        has(c.frame("\x1b[Z", "auto edits")?, "Allow once?")?
+        c.turn("\r", "auto edits")?
+        assert !exists(f, "result.txt")
+        has(contents(f)?[1], "Permission denied")?
+        c.turn("allow\r", MODEL)?
+        same(text(f, "result.txt")?, "changed")?
+        c.quit()?
+    }
+}
+
+test "auto edits still ask for Bash and full only applies after answering" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("\x1b[Z", "auto edits")?
+        has(c.frame("edit and run\r", "Allow once?")?, "Bash command")?
+        same(text(f, "result.txt")?, "changed")?
+        has(c.frame("\x1b[Z", "full")?, "Allow once?")?
+        let refused = c.turn("\r", "full")?
+        has(refused, "Permission denied")?
+        lacks(plain(refused)?, "· bash$$")?
+        assert !exists(f, "greeting.txt")
+        has(contents(f)?[2], "Permission denied")?
+        let approved = plain(c.turn("preview\r", "full")?)?
+        has(approved, "· bash$$ echo first")?
+        has(approved, "│ first")?
+        lacks(approved, "› bash")?
+        lacks(approved, "ok ·")?
+        same(text(f, "greeting.txt")?, "last\n")?
+        c.quit()?
+    }
+}
+
+test "a read-only skill locks then restores the approval mode" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("\x1b[Z", "auto edits")?
+        c.frame("/review review fixture\r", "read only")?
+        until(f, "waiting")?
+        let frame = c.frame("draft\x1b[Z", "draft")?
+        has(frame, "read only")?
+        lacks(frame, "auto edits")?
+        release(f)?
+        c.turn("", "auto edits")?
+        c.turn("\x03", "auto edits")?
+        c.quit()?
+    }
+}
+
+test "command panels shrink after completion and keep each result" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("\x1b[Z", "auto edits")?
+        c.frame("\x1b[Z", "full")?
+        let running = c.frame("stages\r", "row-12")?
+        lacks(running, "Done")?
+        release(f)?
+        let turn = plain("$running${c.turn("", MODEL)?}")?
+        has(turn, "└─ Done in ")?
+        lacks(turn, "› bash")?
+        // A live panel follows ten rows. Once complete it keeps just three.
+        let panels = before(turn, "└─ Done in ").split("· bash$$ printf")
+        let n = panels.len()
+        assert n >= 3
+        has(panels[n - 2], "└─ Running…")?
+        for (i, count) in [(n - 2, 10u64), (n - 1, 3u64)] {
+            has(panels[i], "[${524 - count} lines collapsed]")?
+            let rows: Vec<str> = []
+            for line in panels[i].lines() { if line.trim().starts_with("│ ") { rows.push(line.trim()) } }
+            same_all(rows, numbered("│ row-", 13 - count, 12))?
+        }
+        has(panels[n - 1], "/expand 1")?
+        let second = after_last(after(turn, "└─ Done in "), "· bash$$ echo")
+        has(second, "│ stage-failed")?
+        has(second, "└─ Failed · Exit 7")?
+        lacks(second, "row-12")?
+        has(second, "Result received.")?
+        // The short failure must not replace the earlier collapsed output.
+        let expanded = c.turn("/expand\r", MODEL)?
+        times(expanded, "row-01", 1)?
+        lacks(expanded, "stage-failed")?
+        let sent = contents(f)?
+        assert sent.len() == 3
+        has(sent[1], "[truncated]")?
+        lacks(sent[1], "row-12")?
+        has(sent[2], "Exit 7")?
+        c.quit()?
+    }
+}
+
+test "verbose toggles inspection details without disabling commands" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        put(f, "note.txt", "private fixture text\n")?
+        let c = inline(f)?
+        defer stop(move c)
+        for value in ["on", "off"] {
+            c.turn("/verbose $value\r", MODEL)?
+            let read = plain(c.turn("Read @\"note.txt\"\r", MODEL)?)?
+            times(read, "private fixture text", if value == "on" { 1 } else { 0 })?
+            let panel = c.turn("!printf 'line-%d\\n' {1..4}\r", MODEL)?
+            has(panel, "[1 line collapsed]")?
+            has(plain(panel)?, "│ line-2\r\n│ line-3\r\n│ line-4")?
+            lacks(panel, "\x1b[2m")?
+        }
+        c.quit()?
+    }
+}
+
+test "verbose parallel panels show early results in request order" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/verbose on\r", MODEL)?
+        c.turn("/tools enable subagent\r", MODEL)?
+        // Match both panels in one redraw while the first worker is still gated.
+        let running = plain(c.frame("workers\r", "Done in ")?)?
+        until(f, "waiting")?
+        let quick = r"· subagent\$ quick job\r\n│ quick finding\r\n└─ Done in "
+        like(running, "· subagent\\$$ slow job\\r\\n└─ Running…[^\\r]*\\r\\n$quick")?
+        lacks(running, "slow finding")?
+        release(f)?
+        let done = plain(c.turn("", MODEL)?)?
+        like(done, "· subagent\\$$ slow job\\r\\n│ slow finding\\r\\n└─ Done in [^\\r]*\\r\\n$quick")?
+        has(done, "Joined slow finding then quick finding")?
+        c.quit()?
+    }
+}
+
+test "local Bash panels work without a provider or extra approval" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        let result = plain(c.turn("!for i in {1..11}; do echo item-$$i; done; printf 'last'; exit 3\r", MODEL)?)?
+        has(result, "· bash$$ for i")?
+        has(result, "[9 lines collapsed]")?
+        has(result, "│ item-10\r\n│ item-11\r\n│ last")?
+        has(result, "└─ Failed · Exit 3")?
+        lacks(result, "Allow once?")?
+        lacks(result, "item-1\r")?
+        times(result, "Exit 3", 1)?
+        assert !exists(f, "requests.jsonl")
+        c.quit()?
+    }
+}
+
+test "local code panels preserve approvals, store and edits" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/tools enable codemode\r", MODEL)?
+        c.frame("/code await tools.bash({command:\"echo first\"}); await tools.bash({command:\"echo second\"}); await tools.write({path:\"a\",content:\"changed\"}); store(\"name\",\"saved\"); return \"finished\"\r", "Allow once?")?
+        for word in ["first", "second"] {
+            let panel = plain(c.frame("y\r", "Allow once?")?)?
+            has(panel, "· bash$$ echo $word")?
+            has(panel, "│ $word")?
+            times(panel, "└─ Done in ", 1)?
+        }
+        has(c.turn("y\r", MODEL)?, "finished")?
+        same(text(f, "a")?, "changed")?
+        c.turn("/undo\r", MODEL)?
+        assert !exists(f, "a")
+        has(c.turn("/code return load(\"name\")\r", MODEL)?, "saved")?
+        assert !exists(f, "requests.jsonl")
+        c.quit()?
+    }
+}
+
+test "allowing a prompt spans code tools and resets before the next script" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/tools enable codemode\r", MODEL)?
+        c.frame("/code await tools.bash({command:\"echo first\"}); await tools.write({path:\"a\",content:\"changed\"}); return \"finished\"\r", "Allow once?")?
+        let result = plain(c.turn("a\r", MODEL)?)?
+        has(result, "Allowed all for this prompt")?
+        has(result, "finished")?
+        same(text(f, "a")?, "changed")?
+        c.frame("/code await tools.write({path:\"a\",content:\"next\"})\r", "Allow once?")?
+        c.turn("\r", MODEL)?
+        same(text(f, "a")?, "changed")?
+        c.quit()?
+    }
+}
+
+test "expand replays numbered panels across turns without rerunning" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/verbose on\r", MODEL)?
+        for (number, name) in [(1u64, "alpha"), (2u64, "beta")] {
+            let panel = c.turn("!printf '$name-%02d\\n' {1..13}; echo $name >> runs\r", MODEL)?
+            has(panel, "[10 lines collapsed]")?
+            has(panel, "/expand $number")?
+        }
+        let listing = c.turn("/expand list\r", MODEL)?
+        has(listing, "alpha-")?
+        has(listing, "beta-")?
+        let choices = c.frame("/expand ", "alpha-")?
+        has(choices, "/expand 2")?
+        has(choices, "13 lines")?
+        c.turn("\x03", MODEL)?
+        for (request, name) in [("/expand\r", "beta-"), ("/expand 1\r", "alpha-")] {
+            same_all(found(plain(c.turn(request, MODEL)?)?, r"(?:alpha|beta)-\d+")?, numbered(name, 1, 13))?
+        }
+        c.turn("/clear\r", MODEL)?
+        let empty = c.turn("/expand 1\r", MODEL)?
+        lacks(empty, "alpha-")?
+        has(empty, "No ")?
+        same(text(f, "runs")?, "alpha\nbeta\n")?
+        assert !exists(f, "requests.jsonl")
+        c.quit()?
+    }
+}
+
+test "expand retains early lines beyond scrollback and sanitizes controls" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/verbose on\r", MODEL)?
+        // 2,200 rows of 65 bytes exceed both the model and PgUp buffers.
+        c.turn("!printf '\\033[95mfirst-%s\\n' hidden; printf '%064d\\n' {1..2200}\r", MODEL)?
+        let expanded = c.turn("/expand\r", MODEL)?
+        times(expanded, "first-hidden", 1)?
+        lacks(expanded, "\x1b[95m")?
+        assert found(expanded, r"\d{64}")?.len() == 2200
+        assert !exists(f, "requests.jsonl")
+        c.quit()?
+    }
+}
+
+fn offer_expansion(mut c: Chat, mouse: bool) needs { Rig } fails { Miss } {
+    let prompt = c.turn("!printf 'report-%02d\\n' {1..13}; echo ran >> runs\r", if mouse { "\x1b[6n" } else { MODEL })?
+    has(prompt, "Ctrl+O")?
+    lacks(prompt, "\x1b[?1000h")?
+    if mouse {
+        // Reply to Ben's cursor query with the draft on row 21, deliberately
+        // away from the bottom of the screen.
+        let enabled = c.frame("\x1b[21;3R", "\x1b[?1000h")?
+        if !enabled.contains("\x1b[?1006h") { let _ = c.frame("", "\x1b[?1006h")? }
+    }
+}
+
+test "expand shortcut works without a cursor reply and preserves a draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        offer_expansion(mut c, false)?
+        c.frame("\x1b[200~my draft\nsecond line\x1b[201~", "second line")?
+        // Move to the start so the next insertion also checks caret restoration.
+        let expanded = c.frame("\x01\x0f", "report-01")?
+        if !after(expanded, "report-01").contains("second line") { expanded.push(c.frame("", "second line")?) }
+        has(expanded, "report-13")?
+        lacks(after(expanded, "report-13"), "Ctrl+O")?
+        assert !exists(f, "requests.jsonl")
+        let next = c.turn("\x0fcomplete \r", MODEL)?
+        lacks(next, "report-01")?
+        lacks(next, "Ctrl+O")?
+        same_all(contents(f)?, ["complete my draft\nsecond line"])?
+        same(text(f, "runs")?, "ran\n")?
+        c.quit()?
+    }
+}
+
+test "expand by mouse targets the prompt hint and transcript once each" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        // The hint is just below the prompt. The count, three output rows,
+        // footer and blank separator put the count six rows above the prompt.
+        for row in [22u64, 15u64] {
+            offer_expansion(mut c, true)?
+            let expanded = c.frame(click(6, row), "report-01")?
+            if !after(expanded, "report-01").contains(MODEL) { expanded.push(c.frame("", MODEL)?) }
+            same_all(found(expanded, r"report-\d+")?, numbered("report-", 1, 13))?
+            has(expanded, "\x1b[?1000l")?
+            has(expanded, "\x1b[?1006l")?
+        }
+        same(text(f, "runs")?, "ran\nran\n")?
+        assert !exists(f, "requests.jsonl")
+        c.quit()?
+    }
+}
+
+test "expand by mouse ignores other events and Esc releases capture" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/verbose on\r", MODEL)?
+        offer_expansion(mut c, true)?
+        // Release, wheel, drag, right button, unrelated text, empty space.
+        let ignored = "${mouse(0, 6, 22, true)}${mouse(64, 6, 22)}${mouse(32, 6, 22)}${mouse(2, 6, 22)}${mouse(0, 6, 10)}${mouse(0, 97, 22)}"
+        let frame = c.frame("$ignored\x1b", "\x1b[?1000l")?
+        frame.push(c.turn("${mouse(0, 6, 22)}\x0fdraft\r", MODEL)?)
+        has(frame, "\x1b[?1006l")?
+        lacks(frame, "report-01")?
+        same_all(contents(f)?, ["draft"])?
+        has(c.turn("/expand\r", MODEL)?, "report-01")?
+        c.quit()?
+    }
+}
+
+test "expand by mouse releases capture before the pager, editor or submission" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        tool(f, "vim", "#!/bin/sh\necho entered-editor\n")?
+        let c = inline(f)?
+        defer stop(move c)
+        c.turn("/verbose on\r", MODEL)?
+        for (key, boundary) in [("\x1b[5~", "\x1b[?1049h"), ("\x07", "entered-editor"), ("\r", RESTORED)] {
+            offer_expansion(mut c, true)?
+            let frame = c.frame(key, boundary)?
+            let first = before(frame, boundary)
+            let rest = after(frame, boundary)
+            has(first, "\x1b[?1000l")?
+            has(first, "\x1b[?1006l")?
+            if key == "\x1b[5~" { rest = c.frame("\x1b", "\x1b[?1049l")? }
+            if !rest.contains(MODEL) { c.frame("", MODEL)? }
+        }
+        c.quit()?
+    }
+}
+
+test "idle page up reopens collapsed output without changing the draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        has(c.turn("!for i in {1..60}; do echo task-$$i; done\r", MODEL)?, "[57 lines collapsed]")?
+        c.frame("my draft", "my draft")?
+        let latest = c.frame("\x1b[5~", "Esc prompt")?
+        has(latest, "task-60")?
+        lacks(latest, "task-1\r")?
+        has(c.frame("\x1b[H", "Esc prompt")?, "task-1\r")?
+        // A paste in the pager must not close it, edit or submit the draft.
+        c.frame("\x1b[200~qignore\r\x1b[201~\x1b", "\x1b[?1049l")?
+        c.turn(" intact\r", MODEL)?
+        same_all(contents(f)?, ["my draft intact"])?
+        c.quit()?
+    }
+}
+
+test "progress animation and scrollable command output" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        lacks(plain(c.frame("watch\r", "Allow once?")?)?, "└─ Running")?
+        let frame = c.frame("y\r", "end-of-preview\r")?
+        has(frame, "PgUp output")?
+        lacks(frame, "\x1b[95m")?
+        let page = c.frame("\x1b[5~", "PgUp/PgDn")?
+        has(page, "output-55")?
+        lacks(page, "\x1b[95m")?
+        lacks(page, "output-1\r")?
+        let older = c.frame("\x1b[5~", "PgUp/PgDn")?
+        has(older, "output-30")?
+        lacks(older, "output-55")?
+        has(c.frame("\x1b[H", "PgUp/PgDn")?, "output-1\r")?
+        has(c.frame("\x1b[F", "PgUp/PgDn")?, "output-55")?
+        c.frame("\x1b", "\x1b[?1049l")?
+        release(f)?
+        c.turn("", MODEL)?
+        assert requests(f)?.len() == 2
+        c.quit()?
+    }
+}
+
+test "queue prompts and preserve the unsubmitted draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("first\r", "Esc stop")?
+        until(f, "waiting")?
+        c.frame("\x1b[5~", "PgUp/PgDn")?
+        // Escape exits scrollback first.
+        c.frame("\x1b", "\x1b[?1049l")?
+        c.frame("second\rthird\rdraft", "draft")?
+        release(f)?
+        has(c.turn("", "draft")?, "Received third.")?
+        c.turn(" completed\r", MODEL)?
+        same_all(contents(f)?, ["first", "second", "third", "draft completed"])?
+        c.quit()?
+    }
+}
+
+test "Escape during a model call clears the queue and keeps the chat alive" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("stall\r", "Esc stop")?
+        until(f, "waiting")?
+        c.frame("drop me\r", "1 queued")?
+        has(c.turn("\x1b", MODEL)?, "Interrupted")?
+        c.turn("continue\r", MODEL)?
+        same_all(contents(f)?, ["stall", "continue"])?
+        c.quit()?
+    }
+}
+
+test "a file reference reaches the provider before its content is read" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        put(f, "example notes.md", "only visible after read\n")?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("Read @xmplnt\t", "@\"example notes.md\"")?
+        c.turn("\r", MODEL)?
+        let first = text(f, "initial-request.json")?
+        lacks(first, "only visible after read")?
+        has(dig(first, "messages.0.content")?, "@path")?
+        let sent = requests(f)?
+        assert sent.len() == 2
+        same(dig(sent[0], "content")?, "Read @\"example notes.md\"")?
+        same(dig(sent[1], "role")?, "tool")?
+        has(dig(sent[1], "content")?, "only visible after read")?
+        c.quit()?
+    }
+}
+
+test "an open picker survives an approval and the return to idle" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        put(f, "checklist.md", "")?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("propose\r", "Esc stop")?
+        until(f, "waiting")?
+        c.frame("Check @cklst", "checklist.md")?
+        release(f)?
+        c.frame("", "Allow once?")?
+        // Enter belongs to the approval prompt while the file menu is hidden.
+        c.turn("\r", "checklist.md")?
+        assert !exists(f, "result.txt")
+        has(contents(f)?[1], "Permission denied")?
+        c.frame("\t", "Check @checklist.md ")?
+        c.turn("\x03", MODEL)?
+        c.quit()?
+    }
+}
+
+test "Escape during Bash restores the editor" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("long task\r", "Allow once?")?
+        c.frame("y\r", "Running…")?
+        until(f, "running")?
+        let cancelled = plain(c.turn("\x1b", MODEL)?)?
+        has(cancelled, "└─ Interrupted")?
+        lacks(cancelled, "└─ Done")?
+        c.turn("continue\r", MODEL)?
+        let sent = contents(f)?
+        same(sent[sent.len() - 1], "continue")?
+        assert !alive(text(f, "running")?.trim())?
+        c.quit()?
+    }
+}
+
+test "a command preview preserves lines and Enter denies" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        let frame = c.frame("preview\r", "[y/N]")?
+        let preview = after(frame, "Bash command")
+        like(preview, r"echo first.*\n.*check this.*\n.*echo last > greeting\.txt")?
+        lacks(frame, "\x1b[95m")?
+        has(preview, "Allow once?")?
+        c.turn("\r", MODEL)?
+        has(contents(f)?[1], "Permission denied")?
+        assert !exists(f, "greeting.txt")
+        c.quit()?
+    }
+}
+
+test "a write preview separates path and contents" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        let frame = c.frame("allow\r", "Allow once?")?
+        like(after(frame, "Write file"), r"result\.txt[^\n]*\n[\s\S]*changed")?
+        lacks(frame, "\"content\":")?
+        c.turn("n\r", MODEL)?
+        assert !exists(f, "result.txt")
+        c.quit()?
+    }
+}
+
+test "a queued y and a bracketed paste cannot grant approval" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("propose\r", "Esc stop")?
+        until(f, "waiting")?
+        c.frame("y\r", "1 queued")?
+        release(f)?
+        c.frame("", "Allow once?")?
+        lacks(c.turn("\x1b[200~yes\r\x1b[Z\x1b[201~\r", "ask before changes")?, "auto edits")?
+        assert !exists(f, "result.txt")
+        let sent = contents(f)?
+        has(sent[1], "Permission denied")?
+        same(sent[sent.len() - 1], "y")?
+        c.quit()?
+    }
+}
+
+test "an explicit approval applies once" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = live_fixture()?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("allow\r", "Allow once?")?
+        c.frame("yes", "Enter  Allow")?
+        has(c.turn("\r", MODEL)?, "Allowed once")?
+        same(text(f, "result.txt")?, "changed")?
+        c.frame("allow\r", "Allow once?")?
+        c.frame("n\r", "tok/s")?
+        let sent = contents(f)?
+        has(sent[sent.len() - 1], "Permission denied")?
+        c.quit()?
+    }
+}
+
+// ChatGPT summary panels, from a stream that waits partway through.
+fn thinking_fixture(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture([])?
+    f.args = [ben()?, "--no-config", "--no-session", "--provider", "chatgpt", "-m", MODEL]
+    f.flags(args)
+    f.colored()
+    private_auth(f, r#"{"active":1,"accounts":[{"client_id":"fixture","subject":"fixture","access_token":"fixture","scope":"chatgpt.tokens.use.direct","expires_at":4102444800}]}"#)?
+    f.script("thinking")?
+    f
+}
+
+test "a thinking summary collapses without hiding or repeating the answer" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = thinking_fixture([])?
+        let c = inline(f)?
+        defer stop(move c)
+        let running = c.frame("inspect\r", "progress-12")?
+        has(running, "Thinking")?
+        has(running, "[2 lines collapsed]")?
+        has(running, "progress-03")?
+        lacks(running, "progress-02")?
+        release(f)?
+        let done = c.turn("", MODEL)?
+        let tail = after(done, "[9 lines collapsed]")
+        has(tail, "FixtureDone.")?
+        same_all(found(tail, r"progress-\d+")?, numbered("progress-", 10, 12))?
+        has(tail, "\x1b[2mprogress-12\x1b[0m")?
+        // The dim style ends before the answer starts.
+        lacks(after_last(before(tail, "FixtureDone."), "\x1b[0m"), "\x1b[2m")?
+        let expanded = c.frame("\x0f", MODEL)?
+        same_all(found(expanded, r"progress-\d+")?, numbered("progress-", 1, 12))?
+        let all = "$running$done$expanded"
+        lacks(all, "private-")?
+        times(all, "FixtureDone.", 1)?
+        let sent = requests(f)?
+        assert sent.len() == 1
+        same(dig(sent[0], "reasoning.summary")?, "auto")?
+        c.quit()?
+    }
+}
+
+test "a rejected summary retries without changing the effort" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = thinking_fixture(["--effort", "medium"])?
+        let c = inline(f)?
+        defer stop(move c)
+        let reply = c.turn("unsupported\r", MODEL)?
+        times(reply, "Fallback.", 1)?
+        for word in ["HTTP 400", "Thinking", "Ctrl+O"] { lacks(reply, word)? }
+        let sent = requests(f)?
+        assert sent.len() == 2
+        same(dig(sent[0], "reasoning.summary")?, "auto")?
+        same(dig(sent[1], "reasoning.effort")?, "medium")?
+        // Nothing else changed between the two requests.
+        same(sent[0].replace("\"summary\":\"auto\",", "").replace(",\"summary\":\"auto\"", ""), sent[1])?
+        c.quit()?
+    }
+}

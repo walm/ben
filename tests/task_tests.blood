@@ -1,0 +1,758 @@
+namespace ben_tests
+
+// Background tasks, Ctrl+B, agent-started jobs and /restart. The scripts wait
+// for files, and their output never appears in the echoed command.
+
+// Only an open prompt shows the reply speed. Opening it discards unread keys,
+// so a test must see this before it types after a turn.
+const IDLE: str = "tok/s"
+
+const WATCH: str = "/bin/sleep 20 &\necho \"$$$$ $$!\" >> \"$$1.pids\"\necho \"$$1 online\"\nwait\n"
+
+fn task_fixture(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--no-session"])?
+    f.flags(args)
+    f.writable()
+    f.system_path()
+    f.answers(["Foreground replied."])?
+    f
+}
+
+// Wait inside a shell script for a file, for at most ten seconds.
+fn wait_for(name: str) -> str { "for i in {1..500}; do [ -f $name ] && break; /bin/sleep .02; done\n" }
+
+fn pids(f: Fixture, name: str) -> Vec<str> needs { Rig } fails { Miss } {
+    let list = text(f, "$name.pids")?.trim().split(" ")
+    if list.len() != 2 { fail miss("expected two processes, found $list") }
+    list
+}
+
+test "piped input cannot leave unmanaged jobs" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = task_fixture(["--yes"])?
+        has(f.pipe("/bg echo unexpected > invoked\n/q\n")?.all(), "fullscreen")?
+        assert !exists(f, "invoked")
+    }
+}
+
+test "Ctrl+X stops only the selected process group and quit stops the rest" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = task_fixture([])?
+        put(f, "watch", WATCH)?
+        let c = full(f)?
+        defer stop(move c)
+        for name in ["alpha", "beta"] { c.send("/bg bash watch $name\r", ["$name online", "Ctrl+X stop"])? }
+        let alpha = pids(f, "alpha")?
+        let beta = pids(f, "beta")?
+        c.send("draft\x1b[A", ["draft", "alpha online"], ["beta online"])?
+        c.send("\x18", ["Stopped", "draft", "alpha online"])?
+        reaped(alpha)?
+        running(beta)?
+        c.quit("\x15/q\r")?
+        reaped(beta)?
+    }
+}
+
+test "live output while editing and submitting a prompt" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = task_fixture([])?
+        put(f, "log", "echo 'begin stdout'\n${wait_for("release")}echo 'next stderr' >&2\n${wait_for("finish")}echo 'end stdout'\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/bg bash log\r", ["begin stdout", "Ctrl+X"])?
+        c.send("my followup", ["my followup"])?
+        release(f)?
+        c.wait(["my followup", "next stderr"])?
+        c.send("\r", ["Foreground replied.", IDLE])?
+        put(f, "finish", "")?
+        c.wait(["Foreground replied.", "Done in", "end stdout"])?
+        c.quit()?
+    }
+}
+
+test "a failed task keeps its sanitized output" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = task_fixture([])?
+        put(f, "fail", "printf '\\033[2Jfailed-check\\n' >&2\nexit 7\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/bg bash fail\r", ["Exit 7", "\u{fffd}[2Jfailed-check"])?
+        c.send("\x14", [IDLE], ["failed-check"])?
+        c.send("\x14", ["failed-check", "Exit 7"])?
+        c.quit()?
+    }
+}
+
+test "a noisy task keeps draining while help owns the screen" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = task_fixture([])?
+        // More than a pipe buffer or the foreground Bash output limit.
+        put(f, "noisy", "echo 'ready for help'\n${wait_for("release")}printf '%0256d\\n' {1..5000}\necho 'final report'\n: > produced\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/bg bash noisy\r", ["ready for help"])?
+        c.send("/h\r", ["Ben help"])?
+        release(f)?
+        until(f, "produced")?
+        c.send("q", ["final report", "Done in"], ["Ben help"])?
+        let up = ""
+        for _i in 0..24u64 { up.push("\x1b[5~") }
+        c.send(up, ["earlier output omitted"], ["ready for help", "final report"])?
+        c.quit()?
+    }
+}
+
+test "read-only, demo and hooks block background Bash" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let locked = task_fixture([])?
+        locked.flags(["--read-only"])
+        for (f, reason) in [(locked, "Shell disabled in read-only mode."), (demo()?, "Unavailable in demo mode"),
+            (task_fixture(["--pre-bash-hook", "/usr/bin/false"])?, "hook")] {
+            let c = full(f)?
+            defer stop(move c)
+            c.send("/bg echo unexpected > invoked\r", [reason.clone()])?
+            c.quit()?
+            assert !exists(f, "invoked")
+        }
+        let f = task_fixture([])?
+        f.flags(["--read-only"])
+        let c = full(f)?
+        defer stop(move c)
+        c.send("!echo unexpected > invoked\r", ["Shell disabled in read-only mode."])?
+        c.quit()?
+        assert !exists(f, "invoked")
+    }
+}
+
+test "floating help scrolls and leaves no transcript entry" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = full(demo(false)?)?
+        defer stop(move c)
+        let start = c.send("chat\r", ["Offline preview", IDLE])?
+        c.send("/help\r", ["Ben help", "Esc close", "/help"])?
+        c.send("\x1b[F", ["Ben help", "Shortcuts", "Ctrl+X"])?
+        same(c.send("\x1b", ["Offline preview", IDLE], ["Ben help", "Shortcuts"])?, start)?
+        c.send("/h\r", ["Ben help"])?
+        c.resize(14, 54)?
+        c.wait(["Ben help", "Esc close"])?
+        c.send("q", ["fake"], ["Ben help", "Shortcuts"])?
+        c.quit()?
+    }
+}
+
+// Ctrl+B hands a running foreground command to Tasks. The hook, the model and
+// the command each log every run, so a second run cannot hide.
+fn promote_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--no-session", "--code-mode"])?
+    f.writable()
+    f.system_path()
+    f.answers(["Chat replied."])?
+    f.set("EDITOR", "${f.root}/editor")
+    f.flags(["--pre-bash-hook", "${f.root}/before"])
+    tool(f, "before", "#!/bin/sh\ncat >> hooks\necho >> hooks\n")?
+    tool(f, "curl", text(f, "curl")?.replace("#!/bin/sh\n", "#!/bin/sh\necho call >> provider\n"))?
+    put(f, "report", "echo \"$$$$\" >> launches\necho \"started pid $$$$\"\n${wait_for("release")}echo \"finished pid $$$$\" >&2\nexit 7\n")?
+    put(f, "watch", WATCH)?
+    f
+}
+
+fn Chat.watch(mut c: Chat, f: Fixture, name: str) -> Vec<str> needs { Rig } fails { Miss } {
+    c.send("!bash watch $name\r", ["$name online", "Ctrl+B"])?
+    pids(f, name)?
+}
+
+test "moving a command keeps its process, output and draft without replaying the hook" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("!bash report\r", ["started pid", "Ctrl+B"])?
+        let pid = text(f, "launches")?.trim().clone()
+        let rows = c.send("my followup\x02", ["my followup", IDLE, "Ctrl+X", "started pid $pid"])?.split("\n")
+        // Check the sidebar itself, not just a copy left in the transcript.
+        let edge = std.text.str_width(rows[1][0..std.text.rfind(rows[1], "Tasks") ?? fail miss("no sidebar")])
+        let inside = false
+        for row in rows {
+            let i = std.text.rfind(row, "started pid $pid") ?? continue
+            if std.text.str_width(row[0..i]) >= edge { inside = true }
+        }
+        if !inside { fail miss("the sidebar does not show the command in\n${c.view()}") }
+        running([pid.clone()])?
+        c.send("\r", ["❯ You", "my followup", "Chat replied.", "Ctrl+X", IDLE])?
+        release(f)?
+        c.wait(["Exit 7", "finished pid $pid", IDLE])?
+        reaped([pid.clone()])?
+        c.quit()?
+        same(text(f, "launches")?, "$pid\n")?
+        same(text(f, "hooks")?.trim(), "bash report")?
+        same(text(f, "provider")?, "call\n")?
+    }
+}
+
+test "a queued prompt runs while the moved command is alive, and quit stops it" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        let jobs = c.watch(f, "queued")?
+        c.send("handle this\rnext draft\x02", ["❯ You", "handle this", "Chat replied.", IDLE, "next draft", "Ctrl+X", "queued online"])?
+        running(jobs)?
+        c.quit("\x15/q\r")?
+        reaped(jobs)?
+    }
+}
+
+test "stop the selected moved process group" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        let jobs = c.watch(f, "stop")?
+        c.send("\x02", ["stop online", "Ctrl+X stop", IDLE], ["Ctrl+B"])?
+        c.send("\x18", ["Stopped", IDLE])?
+        reaped(jobs)?
+        c.quit()?
+        assert !exists(f, "provider")
+    }
+}
+
+test "the external editor keeps draining and returns to a live command" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        tool(f, "editor", "#!/bin/sh\n: > release\nfor i in $$(seq 1 1000); do\n  if [ -f produced ]; then echo 'edited draft' > \"$$1\"; exit 0; fi\n  sleep .01\ndone\nexit 1\n")?
+        put(f, "writer", "echo waiting\n${wait_for("release")}printf '%0256d\\n' {1..1000}\necho drained\n: > produced\n${wait_for("finish")}echo finished\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("!bash writer\r", ["Ctrl+B", "waiting"])?
+        c.send("\x07", ["edited draft", "Ctrl+B", "drained"])?
+        c.send("\x02", ["edited draft", "Ctrl+X", "drained"])?
+        put(f, "finish", "")?
+        c.wait(["edited draft", "Done in", "finished"])?
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "the foreground output limit is lifted only after the move" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        // Each run has its own words, so an old panel cannot satisfy a wait.
+        put(f, "noisy", "echo \"$$1-ready\"\n${wait_for("release-$$1")}printf '%0256d\\n' {1..5000}\necho \"$$1-complete\"\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("!bash noisy first\r", ["first-ready", "Ctrl+B"])?
+        put(f, "release-first", "")?
+        c.wait(["Bash stopped after 1 MiB.", IDLE], ["Ctrl+B", "first-complete"])?
+        c.send("!bash noisy second\r", ["second-ready", "Ctrl+B"])?
+        c.send("\x02", ["Ctrl+X", IDLE], ["Ctrl+B"])?
+        put(f, "release-second", "")?
+        c.wait(["Done in", "second-complete"])?
+        c.quit()?
+    }
+}
+
+test "a pasted Ctrl+B does not detach and Ctrl+C still interrupts" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        // Idle input must not affect the next foreground job.
+        c.keys("\x02")?
+        let jobs = c.watch(f, "cancel")?
+        c.send("\x1b[200~\x02draft\x1b[201~", ["draft", "Ctrl+B"], ["Ctrl+X"])?
+        c.send("\x03", ["Interrupted", IDLE], ["Ctrl+X"])?
+        reaped(jobs)?
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "Ctrl+B cannot grant or preselect a code mode approval" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/code await tools.bash({command:\"bash report\"})\r", ["Allow? [y/a/N]", "bash report"])?
+        c.send("\x02\r", ["Denied", "Script failed"])?
+        assert !exists(f, "launches") && !exists(f, "hooks")
+        c.quit()?
+    }
+}
+
+test "code mode Bash stays local after the move" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/code await tools.bash({command:\"bash report\"}); return \"Script \" + \"done\"\r", ["Allow? [y/a/N]"])?
+        c.send("\x02y\r", ["started pid", "Ctrl+B"], ["Ctrl+X"])?
+        c.send("\x02", ["Ctrl+X", IDLE, "Script done"])?
+        release(f)?
+        c.wait(["Exit 7", "finished pid", IDLE])?
+        c.quit()?
+        assert !exists(f, "provider")
+        same(text(f, "hooks")?.trim(), "bash report")?
+    }
+}
+
+test "a full task list leaves the command running in the foreground" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = promote_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        let jobs: Vec<str> = []
+        for i in 0..8u64 {
+            c.send("/bg bash watch job$i\r", ["job$i online", "Ctrl+X"])?
+            for p in pids(f, "job$i")? { jobs.push(p.clone()) }
+        }
+        c.send("\x14", ["8 running"], ["Esc close tasks"])?
+        c.send("!bash report\r", ["started pid", "Running…"])?
+        c.send("\x02", ["Eight tasks are running.", "started pid", "$MODEL · default"], [IDLE])?
+        release(f)?
+        c.wait(["Exit 7", "finished pid", IDLE])?
+        c.quit()?
+        reaped(jobs)?
+    }
+}
+
+// Jobs the model starts, and what it learns about them.
+fn agent_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let f = task_fixture([])?
+    f.script("agent")?
+    let job = "echo started >> started\n"
+    // Split the UTF-8 bytes of a check mark across the handoff.
+    job.push("printf 'fixture-stdout\\n\\342\\234'\n${wait_for("release")}[ -f release ] || exit 91\nprintf '\\223\\n'\n")
+    // The first marker must survive beyond the 8 KiB sidebar preview.
+    job.push("printf '%01024d\\n' {1..10}\nprintf '\\033[95mfixture-stderr\\n' >&2\n")
+    put(f, "job.sh", job)?
+    f
+}
+
+fn Chat.propose(mut c: Chat, f: Fixture) needs { Rig } fails { Miss } {
+    c.send("launch job\r", ["Background Bash", "bash job.sh", "Allow? [y/a/N]"])?
+    assert !exists(f, "started")
+}
+
+// Ask for the job in the foreground and answer the approval.
+fn Chat.foreground(mut c: Chat, f: Fixture, answer: str) needs { Rig } fails { Miss } {
+    c.send("run in foreground\r", ["Bash command", "bash job.sh", "Allow? [y/a/N]"])?
+    assert !exists(f, "started")
+    let _ = c.send("$answer\r", ["fixture-stdout"])?
+}
+
+fn said_last(request: str) -> str fails { Miss } { dig(request, "messages.-1.content")? }
+
+fn is_result(request: str, tool: str) fails { Miss } {
+    same(dig(request, "messages.-1.role")?, "tool")?
+    same(dig(request, "messages.-1.tool_call_id")?, tool)?
+}
+
+fn parameters(request: str, tool: str) -> str fails { Miss } {
+    let names = each(request, "tools", "function.name")?
+    for i in 0..names.len() { if names[i] == tool { return dig(request, "tools.$i.function.parameters")? } }
+    fail miss("no tool $tool")
+}
+
+fn sent(f: Fixture, want: u64) -> Vec<str> needs { Rig } fails { Miss } {
+    let list = requests(f)?
+    if list.len() != want { fail miss("${list.len()} requests instead of $want") }
+    list
+}
+
+test "help stays open as the foreground command and turn finish" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "y")?
+        c.send("unfinished draft\x1bOP", ["Ben help", "Esc close"])?
+        c.send("\x1b[F", ["Ben help", "Shortcuts", "Ctrl+R"])?
+        release(f)?
+        c.wait(["Ben help", "Shortcuts", IDLE])?
+        sent(f, 2)?
+        c.send("\x1bOP", ["Foreground complete.", "unfinished draft"], ["Ben help"])?
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "an approval displaces live help without consuming help input" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "y")?
+        c.send("check again\x12\x1bOP", ["Ben help"])?
+        c.keys("y")?
+        release(f)?
+        c.wait(["Allow? [y/a/N]", "should-not-run"], ["Ben help"])?
+        c.send("\x1bOP\r", ["Launch declined.", IDLE])?
+        assert !exists(f, "unexpected")
+        c.quit()?
+    }
+}
+
+test "a steering message follows the tool batch and precedes the queue" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "y")?
+        c.send("chat while running\ruse the new plan\x12draft\x10", ["Queue", "use the new plan", "chat while running", "draft", "Steer"])?
+        sent(f, 1)?
+        c.send("\x1b", ["fixture-stdout", "draft"], ["use the new plan"])?
+        release(f)?
+        c.wait(["Still available.", "draft", IDLE])?
+        let all = sent(f, 3)?
+        let steered = all[1].clone()
+        same(dig(steered, "messages.-2.role")?, "tool")?
+        assert size(steered, "messages.-1")? == 2
+        same(dig(steered, "messages.-1.role")?, "user")?
+        same(said_last(steered)?, "use the new plan")?
+        lacks(steered, "chat while running")?
+        same(said_last(all[2])?, "chat while running")?
+        // The first message is Ben's own prompt.
+        let said = each(all[2], "messages", "content")?
+        for i in 1..said.len() { lacks(said[i], "draft")? }
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "an empty draft steers the last queued message and the queue can pick another" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "y")?
+        let hint = "Ctrl+R to send last queued now"
+        c.send("chat while running\rsecond\rlast\r", [hint.clone(), "3 queued"])?
+        c.send("\x12draft", ["1 steering", "draft"], [hint.clone()])?
+        c.send("\x10\x1b[B\x1b[B", ["› Later  second", "Enter", "draft"])?
+        c.send("\r", ["› Steer  second", "Steer  last", "Later  chat while running", "draft"])?
+        release(f)?
+        c.wait(["Still available.", "draft", IDLE])?
+        let all = sent(f, 3)?
+        same(dig(all[1], "messages.-3.role")?, "tool")?
+        same(dig(all[1], "messages.-2.content")?, "last")?
+        same(said_last(all[1])?, "second")?
+        same(said_last(all[2])?, "chat while running")?
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "a promoted follow-up goes first if the request finishes without tools" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("wait then finish\r", ["Esc stop"])?
+        c.send("chat while running\rremove me\rpriority\rkeep draft\x10", ["Queue", "Later  priority", "remove me", "keep draft"])?
+        c.send("\x1b[B\x18\x12", ["Steer  priority", "Later  chat while running"], ["remove me"])?
+        release(f)?
+        c.wait(["Still available.", "keep draft", IDLE])?
+        let order: Vec<str> = []
+        for r in requests(f)? { order.push(said_last(r)?) }
+        same_all(order, ["wait then finish", "priority", "chat while running"])?
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "steering ends a temporary approval and never approves a request" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "a")?
+        c.send("check again\x12y", ["1 steering"])?
+        release(f)?
+        c.wait(["Allow? [y/a/N]", "should-not-run"])?
+        c.send("\x12\x10\r", ["Launch declined.", IDLE])?
+        assert !exists(f, "unexpected")
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "completion wakes the agent without disclosing logs or consuming the draft" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.propose(f)?
+        // This response must be possible before the job has finished.
+        c.send("y\r", ["Launch accepted.", "fixture-stdout", IDLE])?
+        let first = sent(f, 2)?
+        let bash_tool = parameters(first[0], "bash")?
+        same(dig(bash_tool, "properties.background.type")?, "boolean")?
+        lacks(dig(bash_tool, "required")?, "background")?
+        is_result(first[1], "bash")?
+        has(said_last(first[1])?, "Background task #1")?
+
+        c.send("unfinished draft", ["unfinished draft"])?
+        release(f)?
+        c.wait(["Log request received.", "unfinished draft", IDLE])?
+        let all = sent(f, 4)?
+        has(said_last(all[2])?, "Background task #1 finished")?
+        same(dig(parameters(all[2], "task_output")?, "properties.id.type")?, "integer")?
+        is_result(all[3], "task_output")?
+        let log = said_last(all[3])?
+        assert log.len() > 8192
+        lacks(log, "\x1b")?
+        for r in all { lacks(r, "unfinished draft")? }
+        for marker in ["fixture-stdout", "fixture-stderr"] {
+            has(log, marker)?
+            for r in all[0..3].to_vec() { lacks(r, marker)? }
+        }
+        c.quit("\x15/q\r")?
+    }
+}
+
+test "a denial never starts background Bash" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.propose(f)?
+        c.send("\r", ["Launch declined.", IDLE])?
+        c.quit()?
+        assert !exists(f, "started")
+        has(said_last(requests(f)?[1])?, "Permission denied")?
+    }
+}
+
+test "moved foreground Bash keeps running and notifies the agent once" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "y")?
+        c.wait(["Ctrl+B"])?
+        sent(f, 1)?
+        // Ctrl+B must return a task ID to the agent without submitting the
+        // partly written draft.
+        c.send("chat while running\x02", ["Launch accepted.", "chat while running", "Ctrl+X", IDLE])?
+        let launch = sent(f, 2)?[1].clone()
+        is_result(launch, "bash")?
+        has(said_last(launch)?, "Background task #1")?
+        c.send("\r", ["Still available.", "Ctrl+X", IDLE])?
+        c.send("draft during completion", ["draft during completion"])?
+        release(f)?
+        c.wait(["Log request received.", "draft during completion", IDLE])?
+        c.quit("\x15/q\r")?
+        same(text(f, "started")?, "started\n")?
+        let all = sent(f, 5)?
+        same(said_last(all[2])?, "chat while running")?
+        for r in all { lacks(r, "draft during completion")? }
+        has(said_last(all[3])?, "Background task #1 finished")?
+        is_result(all[4], "task_output")?
+        let log = said_last(all[4])?
+        has(log, "fixture-stdout\n✓\n")?
+        for marker in ["fixture-stdout", "fixture-stderr"] {
+            times(log, marker, 1)?
+            for r in all[0..4].to_vec() { lacks(r, marker)? }
+        }
+    }
+}
+
+test "Ctrl+B cannot approve a pending foreground command" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("run in foreground\r", ["Bash command", "bash job.sh", "Allow? [y/a/N]"])?
+        c.send("\x02\r", ["Launch declined.", IDLE])?
+        c.quit()?
+        assert !exists(f, "started")
+        has(said_last(requests(f)?[1])?, "Permission denied")?
+    }
+}
+
+test "foreground agent Bash returns its output directly without Ctrl+B" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.foreground(f, "y")?
+        release(f)?
+        let view = c.wait(["Foreground complete.", IDLE], ["Ctrl+B", "Background task #1"])?
+        for (answer, count) in [("Running the check.", 25u64), ("Foreground complete.", 50u64)] {
+            times(view, answer, 1)?
+            like(after(view, answer), "^\\n  ⧉  \\d\\d:\\d\\d  ·  Done in \\S+  ·  $count tokens")?
+        }
+        c.quit()?
+        let finished = sent(f, 2)?[1].clone()
+        // Local notes about a message never reach the provider.
+        for message in each(finished, "messages", "")? {
+            for key in ["timestamp", "elapsed_ms", "turn_tokens", "original_prompt"] {
+                lacks(message, "\"$key\":")?
+            }
+        }
+        is_result(finished, "bash")?
+        for marker in ["fixture-stdout", "fixture-stderr"] { has(said_last(finished)?, marker)? }
+    }
+}
+
+test "a stop notifies the agent and keeps the partial log without a second run" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.propose(f)?
+        c.send("a\r", ["Launch accepted.", "fixture-stdout", "Ctrl+X", IDLE])?
+        c.send("\x18", ["Stopped", "Log request received.", IDLE])?
+        let all = sent(f, 4)?
+        has(said_last(all[2])?, "Stopped")?
+        lacks(all[2], "fixture-stdout")?
+        is_result(all[3], "task_output")?
+        let log = said_last(all[3])?
+        has(log, "Stopped")?
+        has(log, "fixture-stdout")?
+        lacks(log, "fixture-stderr")?
+        c.quit()?
+        same(text(f, "started")?, "started\n")?
+    }
+}
+
+test "task output cannot read a job the user started" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = agent_fixture()?
+        put(f, "private.sh", "echo private-local-output\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/bg bash private.sh\r", ["private-local-output", "Done in"])?
+        c.send("read local job\r", ["Log request received.", IDLE])?
+        let all = sent(f, 2)?
+        for r in all { lacks(r, "private-local-output")? }
+        is_result(all[1], "task_output")?
+        has(said_last(all[1])?, "No agent background task")?
+        c.quit()?
+    }
+}
+
+// /restart replaces the running program inside the same terminal.
+fn restart_fixture(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--no-stream"])?
+    f.flags(args)
+    f.answers(["Fixture answered."])?
+    tool(f, "curl", text(f, "curl")?.replace("#!/bin/sh\n", "#!/bin/sh\necho call >> requests\n"))?
+    f
+}
+
+// Run a private copy, so a test can replace it.
+fn install(mut f: Fixture) needs { Rig } fails { Miss } {
+    std.sys.Fs.copy_file(ben()?, "${f.root}/local ben") ?? fail miss("cannot copy Ben")
+    let _ = system(["/bin/chmod", "700", "${f.root}/local ben"])?
+    tool(f, "launch", "#!/bin/sh\necho \"$$$$\" > original.pid\nexec \"$$HOME/local ben\" \"$$@\"\n")?
+    f.args[0] = "${f.root}/launch"
+}
+
+fn asked(f: Fixture) -> Chat needs { Rig } fails { Miss } {
+    let c = full(f)?
+    errdefer stop(move c)
+    let _ = c.send("first question\r", ["Fixture answered.", IDLE])?
+    c
+}
+
+fn Chat.resumed(mut c: Chat, f: Fixture) -> str needs { Rig } fails { Miss } {
+    let view = c.wait(["Resumed 2 messages", "first question", "Fixture answered.", IDLE], ["/restart"])?
+    times(view, "first question", 1)?
+    times(view, "Fixture answered.", 1)?
+    same(text(f, "requests")?, "call\n")?
+    c.full_modes()?
+    view
+}
+
+test "restart picks up a replaced program and reopens the same chat with its flags" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = restart_fixture(["--system-prompt", "Keep this argument intact."])?
+        install(mut f)?
+        let c = asked(f)?
+        defer stop(move c)
+        let path = only(f, "transcript.json")?
+        // Another terminal saved a later chat. Resuming the latest is wrong.
+        let sessions = std.path.parent(std.path.parent(path) ?? "") ?? ""
+        put(f, "$sessions/other/transcript.json", r#"[{"role":"user","content":"wrong chat"}]"#)?
+        let _ = system(["/usr/bin/touch", "-t", "209901010000", "${f.root}/$sessions/other/transcript.json"])?
+        // Record one real launch, then hand the terminal to Ben with the
+        // arguments it supplied.
+        tool(f, "replacement", "#!/bin/sh\necho \"$$$$\" >> restarted.pid\nprintf '%s\\n' \"$$@\" >> argv\nexec ${sh_quote(ben()?)} \"$$@\"\n")?
+        move_file(f, "replacement", "local ben")?
+        c.keys("/restart\r")?
+        let view = c.resumed(f)?
+        lacks(view, "wrong chat")?
+        has(view, "read only")?
+        same(text(f, "original.pid")?, text(f, "restarted.pid")?)?
+        let args = lines(f, "argv")?
+        for flag in ["--no-config", "--no-stream", "Keep this argument intact."] {
+            let n: u64 = 0
+            for a in args { if a == flag { n += 1 } }
+            if n != 1 { fail miss("$flag appears $n times in $args") }
+        }
+        c.send("follow up\r", ["follow up", "ctx 234", IDLE])?
+        c.quit()?
+        same_all(each(text(f, path)?, "", "content")?, ["first question", "Fixture answered.", "follow up", "Fixture answered."])?
+        same(text(f, "requests")?, "call\ncall\n")?
+    }
+}
+
+test "running jobs survive a cancelled restart and stop on confirmation" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = restart_fixture([])?
+        f.writable()
+        f.system_path()
+        put(f, "watch", WATCH)?
+        let c = asked(f)?
+        defer stop(move c)
+        c.send("\x1b[Z", ["auto edits"])?
+        c.send("/bg bash watch job\r", ["job online", "Ctrl+X stop"])?
+        let jobs = pids(f, "job")?
+        c.send("/restart\r", ["Stop", "and restart? [y/N]"])?
+        c.send("\r", ["Restart cancelled", "job online", "Ctrl+X stop"])?
+        running(jobs)?
+        c.send("/restart\r", ["Stop", "and restart? [y/N]"])?
+        c.keys("y\r")?
+        has(c.resumed(f)?, "auto edits")?
+        reaped(jobs)?
+        c.quit()?
+    }
+}
+
+test "an unsaved chat stays open without creating a transcript" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = restart_fixture(["--no-session"])?
+        let c = asked(f)?
+        defer stop(move c)
+        c.send("/restart\r", ["Restart requires a saved chat", "first question", "Fixture answered."])?
+        c.quit()?
+        assert !exists(f, ".ben")
+        same(text(f, "requests")?, "call\n")?
+    }
+}
+
+test "automatic approval and a paste cannot stop multiple jobs" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = restart_fixture(["--yes"])?
+        f.writable()
+        f.system_path()
+        let c = asked(f)?
+        defer stop(move c)
+        for i in 1..3u64 { c.send("/bg echo running-$i; sleep 20\r", ["running-$i", "$i running"])? }
+        let question = "Stop 2 background tasks and restart? [y/N]"
+        c.send("/restart\r", [question.clone()])?
+        c.send("\x1b[200~yes\r\x1b[201~\r", ["Restart cancelled", "2 running"])?
+        c.send("/restart\r", [question.clone()])?
+        c.send("\x1b", ["Restart cancelled", "2 running"], ["and restart? [y/N]"])?
+        c.quit()?
+    }
+}
+
+test "a missing replacement keeps the chat and tasks open" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = restart_fixture([])?
+        f.writable()
+        f.system_path()
+        install(mut f)?
+        let c = asked(f)?
+        defer stop(move c)
+        c.send("/bg echo watching; sleep 20\r", ["watching", "1 running"])?
+        move_file(f, "local ben", "moved")?
+        c.send("/restart\r", ["Cannot find the Ben executable", "1 running"], ["and restart? [y/N]"])?
+        c.quit()?
+    }
+}

@@ -1,0 +1,324 @@
+namespace ben_tests
+
+// Inline chat, checked byte by byte, and piped input. No network required.
+
+const CATALOG: str = r#"{"models":[{"visibility":"hide","slug":"hidden"},{"visibility":"list","slug":"first","display_name":"First\ninjected"},{"visibility":"list","slug":"fixture-model"},{"visibility":"list","slug":"third","context_window":125000}]}"#
+
+test "interactive chat" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.answers(["fixture reply"])?
+        let c = inline(f)?
+        defer stop(move c)
+        let menu = c.frame("/", MODEL)?
+        has(menu, "› /help")?
+        lacks(menu, "\x1b[1;36m")?
+        c.frame("\x1b[B", "› /model")?
+        c.frame("\x1b[A", "› /help")?
+        lacks(c.frame("\x1b", MODEL)?, "/help")?
+        c.turn("\x03", MODEL)?
+
+        c.frame("/mo", "/model")?
+        c.frame("\t", "[id | --list]")?
+        c.turn(" another-model\r", "another-model")?
+        let turn = c.turn("hello\r", "tok/s")?
+        has(turn, "fixture reply")?
+        let status = after(turn, EDITING)
+        has(status, "another-model")?
+        like(status, r"ctx\s+234\b")?
+        like(status, r"\d+(?:\.\d+)?\s+tok/s")?
+        let stats = before(c.turn("/s\r", "another-model")?, EDITING)
+        has(stats, "220")?
+        has(stats, "14")?
+        let reset = after(c.turn("/m changed\r", "tok/s")?, EDITING)
+        has(reset, "changed")?
+        has(reset, "ctx —")?
+
+        // A narrow terminal keeps the approval mode visible ahead of optional metrics.
+        c.resize(8, 35)?
+        let small = c.frame("/t enable c", "changed")?
+        has(small, "/t enable codemode")?
+        like(small, r"\r\n  read only +· +changed")?
+        c.turn("\x03", "changed")?
+        c.quit()?
+    }
+}
+
+test "models picker follows the numbered list and resets metrics" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = inline(fixture(["--no-session"])?)?
+        defer stop(move c)
+        c.turn("hello\r", "ctx 234")?
+        let listed = c.turn("/model --list\r", MODEL)?
+        has(listed, "1  openai:fixture-model")?
+        let second = found(listed, r"2  openai:([^\r\n]+)", 1)?[0].clone()
+        c.frame("/models\r", "Select model")?
+        let status = after(c.turn("\x1b[B\r", second)?, EDITING)
+        has(status, "ctx —")?
+        has(status, "read only")?
+        c.turn("/model 1\r", MODEL)?
+        c.turn("/model local-test\r", "local-test")?
+        c.quit()?
+    }
+}
+
+test "models picker uses the visible ChatGPT catalog and only saves on request" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.args = [ben()?, "--provider", "chatgpt", "--no-session"]
+        private_auth(f, r#"{"active":1,"accounts":[{"client_id":"test-client","subject":"test","access_token":"fixture","expires_at":4102444800,"scope":"chatgpt.tokens.use.direct","model":"fixture-model"}]}"#)?
+        tool(f, "curl", "#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '%s' ${sh_quote("$CATALOG\n200")}\n")?
+        let c = inline(f)?
+        defer stop(move c)
+        let panel = c.frame("/models\r", "Esc cancel")?
+        has(panel, "› chatgpt:fixture-model ✓")?
+        lacks(panel, "hidden")?
+        lacks(panel, "injected")?
+        c.turn("\x1b[B\r", "third")?
+        assert !exists(f, ".ben/settings.json")
+        same(dig(text(f, ".ben/auth.json")?, "accounts.0.context_windows.third")?, "125000")?
+        c.frame("/models --save\r", "Select model")?
+        c.turn("first\r", "first")?
+        same(dig(text(f, ".ben/settings.json")?, "model")?, "first")?
+        c.quit()?
+    }
+}
+
+fn private_auth(f: Fixture, data: str) needs { Rig } fails { Miss } {
+    put(f, ".ben/auth.json", data)?
+    let _ = system(["/bin/chmod", "700", "${f.root}/.ben"])?
+    let _ = system(["/bin/chmod", "600", "${f.root}/.ben/auth.json"])?
+}
+
+test "plain models list without consuming the next command" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let r = fixture(["--no-session"])?.pipe("/models\n/model 2\n/q\n")?
+        has(r.err, "1  openai:fixture-model")?
+        has(r.err, "openai · ${found(r.err, r"2  openai:([^\r\n]+)", 1)?[0]}")?
+        lacks(r.err, "\x1b")?
+        same(r.out, "")?
+    }
+}
+
+test "models picker filters providers and recovers from no matches" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = inline(fixture(["--no-session"])?)?
+        defer stop(move c)
+        c.frame("/models\r", "Select model")?
+        c.frame("ANTHROPICx", "No matching models")?
+        // Enter on an empty result must never accept the previous highlight.
+        let chosen = c.turn("\r\x7f\r", "claude")?
+        has(chosen, "anthropic · ")?
+        has(after(chosen, EDITING), "claude")?
+        c.quit()?
+    }
+}
+
+test "models picker escape keeps model and approval on a narrow terminal" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--mode", "auto"])?
+        f.writable()
+        let c = inline(f)?
+        defer stop(move c)
+        c.resize(8, 38)?
+        c.frame("/models\r", "Select model")?
+        has(after(c.turn("\x1b[B\x1b", MODEL)?, EDITING), "auto edits")?
+        has(c.turn("/model\r", MODEL)?, "openai · fixture-model")?
+        c.quit()?
+    }
+}
+
+// Shift+Tab cycles the mode, which the status bar shows in its own color.
+fn check_mode(args: Vec<str>, color: bool, mode: u64) needs { Rig } fails { Miss } {
+    let labels = "ask before changes|auto edits|full|read only"
+    let red = "\x1b[31mfull\x1b[0m"
+    let amber = "\x1b[33mauto edits\x1b[0m"
+    let cycle: Vec<str> = ["ask before changes", "auto edits", "full", "read only"]
+    let locked = mode == 3
+    let f = fixture(args)?
+    if !args.contains("--read-only") { f.writable() }
+    if color { f.colored() }
+    let c = inline(f)?
+    defer stop(move c)
+    unlike(before(c.started, EDITING), labels)?
+    let prompt = after(c.started, EDITING)
+    if prompt.contains("Shift+Tab") == locked { fail miss("wrong Shift+Tab hint in $prompt") }
+    for step in 0..4u64 {
+        let want = cycle[if locked { 3 } else { (mode + step) % 3 }].clone()
+        let frame = if step == 0 { prompt.clone() } else { c.frame("\x1b[Z", MODEL)? }
+        let status = after_last(frame, "\r\n")
+        let bare = strip(status, r"\x1b\[[0-9;]+m")?
+        like(bare, "^  $want +· +fixture-model")?
+        same_all(found(status, labels)?, [want.clone()])?
+        times(status, red, if color && want == "full" { 1 } else { 0 })?
+        times(status, amber, if color && want == "auto edits" { 1 } else { 0 })?
+        if !color { same(status, bare)? }
+    }
+    if mode == 2 && color {
+        c.resize(8, 35)?
+        has(c.turn("\x03", "full")?, red)?
+    }
+    c.quit()?
+}
+
+test "approval mode on the status bar" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        check_mode([], true, 0)?
+        check_mode(["--mode", "auto"], true, 1)?
+        check_mode(["--mode", "full"], true, 2)?
+        check_mode(["--yes"], false, 2)?
+        check_mode(["--yes", "--read-only"], true, 3)?
+    }
+}
+
+test "auto enables file tools for the chat" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-files"])?
+        f.writable()
+        let c = inline(f)?
+        defer stop(move c)
+        lacks(c.turn("/tools\r", MODEL)?, "write")?
+        has(c.turn("\x1b[Z/tools\r", "auto edits")?, "write")?
+        has(c.turn("\x1b[Z/tools\r", "full")?, "write")?
+        c.quit()?
+    }
+}
+
+fn check_help(color: bool) needs { Rig } fails { Miss } {
+    let f = fixture([])?
+    if color { f.colored() }
+    let c = inline(f)?
+    defer stop(move c)
+    for (keys, cols) in [("/help\r", 100u16), ("/h\r", 38u16)] {
+        c.resize(24, cols)?
+        let help = body(c.turn(keys, MODEL)?)
+        if color {
+            for command in ["/model", "/review"] { has(help, "\x1b[1;36m$command\x1b[0m")? }
+        } else { lacks(help, "\x1b")? }
+        let bare = strip(help, r"\x1b\[[0-9;]+m")?
+        for line in bare.replace("\r", "").lines() {
+            if std.text.str_width(line) >= cols.to_u64() { fail miss("too wide: $line") }
+        }
+        for word in ["/exit", "/view", "[show|set|file|append|reset]", "Shift+Tab"] { has(bare, word)? }
+    }
+    c.quit()?
+}
+
+test "help commands and shortcuts" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        check_help(true)?
+        check_help(false)?
+    }
+}
+
+test "piped help is plain and keeps stdout clean" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.colored()
+        let r = f.pipe("/help\n/q\n")?
+        same(r.out, "")?
+        has(r.err, "/review")?
+        lacks(r.err, "\x1b")?
+    }
+}
+
+fn check_markdown(args: Vec<str>, color: bool) needs { Rig } fails { Miss } {
+    let f = fixture(args)?
+    if color { f.colored() }
+    let c = inline(f)?
+    defer stop(move c)
+    let reply = body(c.turn("hello\r", MODEL)?)
+    if color { like(reply, r"\x1b\[[0-9;]+m[^\n]*(Release|important)")? } else { lacks(reply, "\x1b[")? }
+    let bare = strip(reply, r"\x1b\[[0-9;]+m")?
+    for word in ["Release", "Some important text", "**literal**", "Last line"] { times(bare, word, 1)? }
+    lacks(bare, "## Release")?
+    lacks(bare, "```")?
+    let preview = body(c.turn("/resume\r", MODEL)?)
+    has(preview, "Release")?
+    lacks(preview, "## Release")?
+    has(preview, "**literal**")?
+    has(after(c.turn("/prompt ## Keep **source**\r", MODEL)?, RESTORED), "## Keep **source**")?
+    c.quit()?
+    same(dig(text(f, only(f, "transcript.json")?)?, "-1.content")?, std.text.join(parts(), ""))?
+}
+
+test "markdown chat" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        check_markdown([], true)?
+        check_markdown(["--no-stream"], false)?
+    }
+}
+
+fn first_chat(f: Fixture) needs { Rig } fails { Miss } {
+    let c = inline(f)?
+    defer stop(move c)
+    c.turn("first prompt\r", MODEL)?
+    c.turn("second prompt\r", MODEL)?
+    c.quit()?
+}
+
+test "history, full resume and clear" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture([])?
+        f.answers(["sample reply"])?
+        first_chat(f)?
+        let c = inline(f)?
+        defer stop(move c)
+        has(c.frame("\x1b[A", MODEL)?, "second prompt")?
+        c.turn("\x03", MODEL)?
+        let resumed = c.turn("/resume\r", MODEL)?
+        has(resumed, "first prompt")?
+        has(resumed, "second prompt")?
+        times(resumed, "sample reply", 2)?
+        c.turn("/clear\r", MODEL)?
+        has(c.turn("/context\r", MODEL)?, "4 messages")?
+        c.turn("/new\r", MODEL)?
+        has(c.turn("/context\r", MODEL)?, "0 messages")?
+        c.quit()?
+    }
+}
+
+test "live settings, multiline input and context warning" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--context-window", "250", "--no-session"])?
+        f.answers(["single reply"])?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("/e hi", "/e high")?
+        c.turn("\t\r", MODEL)?
+        has(c.turn("/m --list\r", MODEL)?, "1  openai:fixture-model")?
+        c.turn("/m 1\r", MODEL)?
+        c.frame("first\x1b\rsecond", "│ second")?
+        let answer = c.turn("\r", MODEL)?
+        has(answer, "Context 93%")?
+        times(answer, "single reply", 1)?
+        has(answer, "234 (93%)")?
+        c.quit()?
+        assert search(f, "history.json").is_empty()
+    }
+}
+
+test "pipes keep the Markdown source" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let source = std.text.join(parts(), "")
+        for flags in ["", "-p", "--json -p"] {
+            let args: Vec<str> = ["--no-session"]
+            if !flags.is_empty() {
+                for a in flags.split(" ") { args.push(a.clone()) }
+                args.push("hello")
+            }
+            let f = fixture(args)?
+            f.colored()
+            let out = f.pipe("hello\n/q\n")?.out
+            if !flags.contains("--json") {
+                same(out, "$source\n")?
+                continue
+            }
+            let deltas: Vec<str> = []
+            for row in out.trim_end().lines() { if dig(row, "type")? == "delta" { deltas.push(dig(row, "content")?) } }
+            same_all(deltas, parts())?
+            let rows = out.trim_end().lines()
+            same(dig(rows[rows.len() - 1], "content")?, source)?
+        }
+    }
+}

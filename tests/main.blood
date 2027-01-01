@@ -1,0 +1,218 @@
+namespace ben_tests
+
+// A scripted model. Tests install it as `curl`, so Ben talks to it exactly as
+// it talks to a provider, without a network. It logs each request to the
+// project folder and can wait there for a file named `release`.
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        try {
+            let request = received()?
+            match mode {
+                "live" => live(request)?
+                "agent" => agent(request)?
+                "compaction" => compaction(request)?
+                "thinking" => thinking(request)?
+                _ => fail miss("unknown mode $mode")
+            }
+            0
+        } catch {
+            Miss { why } => { std.sys.Stdio.eprintln(why); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()} $path"); 1 }
+        }
+    }
+}
+
+bundle Host = { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+
+fn received() -> str needs { Host } fails { Miss, std.sys.IoError } {
+    let bytes = std.sys.Stdio.read_all_bytes(67_108_864)?
+    for line in std.text.from_utf8_lossy(bytes.view_of()).lines() {
+        if line.starts_with("data-binary = ") {
+            return std.json.decode<str>(line["data-binary = ".len()..]) ?? fail miss("bad request body")
+        }
+    }
+    fail miss("no request body")
+}
+
+fn record(entry: str) needs { Host } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("requests.jsonl", .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$entry\n"))?
+}
+
+fn here(name: str) -> bool needs { Host } { std.sys.Fs.exists(name) ?? false }
+
+// Tell the test we are waiting, then wait for its signal.
+fn hold() needs { Host } fails { std.sys.IoError } {
+    std.sys.write_text("waiting", "")?
+    released()
+}
+
+fn released() needs { Host } {
+    for _i in 0..1000u64 {
+        if here("release") { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+fn said(text: str) -> str { "{\"role\":\"assistant\",\"content\":${q(text)}}" }
+
+// `args` is a JSON object.
+fn tool_call(id: str, name: str, args: str) -> str {
+    "{\"id\":${q(id)},\"type\":\"function\",\"function\":{\"name\":${q(name)},\"arguments\":${q(args)}}}"
+}
+
+fn calls(list: Vec<str>, content: str = "null") -> str {
+    "{\"role\":\"assistant\",\"content\":$content,\"tool_calls\":[${std.text.join(list, ",")}]}"
+}
+
+fn reply(message: str, input: u64, output: u64) needs { Host } fails { std.sys.IoError } {
+    let finish = if message.contains("\"tool_calls\":") { "tool_calls" } else { "stop" }
+    std.sys.Stdio.write_out("{\"choices\":[{\"message\":$message,\"finish_reason\":\"$finish\"}],\"usage\":{\"prompt_tokens\":$input,\"completion_tokens\":$output}}\n200")?
+}
+
+fn bash(command: str) -> str { calls([tool_call("test-call", "bash", "{\"command\":${q(command)}}")]) }
+
+fn live(request: str) needs { Host } fails { Miss, std.sys.IoError } {
+    let last = dig(request, "messages.-1")?
+    record(last)?
+    let prompt = dig(last, "content")?
+    let message = ""
+    if dig(last, "role")? == "tool" {
+        let asked = dig(request, "messages.-3.content")?
+        message = if asked == "edit and run" { bash("echo shell > greeting.txt") }
+            else if asked == "stages" { bash("echo stage-failed >&2; exit 7") }
+            else if (dig(last, "tool_call_id") ?? "") == "quick" {
+                said("Joined ${dig(request, "messages.-2.content")?} then $prompt")
+            } else { said("Result received.") }
+        reply(message, 15, 5)?
+        return
+    }
+    if prompt == "first" || prompt == "propose" || prompt == "stall" || prompt.ends_with("\n\nreview fixture") || prompt.ends_with("\nslow job") { hold()? }
+    message = match prompt {
+        "propose" | "allow" | "edit and run" => calls([tool_call("test-call", "write", r#"{"path":"result.txt","content":"changed"}"#)])
+        "long task" => bash("echo $$$$ > running; /bin/sleep 10")
+        "workers" => calls([tool_call("test-call", "subagent", r#"{"task":"slow job"}"#), tool_call("quick", "subagent", r#"{"task":"quick job"}"#)])
+        // All twelve numbered rows arrive beyond the model's 32 KiB cap.
+        "stages" => bash("printf '%064d\\n' {1..512}\nprintf 'row-%02d\\n' {1..12}\nwhile [ ! -f release ]; do /bin/sleep 0.02; done")
+        "watch" => bash("for i in {1..55}; do echo \"output-$$i\"; done\nprintf '\\033[95mend-of-preview\\n'\nwhile [ ! -f release ]; do /bin/sleep 0.02; done")
+        "preview" => bash("echo first\n# \x1b[95mcheck this\necho last > greeting.txt")
+        _ => if prompt.starts_with("Read @\"") {
+            std.sys.write_text("initial-request.json", request)?
+            calls([tool_call("test-call", "read", "{\"path\":${prompt["Read @".len()..]}}")])
+        } else if prompt.ends_with("\nslow job") { said("slow finding") }
+        else if prompt.ends_with("\nquick job") { said("quick finding") }
+        else { said("Received $prompt.") }
+    }
+    reply(message, 15, 5)?
+}
+
+fn agent(request: str) needs { Host } fails { Miss, std.sys.IoError } {
+    record(request)?
+    let last = dig(request, "messages.-1")?
+    let text = dig(last, "content")?
+    let message = ""
+    if dig(last, "role")? == "tool" {
+        message = if dig(last, "tool_call_id")? != "bash" { said("Log request received.") }
+            else if text.contains("fixture-stdout") { said("Foreground complete.") }
+            else if text.contains("Background task #1") { said("Launch accepted.") }
+            else { said("Launch declined.") }
+    } else if text == "wait then finish" {
+        hold()?
+        message = said("Finished without tools.")
+    } else {
+        message = match text {
+            "check again" => calls([tool_call("bash", "bash", r#"{"command":"echo should-not-run > unexpected"}"#)])
+            "launch job" => calls([tool_call("bash", "bash", r#"{"command":"bash job.sh","background":true}"#)])
+            "run in foreground" => calls([tool_call("bash", "bash", r#"{"command":"bash job.sh"}"#)], q("Running the check."))
+            "chat while running" => said("Still available.")
+            _ => if text == "read local job" || text.contains("Background task #1") {
+                calls([tool_call("task_output", "task_output", r#"{"id":1}"#)])
+            } else { said("Unexpected request.") }
+        }
+    }
+    reply(message, 20, 5)?
+}
+
+fn compaction(request: str) needs { Host } fails { Miss, std.sys.IoError } {
+    record(request)?
+    let summary = dig(request, "messages.0.content")?.contains("handoff, not a request")
+    if !summary {
+        let text = dig(request, "messages.-1.content")?
+        let end = text.floor_char_boundary(std.num.min(20, text.len()))
+        reply(said("Answer for ${text[0..end]}"), 850, 50)?
+    } else if here("bad") {
+        reply(calls([tool_call("bad", "bash", r#"{"command":"touch unsafe"}"#)], q("Project summary")), 250, 50)?
+    } else { reply(said("Project summary"), 250, 50)? }
+}
+
+fn emit(kind: str, fields: str) needs { Host } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("data: {\"type\":\"response.$kind\",$fields}\n\n")?
+}
+
+fn thinking(request: str) needs { Host } fails { Miss, std.sys.IoError } {
+    record(request)?
+    if dig(request, "input.-1.content")? == "unsupported" {
+        if !(dig(request, "reasoning.summary") ?? "").is_empty() {
+            std.sys.Stdio.write_out(r#"{"error":{"param":"reasoning.summary","message":"Unsupported"}}"#)?
+            std.sys.Stdio.write_out("\n400")?
+            return
+        }
+        emit("completed", r#""response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fallback."}]}]}"#)?
+        std.sys.Stdio.write_out("\n200")?
+        return
+    }
+    let rows: Vec<str> = []
+    for i in 1..13u64 { rows.push("progress-${two(i)}") }
+    let summary = q(std.text.join(rows, "\n"))
+    let secret = r#""type":"reasoning","id":"rs_1","encrypted_content":"private-ciphertext","signature":"private-signature""#
+    emit("output_item.added", "\"item\":{$secret,\"summary\":[]}")?
+    emit("reasoning_text.delta", r#""item_id":"rs_1","delta":"private-reasoning""#)?
+    emit("reasoning_summary_text.delta", "\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":$summary")?
+    released()
+    // The completed item repeats the streaming preview. Show it only once.
+    let item = "{$secret,\"summary\":[{\"type\":\"summary_text\",\"text\":$summary}]}"
+    emit("reasoning_summary_text.done", "\"item_id\":\"rs_1\",\"summary_index\":0,\"text\":$summary")?
+    emit("output_item.done", "\"item\":$item")?
+    let head = r#""type":"message","role":"assistant","phase":"final_answer""#
+    emit("output_item.added", "\"item\":{$head,\"content\":[]}")?
+    emit("output_text.delta", r#""delta":"FixtureDone.""#)?
+    let message = "{$head,\"content\":[{\"type\":\"output_text\",\"text\":\"FixtureDone.\"}]}"
+    emit("output_item.done", "\"item\":$message")?
+    emit("completed", "\"response\":{\"status\":\"completed\",\"output\":[$item,$message]}")?
+    std.sys.Stdio.write_out("\n200")?
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// A bad request here, or a failed expectation in a test. It is an error
+// instead of an assert so that the terminal always closes, and the message
+// shows what was on screen.
+@derive(std.Show)
+struct Miss { why: str }
+
+// The test report names only the error type, so print the reason as well.
+fn miss(why: str) -> Miss {
+    let _ = dbg(why.clone())
+    Miss { why: why.clone() }
+}
+
+// The value at a dotted path, such as "messages.-1.content". Strings come back
+// decoded and anything else as JSON.
+fn dig(text: str, path: str) -> str fails { Miss } {
+    let v = std.json.Value.parse(text) ?? fail miss("not JSON: $text")
+    for key in path.split(".") {
+        if key.is_empty() { continue }
+        if v.is_array() {
+            let i = std.num.parse_i64(key) ?? fail miss("$key does not index an array in $path")
+            let at = if i < 0 { v.len().to_i64() + i } else { i }
+            if at < 0 { fail miss("no item $key of $path in $text") }
+            v = v.at(at.to_u64()) ?? fail miss("no item $key of $path in $text")
+        } else { v = v.get(key) ?? fail miss("no $key of $path in $text") }
+    }
+    v.as_str() ?? v.encode()
+}

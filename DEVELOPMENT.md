@@ -17,27 +17,19 @@ The package pins Blood 0.0.24 and embeds [BloodJS](https://github.com/bona-sh/bl
 
 ## Exercise the compiled binary
 
-The Python standard-library tests use a pseudo-terminal and a simulated provider to check input, command completion, resizing and status updates. They also cover local code mode, external editors, file references and MCP configuration.
-
-The fullscreen and background suites use isolated tmux servers to inspect the terminal grid, check process cleanup and test the floating help pane. Install tmux to run those cases. The agent tests simulate a provider locally and verify completion notifications and log access. The copy suite captures OSC 52 in a private terminal and leaves the system clipboard untouched. For a manual check, run `./ben --demo` and try the [scripted prompts](docs/terminal.md#try-it-offline). Use a normal fullscreen session for [background Bash](docs/terminal.md#background-commands).
+The terminal tests run the real `./ben` in a private pseudo-terminal with a simulated provider. They are written in Blood and need no other tools. They cover input, the fullscreen display, approvals, background tasks, copying, code mode, file references, external editors and MCP configuration.
 
 ```sh
-python3 tests/codemode.py
-python3 tests/changes.py
-python3 tests/compaction.py
-python3 tests/terminal.py
-python3 tests/fullscreen.py
-python3 tests/copy_text.py
-python3 tests/restart.py
-python3 tests/background.py
-python3 tests/background_agent.py
-python3 tests/promote.py
-python3 tests/live.py
-python3 tests/thinking.py
-python3 tests/external_editor.py
-python3 tests/mentions.py
-python3 tests/mcp.py
+./scripts/build.sh
+./scripts/test-terminal.sh
+./scripts/test-terminal.sh live_tests.blood
 ```
+
+The tests are a separate package in `tests/`, so their dependencies never become part of Ben. The package allows native code for `pty`, which opens the pseudo-terminal. `tests/harness_tests.blood` holds the shared helpers and `tests/main.blood` is the simulated provider. Set `BEN_TEST_BINARY` to an absolute path to test another build. The copy tests capture OSC 52 inside the private terminal and leave the system clipboard untouched.
+
+Wait for text that only the expected step can produce. After a turn, wait for the reply speed (`tok/s`) before typing, because Ben discards keys that arrive before the prompt opens.
+
+For a manual check, run `./ben --demo` and try the [scripted prompts](docs/terminal.md#try-it-offline). Use a normal fullscreen session for [background Bash](docs/terminal.md#background-commands).
 
 The optional provider and protocol suite uses Node.js as its test runner. It checks browser callbacks, signed identities, concurrent refresh, revocation, provider protocols, streaming, permissions, workers and session recovery using synthetic credentials and loopback sockets.
 

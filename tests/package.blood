@@ -1,0 +1,10 @@
+// End-to-end tests for the compiled Ben binary. This is its own package, so
+// the pseudo-terminal and its C code never become part of Ben.
+// Run scripts/test-terminal.sh from the repository root.
+Package {
+    name: "ben_tests"
+    toolchain: "0.0.24"
+    entry: "ben_tests.main"
+    ffi: Ffi { symbols: [] }
+    deps: [Dep { name: "pty", source: .Blood, allow_ffi: true }, Dep { name: "vt", source: .Blood }, Dep { name: "regex", source: .Blood }]
+}

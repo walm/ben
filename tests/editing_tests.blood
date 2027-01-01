@@ -1,0 +1,262 @@
+namespace ben_tests
+
+// File references and external editors, using a simulated provider.
+
+const HOLD: str = "while [ ! -f release ]; do /bin/sleep 0.02; done"
+
+fn mention_fixture(paths: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture([])?
+    f.answers(["mock answer"])?
+    for p in paths { put(f, p, "Test file contents\n")? }
+    f
+}
+
+// Make the provider wait for `release`.
+fn gate(f: Fixture) needs { Rig } fails { Miss } { tool(f, "curl", text(f, "curl")?.replace("/bin/sleep 0.03", HOLD))? }
+
+// Type without submitting.
+fn Chat.draft(mut c: Chat, keys: str) -> str needs { Rig } fails { Miss } {
+    let frame = c.frame(keys, MODEL)?
+    lacks(frame, RESTORED)?
+    frame
+}
+
+fn Chat.leave(mut c: Chat) needs { Rig } fails { Miss } {
+    c.turn("\x03", MODEL)?
+    c.quit()?
+}
+
+test "multiple references and a quoted path" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mention_fixture(["src/Parser.blood", "docs/API notes.md"])?
+        let c = inline(f)?
+        defer stop(move c)
+        let menu = c.draft("Compare @")?
+        has(menu, "src/Parser.blood")?
+        has(menu, "API notes.md")?
+        let matches = c.draft("PrSr")?
+        has(matches, "src/Parser.blood")?
+        lacks(matches, "API notes.md")?
+        has(c.draft("\t")?, "Compare @src/Parser.blood ")?
+        has(c.draft("with @apnts")?, "API notes.md")?
+        let want = "Compare @src/Parser.blood with @\"docs/API notes.md\""
+        has(c.draft("\r")?, want)?
+        assert search(f, "transcript.json").is_empty()
+        c.turn("please\r", MODEL)?
+        c.quit()?
+        same(dig(text(f, only(f, "transcript.json")?)?, "0.content")?, "$want please")?
+    }
+}
+
+test "select different files in a skill prompt" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = inline(mention_fixture(["src/parser-a.ts", "src/parser-b.ts"])?)?
+        defer stop(move c)
+        c.draft("/review @parsr")?
+        c.draft("\x1b[B")?
+        has(c.draft("\t")?, "/review @src/parser-b.ts ")?
+        c.draft("and @parsr")?
+        c.draft("\x1b[B")?
+        c.draft("\x1b[A")?
+        has(c.draft("\r")?, "/review @src/parser-b.ts and @src/parser-a.ts ")?
+        c.leave()?
+    }
+}
+
+test "completion in the middle of a line preserves the suffix" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = inline(mention_fixture(["lib/messages.py"])?)?
+        defer stop(move c)
+        c.draft("β read  now")?
+        // The query and its Tab may arrive in the same terminal read.
+        has(c.draft("\x1b[D\x1b[D\x1b[D\x1b[D@msgs\t")?, "β read @lib/messages.py now")?
+        c.leave()?
+    }
+}
+
+test "an email address, paste and Escape keep text literal" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let c = inline(mention_fixture(["example.txt"])?)?
+        defer stop(move c)
+        lacks(c.draft("\x1b[200~@ex\x1b[201~")?, "example.txt")?
+        c.turn("\x03", MODEL)?
+        lacks(c.draft("Send to me@ex")?, "example.txt")?
+        has(c.draft(" or @ex")?, "example.txt")?
+        let dismissed = c.draft("\x1b")?
+        lacks(dismissed, "example.txt")?
+        has(dismissed, "Send to me@ex or @ex")?
+        c.leave()?
+    }
+}
+
+test "no matches, then a refresh at the next prompt" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mention_fixture([])?
+        let c = inline(f)?
+        defer stop(move c)
+        has(c.draft("Look at @nwtst")?, "No matching files")?
+        has(c.draft("\t")?, "Look at @nwtst")?
+        put(f, "new-test.py", "")?
+        c.turn("\x03", MODEL)?
+        has(c.draft("@nwtst")?, "new-test.py")?
+        c.leave()?
+    }
+}
+
+test "ignored, protected and linked files are excluded" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let hidden: Vec<str> = ["private-note.md", ".env.note", ".ben/note.md", "node_modules/note.md"]
+        let f = mention_fixture(hidden)?
+        put(f, "public-note.md", "Test file contents\n")?
+        git(f, ["init", "-q"])?
+        put(f, ".gitignore", "private-note.md\n")?
+        std.sys.Fs.symlink("public-note.md", "${f.root}/linked-note.md")?
+        let c = inline(f)?
+        defer stop(move c)
+        let menu = c.draft("@note")?
+        has(menu, "public-note.md")?
+        for name in hidden { lacks(menu, name)? }
+        lacks(menu, "linked-note.md")?
+        c.leave()?
+    }
+}
+
+test "a follow-up can be completed before the turn finishes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = mention_fixture(["src/handler.py"])?
+        gate(f)?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("first task\r", "Esc stop")?
+        c.frame("check @hndlr", "src/handler.py")?
+        // Escape closes the picker before it can interrupt the model.
+        c.frame("\x1b", "check @hndlr")?
+        c.frame("\t and @hndlr", "check @hndlr and @hndlr")?
+        let done = "check @hndlr and @src/handler.py"
+        c.frame("\t", done)?
+        release(f)?
+        c.turn("", done)?
+        c.leave()?
+        same_all(each(text(f, only(f, "transcript.json")?)?, "", "content")?, ["first task", "mock answer"])?
+    }
+}
+
+// Record what a real terminal editor sees, then save by replacing the file.
+const EDITOR: str = r#"#!/bin/sh
+dir=$(dirname "$0")
+: > "$dir/seen.args"
+while [ $# -gt 1 ]; do printf '%s\n' "$1" >> "$dir/seen.args"; shift; done
+cat "$1" > "$dir/seen.input"
+printf '%s' "$1" > "$dir/seen.path"
+ls -l "$1" | cut -c5-10 > "$dir/seen.mode"
+stty -a | tr ' ;' '\n\n' | grep -x -e icanon -e echo | sort > "$dir/seen.tty"
+[ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo tty >> "$dir/seen.tty"
+cp "$dir/edit.txt" "$1.updated"
+mv "$1.updated" "$1"
+[ ! -e "$dir/fail" ] || exit 9
+"#
+
+fn editor_fixture(name: str) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture([])?
+    f.system_path()
+    f.answers(["mock answer"])?
+    put(f, "edit.txt", "Edited β\r\n  second line\r\n")?
+    if name.is_empty() {
+        tool(f, "vim", EDITOR)?
+        return f
+    }
+    tool(f, "my editor", EDITOR)?
+    f.set(name, "${sh_quote("${f.root}/my editor")} --label 'two words'")
+    if name == "EDITOR" { f.set("VISUAL", "/usr/bin/false") }
+    f
+}
+
+fn check_editor(f: Fixture, draft: str) needs { Rig } fails { Miss } {
+    same(text(f, "seen.input")?, draft)?
+    same(text(f, "seen.args")?, if exists(f, "vim") { "" } else { "--label\ntwo words\n" })?
+    same(text(f, "seen.tty")?, "echo\nicanon\ntty\n")?
+    // Nobody else can read the draft, and it is gone afterwards.
+    same(text(f, "seen.mode")?.trim(), "------")?
+    if std.sys.Fs.exists(text(f, "seen.path")?) ?? true { fail miss("the draft file is still there") }
+}
+
+test "external editor round trip" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = editor_fixture("EDITOR")?
+        let c = inline(f)?
+        defer stop(move c)
+        let draft = "α first\nsecond"
+        c.frame("\x1b[200~$draft\x1b[201~", "second")?
+        // Buffered Enter must never submit the result of an external edit.
+        has(c.frame("\x07\r", "second line")?, "Edited β")?
+        check_editor(f, draft)?
+        assert search(f, "history.json").is_empty() && search(f, "transcript.json").is_empty()
+        // Typing a suffix verifies that the editor's final newline was removed
+        // and the edited text is still a draft until we press Enter.
+        c.turn("!\r", MODEL)?
+        c.quit()?
+        same(dig(text(f, only(f, "transcript.json")?)?, "0.content")?, "Edited β\n  second line!")?
+    }
+}
+
+fn empty_draft(name: str) needs { Rig } fails { Miss } {
+    let f = editor_fixture(name)?
+    let c = inline(f)?
+    defer stop(move c)
+    c.frame("\x07", "second line")?
+    check_editor(f, "")?
+    c.leave()?
+}
+
+test "empty draft with VISUAL or the vim fallback" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        empty_draft("VISUAL")?
+        empty_draft("")?
+    }
+}
+
+test "a failed edit preserves the input" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = editor_fixture("EDITOR")?
+        let c = inline(f)?
+        defer stop(move c)
+        put(f, "fail", "")?
+        c.frame("keep this", MODEL)?
+        c.frame("\x07", "keep this")?
+        check_editor(f, "keep this")?
+        c.frame(" too", "keep this too")?
+        move_file(f, "fail", "failed")?
+        put(f, "edit.txt", "bad\x1b[2Jprompt")?
+        c.frame("\x07", "keep this too")?
+        check_editor(f, "keep this too")?
+        c.leave()?
+    }
+}
+
+test "a paste does not open the editor" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = editor_fixture("EDITOR")?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("\x1b[200~before\x07after\x1b[201~", "after")?
+        c.leave()?
+        assert !exists(f, "seen.input")
+    }
+}
+
+test "editing during a turn preserves the follow-up" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = editor_fixture("EDITOR")?
+        gate(f)?
+        let c = inline(f)?
+        defer stop(move c)
+        c.frame("wait\r", "Esc stop")?
+        c.frame("follow-up", "follow-up")?
+        c.frame("\x07", "second line")?
+        check_editor(f, "follow-up")?
+        release(f)?
+        c.turn("", "second line")?
+        c.leave()?
+        assert size(text(f, only(f, "transcript.json")?)?)? == 2
+    }
+}
