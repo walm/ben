@@ -111,6 +111,14 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             return chat_error(o, mut pending.screen, "Piped file and sandbox controls require --yes.")
         }
     }
+    if command.starts_with("/") && shared_topics().contains(command[1..]) {
+        let (first, more) = split_command(rest)
+        if first == "help" || help_word(first) || help_word(more) {
+            // Fullscreen output is indented and leaves room for the timeline.
+            let width = terminal_width(2).saturating_sub(if o.fullscreen { 8 } else { 0 })
+            if topic_help(command[1..], width, terminal_color(), true) is .Some(page) { return chat_print(mut pending.screen, page) }
+        }
+    }
     let reply = match command {
         // Help is built entirely from Ben's own labels and styles. Keep
         // other command replies on the sanitized output path below.
@@ -145,10 +153,6 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             return respond(o, mut pending.screen, outcome)
         }
         "/hooks" => {
-            if hook_help_asked(rest) {
-                let width = terminal_width(2).saturating_sub(if o.fullscreen { 8 } else { 0 })
-                return chat_print(mut pending.screen, hook_help(width, terminal_color(), "/hooks"))
-            }
             let (verb, _) = split_command(rest)
             if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {
                 return chat_error(o, mut pending.screen, "Piped hook changes require --yes.")

@@ -104,7 +104,7 @@ priv fn plugin_command(o: Options, args: str) -> Outcome
     if (verb.is_empty() || verb == "list") && name.is_empty() {
         return Outcome { ok: true, content: plugin_names(o.trust) }
     }
-    let help = "Use plugins list, init NAME, info NAME, enable NAME or disable NAME."
+    let help = "Use plugins list, init NAME, info NAME, enable NAME or disable NAME. See plugins --help."
     if !plugin_component(name) { return problem(help) }
     let dir = home()
     if verb != "info" {

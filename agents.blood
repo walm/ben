@@ -18,7 +18,7 @@ priv const AGENT_TURNS: u64 = 100
 priv const AGENT_LIMIT: u64 = 3_600_000
 // Agents Ben may start in one task when it does not wait for them.
 priv const AGENT_STARTS: u64 = 16
-priv const AGENT_USAGE: str = "Use agents add NAME PROVIDER:MODEL [--effort LEVEL] [--max-turns N] [--only-when-asked] [DESCRIPTION], agents remove NAME or agents list."
+priv const AGENT_USAGE: str = "Use agents add NAME PROVIDER:MODEL, agents remove NAME or agents list. See agents --help for every option."
 
 priv fn known_providers(o: Options) -> Vec<str> {
     let names = key_providers()

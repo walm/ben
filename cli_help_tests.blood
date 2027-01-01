@@ -24,18 +24,38 @@ test "command line help keeps long syntax and descriptions inside narrow windows
         let out = cli_help(width, false)
         for line in out.split("\n") { assert std.text.str_width(line) <= width }
         if width >= 28 { assert out.contains("--append-system-prompt") }
-        for line in hook_help(width, false).split("\n") { assert std.text.str_width(line) <= width }
     }
 }
 
-test "hooks help matches the normal help and names every event and option" {
-    let plain = hook_help(120, false)
-    let styled = hook_help(120, true)
-    assert !plain.contains("\x1b") && plain.contains("ben hooks add EVENT FILE [OPTIONS]")
-    assert styled.contains("\x1b[1;36m--tool\x1b[0m \x1b[2mLIST\x1b[0m")
-    for name in hook_events() { assert styled.contains("\x1b[1;36m$name\x1b[0m") }
-    for flag in ["provider", "model", "tool", "files", "agent", "project", "here", "timeout", "env", "name"] { assert plain.contains("--$flag ") }
-    assert hook_help(80, false, "/hooks").contains("/hooks test NAME")
-    for args in ["--help", "-h", "help", "add --help"] { assert hook_help_asked(args) }
-    for args in ["", "list", "add turn_end help.sh"] { assert !hook_help_asked(args) }
+test "every command page is styled, fits its window and lists what the command accepts" {
+    for topic in ["agents", "provider", "mcp", "plugins", "hooks", "login", "model", "tools", "sessions", "each", "code"] {
+        assert topic_name(topic) == topic
+        let plain = topic_help(topic, 120, false) ?? ""
+        assert plain.contains("Usage  ben $topic") && !plain.contains("\x1b") && !plain.contains("`")
+        assert (topic_help(topic, 120, true) ?? "").contains("\x1b[1;36mben $topic\x1b[0m")
+        for width in [8u64, 15u64, 28u64, 49u64, 50u64, 79u64, 100u64] {
+            for line in (topic_help(topic, width, false) ?? "").split("\n") { assert std.text.str_width(line) <= width }
+        }
+        let has_chat = (topic_help(topic, 120, false, true) ?? "").contains("Usage  /$topic")
+        assert has_chat
+    }
+    assert topic_help("doctor", 80, false).is_none()
+    let hooks = topic_help("hooks", 120, false) ?? ""
+    for name in hook_events() { assert hooks.contains("    $name ") }
+    for flag in ["provider", "model", "tool", "files", "agent", "project", "here", "timeout", "env", "name"] { assert hooks.contains("--$flag ") }
+    let login = topic_help("login", 120, false) ?? ""
+    for name in key_providers() { assert login.contains(name) }
+}
+
+test "asking for help finds the command's page without taking other arguments" {
+    for (args, topic) in [(["hooks", "--help"].to_vec(), "hooks"), (["hooks", "add", "-h"].to_vec(), "hooks"), (["agents", "help"].to_vec(), "agents"),
+        (["help", "mcp"].to_vec(), "mcp"), (["logout", "--help"].to_vec(), "login"), (["resume", "-h"].to_vec(), "sessions"),
+        (["run", "--help"].to_vec(), ""), (["help", "doctor"].to_vec(), "")] {
+        let o = Options {}
+        assert parse_options(mut o, args) == "" && o.action == "help" && o.target == topic
+    }
+    for args in [["each", "help"].to_vec(), ["-p", "--help"].to_vec(), ["hooks", "add", "turn_end", "--help"].to_vec(),
+        ["mcp", "add", "local", "--", "server", "--help"].to_vec(), ["hooks"].to_vec()] {
+        assert help_topic(args).is_none()
+    }
 }

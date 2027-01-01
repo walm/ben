@@ -13,7 +13,7 @@ pub struct Provider {
     context_window: u64 = 0,
 }
 
-priv const PROVIDER_USAGE: str = "Use provider add NAME URL [-m MODEL] [--context-window N], provider remove NAME or provider list."
+priv const PROVIDER_USAGE: str = "Use provider add NAME URL, provider remove NAME or provider list. See provider --help for every option."
 
 // An explicit --api-base is a separate, unnamed connection.
 priv fn custom_provider(o: Options) -> Option<Provider> {

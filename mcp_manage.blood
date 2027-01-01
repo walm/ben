@@ -1,16 +1,6 @@
 namespace ben
 
-priv const MCP_HELP: str = """
-  ben mcp add --transport http [--bearer-env VAR] NAME URL
-  ben mcp add --transport stdio NAME -- COMMAND [ARG...]
-  ben mcp remove NAME
-  ben mcp servers                     List configured servers
-  ben mcp reload [NAME]               Reread and validate configuration
-  ben mcp tools NAME [CURSOR]         Fetch the current tool list
-  ben mcp call NAME TOOL 'JSON_OBJECT'
-
-Use /mcp in chat. The aliases list and refresh also work.
-"""
+priv const MCP_USAGE: str = "Use mcp servers, add, remove NAME, reload, tools NAME or call NAME TOOL. See mcp --help for the arguments."
 
 priv fn mcp_env_name(name: str) -> bool {
     if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
@@ -49,7 +39,7 @@ priv fn add_mcp_server(args: Vec<str>) -> Outcome
         let word = args[i]
         if word == "--" { i += 1; break }
         if word == "--transport" || word == "-t" {
-            if !transport.is_empty() || i + 1 >= args.len() { return problem(MCP_HELP) }
+            if !transport.is_empty() || i + 1 >= args.len() { return problem(MCP_USAGE) }
             transport = args[i + 1].clone()
             if transport != "http" && transport != "stdio" { return problem("Choose --transport http or stdio.") }
             i += 2
@@ -65,13 +55,13 @@ priv fn add_mcp_server(args: Vec<str>) -> Outcome
             i += 1
         } else { break }
     }
-    if name.is_empty() || i == args.len() { return problem(MCP_HELP) }
+    if name.is_empty() || i == args.len() { return problem(MCP_USAGE) }
     let target = args[i]
     if transport == "http" || (transport.is_empty() && target.contains("://")) {
         if i + 1 != args.len() { return problem("Expected one URL. Put --bearer-env VAR before the server name.") }
         server.url = target.clone()
     } else {
-        if target.starts_with("-") { return problem(MCP_HELP) }
+        if target.starts_with("-") { return problem(MCP_USAGE) }
         server.command = target.clone()
         for arg in args[i + 1..] { server.args.push(arg.clone()) }
     }

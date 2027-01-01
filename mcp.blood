@@ -58,15 +58,12 @@ pub fn integration_command(o: Options, kind: str, args: str) -> Outcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     if kind == "plugins" { return plugin_command(o, args)? }
     let (verb, rest) = split_command(args.trim())
-    if verb == "help" || verb == "--help" || verb == "-h" || (verb == "add" && (rest == "--help" || o.mcp_add_args == ["--help"])) {
-        return Outcome { ok: true, content: MCP_HELP }
-    }
     if o.clean { return problem("MCP requires configuration. Omit --no-config.") }
     if verb == "add" || verb == "remove" {
         if o.read_only || o.sandbox { return problem("Cannot change MCP configuration in read-only or sandbox mode.") }
         if verb == "remove" { return update_mcp_server(rest, .None)? }
         if !o.mcp_add_args.is_empty() { return add_mcp_server(o.mcp_add_args)? }
-        if rest.is_empty() { return problem(MCP_HELP) }
+        if rest.is_empty() { return problem(MCP_USAGE) }
         let words = command_words(rest) ?? return problem("Check quotes and escapes in /mcp add.")
         return add_mcp_server(words)?
     }
@@ -79,7 +76,7 @@ pub fn integration_command(o: Options, kind: str, args: str) -> Outcome
     }
     if o.read_only || o.sandbox { return problem("MCP execution is disabled in read-only and sandbox modes.") }
     let (name, tail) = split_command(rest)
-    if name.is_empty() || (verb != "tools" && verb != "call") { return problem(MCP_HELP) }
+    if name.is_empty() || (verb != "tools" && verb != "call") { return problem(MCP_USAGE) }
     let server = servers.get(name) ?? return problem("No MCP server named $name. Check ben mcp servers.")
     let error = mcp_server_error(server)
     if !error.is_empty() { return problem(error) }
@@ -88,7 +85,7 @@ pub fn integration_command(o: Options, kind: str, args: str) -> Outcome
         mcp_request(2, "tools/list", params)
     } else {
         let (tool, raw) = split_command(tail)
-        if tool.is_empty() || raw.len() > 262_144 { return problem(MCP_HELP) }
+        if tool.is_empty() || raw.len() > 262_144 { return problem(MCP_USAGE) }
         let json_args = if raw.is_empty() { "{}" } else { raw.clone() }
         let parsed = std.json.Value.parse(json_args) ?? return problem("Expected a JSON object for tool arguments.")
         if !parsed.is_object() { return problem("Expected a JSON object for tool arguments.") }

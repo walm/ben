@@ -95,7 +95,7 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
             ("ben mcp add --transport http", "NAME URL", "Connect an HTTP server"),
             ("ben mcp add --transport stdio", "NAME -- COMMAND [ARG...]", "Register a local server"),
             ("ben mcp servers", "", "List configured servers"),
-            ("ben mcp --help", "", "See reload, remove, tools and call"),
+            ("ben mcp", "[COMMAND]", "Reload, remove or call one. See ben mcp --help"),
             ("ben plugins", "[ACTION NAME]", "List, init, info, enable or disable"),
             ("ben acp", "", "Serve ACP on standard input/output"),
         ]),
@@ -108,13 +108,9 @@ priv fn cli_help(width: u64, color: bool) -> str {
     let title = "$name ·  terminal coding agent  $version"
     let usage = "${tint("Usage", "1", color)}  ${tint("ben", "1;36", color)} ${tint("[command] [options]", "2", color)}"
     let out = "  ${md_wrap(title, width, 2)}\n  ${md_wrap(usage, width, 2)}\n"
-    for (heading, entries) in move cli_sections() {
-        let items: Vec<Suggestion> = []
-        for (value, args, hint) in move entries {
-            items.push(Suggestion { value, args, hint })
-        }
-        help_group(mut out, heading, items, width, color)
-    }
+    help_groups(mut out, cli_sections(), width, color)
+    let more = "Add ${tint("--help", "1;36", color)} to a command for details, such as ${tint("ben hooks --help", "1;36", color)}."
+    out.push("\n  ${md_wrap(more, width, 2)}")
     let chat = "In fullscreen chat, try ${tint("/help", "1;36", color)} for shortcuts or ${tint("/bg <command>", "1;36", color)} for background tasks."
     out.push("\n  ${md_wrap(chat, width, 2)}")
     out
@@ -165,29 +161,19 @@ priv fn hook_help_sections(command: str) -> Vec<(str, Vec<(str, str, str)>)> {
     ]
 }
 
-priv fn hook_help(width: u64, color: bool, command: str = "ben hooks") -> str {
-    let title = "${tint(" Ben ", "1;30;46", color)} ·  hooks run your own code when something happens"
-    let usage = "${tint("Usage", "1", color)}  ${tint(command, "1;36", color)} ${tint("[command] [options]", "2", color)}"
-    let out = "  ${md_wrap(title, width, 2)}\n  ${md_wrap(usage, width, 2)}\n"
-    for (heading, entries) in move hook_help_sections(command) {
+priv fn help_groups(mut out: str, sections: Vec<(str, Vec<(str, str, str)>)>, width: u64, color: bool) {
+    for (heading, entries) in sections {
         let items: Vec<Suggestion> = []
-        for (value, args, hint) in move entries { items.push(Suggestion { value, args, hint }) }
+        for (value, args, hint) in entries {
+            items.push(Suggestion { value: value.clone(), args: args.clone(), hint: hint.clone() })
+        }
         help_group(mut out, heading, items, width, color)
     }
-    let files = "Write hooks in JavaScript, shell or Blood. They live in ${tint("~/.ben/hooks", "1;36", color)}."
-    let lists = "A LIST takes commas, ${tint("*", "1;36", color)} for any text and ${tint("!", "1;36", color)} to exclude, such as '!omlx'."
-    out.push("\n  ${md_wrap(files, width, 2)}\n  ${md_wrap(lists, width, 2)}")
-    out
 }
 
-priv fn hook_help_asked(args: str) -> bool {
-    let (verb, rest) = split_command(args)
-    verb == "help" || verb == "--help" || verb == "-h" || rest == "--help" || rest == "-h"
-}
-
-priv fn print_help(hooks: bool = false) needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } fails { std.sys.IoError } {
+priv fn print_help(topic: str) needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } fails { std.sys.IoError } {
     let tty = std.sys.Stdio.is_tty(1)
     let color = tty && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
     let width = if tty { std.num.clamp(terminal_width(1), 8, 100) } else { 120 }
-    std.sys.Stdio.write_out("${if hooks { hook_help(width, color) } else { cli_help(width, color) }}\n")?
+    std.sys.Stdio.write_out("${topic_help(topic, width, color) ?? cli_help(width, color)}\n")?
 }

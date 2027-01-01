@@ -97,6 +97,7 @@ priv fn set_mode(mut o: Options, mode: ApprovalMode) {
 }
 
 pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
+    if help_topic(args) is .Some(topic) { o.action = "help"; o.target = topic; return "" }
     let i: u64 = 0
     let jobs = false
     let requested: Option<ApprovalMode> = .None

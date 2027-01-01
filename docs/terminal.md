@@ -92,7 +92,7 @@ The demo simulates usage statistics and tool events. It skips model requests, se
 
 ## Find a command
 
-Press **F1** or click **Help** in the header to open help. Ben keeps working behind it. If Ben needs approval, help closes so you can review the request. At the prompt, `/help` and `/h` also open help. Scroll with the wheel, arrows or **PgUp/PgDn**. **Home/End** jump to the ends. Press **Esc**, **q** or **Enter** to close it, or click outside. The reference leaves the transcript unchanged. From the shell, `ben --help` groups commands and flags by topic. Redirected help and `NO_COLOR=1` use plain text.
+Press **F1** or click **Help** in the header to open help. Ben keeps working behind it. If Ben needs approval, help closes so you can review the request. At the prompt, `/help` and `/h` also open help. Scroll with the wheel, arrows or **PgUp/PgDn**. **Home/End** jump to the ends. Press **Esc**, **q** or **Enter** to close it, or click outside. The reference leaves the transcript unchanged. From the shell, `ben --help` groups commands and flags by topic. Add `--help` to a command for its own page, such as `ben mcp --help`. In chat, this works for `/agents`, `/provider`, `/mcp`, `/plugins` and `/hooks`. Redirected help and `NO_COLOR=1` use plain text.
 
 Type `/` at the start of a prompt and keep typing to filter commands and available skills. Use **↑** and **↓** to select a match. **Tab** fills in the draft. Try typing `/t enable c` and pressing **Tab** to complete `/t enable codemode`.
 

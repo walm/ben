@@ -1,0 +1,246 @@
+namespace ben
+
+// One page per command that takes arguments, drawn like `ben --help`.
+// Text in backquotes is highlighted in a terminal.
+priv struct HelpPage {
+    title: str,
+    args: str = "[command] [options]",
+    sections: Vec<(str, Vec<(str, str, str)>)>,
+    notes: Vec<str> = [],
+}
+
+// These commands work the same in the shell and in chat.
+priv fn shared_topics() -> Vec<str> { ["agents", "provider", "mcp", "plugins", "hooks"] }
+
+// Several commands can share a page.
+priv fn topic_name(command: str) -> str {
+    match command {
+        "logout" => "login"
+        "resume" => "sessions"
+        "agents" | "provider" | "mcp" | "plugins" | "hooks" | "login" | "model" | "tools" | "sessions" | "each" | "code" => command.clone()
+        _ => ""
+    }
+}
+
+priv fn help_word(word: str) -> bool { word == "--help" || word == "-h" }
+
+// The page asked for by `ben hooks --help`, `ben hooks add -h`, `ben hooks help`
+// or `ben help hooks`. Later arguments may belong to another program.
+priv fn help_topic(args: Vec<str>) -> Option<str> {
+    if args.len() < 2 { return .None }
+    if args[0] == "help" { return .Some(topic_name(args[1])) }
+    let topic = topic_name(args[0])
+    if topic.is_empty() && args[0] != "run" { return .None }
+    if help_word(args[1]) || (args.len() > 2 && !topic.is_empty() && help_word(args[2])) { return .Some(topic) }
+    if args[1] == "help" && shared_topics().contains(topic) { return .Some(topic) }
+    .None
+}
+
+priv fn help_page(topic: str, command: str) -> Option<HelpPage> {
+    match topic {
+        "agents" => .Some(HelpPage {
+            title: "agents use other models for research and second opinions",
+            sections: [
+                ("Commands", [
+                    ("$command", "", "List your agents and any missing login"),
+                    ("$command add", "NAME PROVIDER:MODEL [OPTIONS] [DESCRIPTION]", "Add an agent or replace one"),
+                    ("$command remove", "NAME", "Forget an agent"),
+                ]),
+                ("Options for add", [
+                    ("--effort", "LEVEL", "low, medium or high"),
+                    ("--max-turns", "N", "Model calls per task (1–200, default 100)"),
+                    ("--only-when-asked", "", "Never let Ben start it on its own"),
+                ]),
+                ("Ask in chat", [
+                    ("/ask", "NAME QUESTION", "Ask one agent in the background"),
+                    ("/ask", "NAME,NAME QUESTION", "Ask several and compare their answers"),
+                    ("/ask all --diff", "QUESTION", "Include your uncommitted changes"),
+                ]),
+                ("Examples", [
+                    ("$command add", "scout omlx:qwen Search code and summarize it", "Use a local model"),
+                    ("$command add", "reviewer grok:$GROK_MODEL --effort high Second opinion", "Set the effort"),
+                ]),
+            ],
+            notes: ["Put options before the description. Ben reads it to pick an agent."],
+        })
+        "provider" => .Some(HelpPage {
+            title: "providers connect Ben to any OpenAI-compatible server",
+            sections: [
+                ("Commands", [
+                    ("$command", "", "List the servers you added"),
+                    ("$command add", "NAME URL [OPTIONS]", "Add a server"),
+                    ("$command remove", "NAME", "Remove a server"),
+                ]),
+                ("Options for add", [
+                    ("-m, --model", "NAME", "Model to use by default"),
+                    ("--context-window", "N", "Context size in tokens"),
+                ]),
+                ("Examples", [
+                    ("$command add", "omlx http://127.0.0.1:8000/v1", "Add a local server"),
+                    ("ben login", "omlx", "Save its API key if it needs one"),
+                    ("ben model", "omlx:qwen", "Make one of its models your default"),
+                ]),
+            ],
+            notes: ["Include the API version in the URL, usually `/v1`."],
+        })
+        "mcp" => .Some(HelpPage {
+            title: "MCP servers give Ben more tools",
+            sections: [
+                ("Commands", [
+                    ("$command servers", "", "List configured servers"),
+                    ("$command add --transport http", "[--bearer-env VAR] NAME URL", "Connect an HTTP server"),
+                    ("$command add --transport stdio", "NAME -- COMMAND [ARG...]", "Register a local server"),
+                    ("$command remove", "NAME", "Remove a server"),
+                    ("$command reload", "[NAME]", "Reread and check the configuration"),
+                    ("$command tools", "NAME [CURSOR]", "List a server's tools"),
+                    ("$command call", "NAME TOOL 'JSON_OBJECT'", "Call a tool"),
+                ]),
+                ("Options for add", [
+                    ("-t, --transport", "http|stdio", "How to reach the server"),
+                    ("--bearer-env", "VAR", "Variable that holds an HTTP server's token"),
+                ]),
+                ("Examples", [
+                    ("$command add --transport http", "docs https://example.org/mcp", "Add a server"),
+                    ("$command tools", "docs", "See what it offers"),
+                    ("$command call", "docs search '{\"query\":\"hooks\"}'", "Try one of its tools"),
+                ]),
+            ],
+        })
+        "plugins" => .Some(HelpPage {
+            title: "plugins bundle instructions, skills and MCP servers",
+            sections: [("Commands", [
+                ("$command", "", "List plugins"),
+                ("$command init", "NAME", "Create a plugin to edit"),
+                ("$command info", "NAME", "Show what a plugin contains"),
+                ("$command enable", "NAME", "Turn a plugin on"),
+                ("$command disable", "NAME", "Turn a plugin off"),
+            ])],
+            notes: ["Your plugins live in `~/.ben/plugins`. Project plugins need `ben trust`."],
+        })
+        "hooks" => .Some(HelpPage {
+            title: "hooks run your own code when something happens",
+            sections: hook_help_sections(command),
+            notes: ["Write hooks in JavaScript, shell or Blood. They live in `~/.ben/hooks`.",
+                "A LIST takes commas, `*` for any text and `!` to exclude, such as '!omlx'."],
+        })
+        "login" => .Some(HelpPage {
+            title: "sign in with a plan or save an API key",
+            args: "[PROVIDER] [options]",
+            sections: [
+                ("Sign in", [
+                    ("ben login", "[chatgpt]", "Use your ChatGPT plan"),
+                    ("ben login", "grok", "Use a SuperGrok or X Premium plan"),
+                    ("ben login", "PROVIDER", "Save an API key from the terminal or stdin"),
+                    ("ben login status", "", "List connections without exposing tokens"),
+                ]),
+                ("Sign out", [
+                    ("ben logout", "[chatgpt | grok]", "Sign out and remove local tokens"),
+                    ("ben logout", "PROVIDER", "Remove a saved API key"),
+                ]),
+                ("Options", [
+                    ("--no-browser", "", "Print the login link without opening a browser"),
+                    ("--new-account", "", "Register another ChatGPT account"),
+                    ("--account", "N", "Select a ChatGPT account from the status list"),
+                ]),
+            ],
+            notes: ["API keys: `${std.text.join(key_providers(), "`, `")}` or a server from `ben provider`."],
+        })
+        "model" => .Some(HelpPage {
+            title: "see, list or choose the model",
+            args: "[NAME | --list]",
+            sections: [
+                ("Commands", [
+                    ("ben model", "", "Show the active provider and model"),
+                    ("ben model", "NAME", "Save a default model"),
+                    ("ben model", "PROVIDER:NAME", "Save a default from another provider"),
+                    ("ben model --list", "", "List models for ChatGPT, Grok, xAI, OpenCode or a server"),
+                ]),
+                ("For one run", [
+                    ("-m, --model", "[PROVIDER:]NAME", "Use another model"),
+                    ("--provider", "NAME", "Use another provider, also with --list"),
+                    ("--effort", "LEVEL", "low, medium, high or default"),
+                ]),
+            ],
+            notes: ["In chat, use `/model` or pick from a list with `/models`."],
+        })
+        "tools" => .Some(HelpPage {
+            title: "choose what Ben may use by default",
+            args: "[enable | disable TOOL]",
+            sections: [
+                ("Commands", [
+                    ("ben tools", "", "List the active tools"),
+                    ("ben tools enable", "TOOL", "Turn a tool on and save it"),
+                    ("ben tools disable", "TOOL", "Turn a tool off and save it"),
+                ]),
+                ("Tools", [
+                    ("files", "", "Read, search, write and edit files in this directory"),
+                    ("codemode", "", "Call several tools from one script. Needs files"),
+                    ("subagent", "", "Start subagents for research"),
+                ]),
+            ],
+            notes: ["For one run, use flags such as `--no-files`. In chat, use `/tools`."],
+        })
+        "sessions" => .Some(HelpPage {
+            title: "find and reopen saved chats",
+            args: "[--all]",
+            sections: [("Commands", [
+                ("ben sessions", "", "List chats from this directory"),
+                ("ben sessions --all", "", "Include other projects"),
+                ("ben resume", "ID", "Reopen a chat"),
+                ("ben -c", "", "Reopen the latest chat here"),
+                ("ben stats", "", "Summarize usage across saved chats"),
+                ("--no-session", "", "Start without reading or saving history"),
+            ])],
+            notes: ["In chat, use `/sessions`, `/resume` and `/new`."],
+        })
+        "each" => .Some(HelpPage {
+            title: "run one task for every line of input",
+            args: "[options] \"task {}\"",
+            sections: [
+                ("Options", [
+                    ("-j, --jobs", "N", "Concurrent workers (1–4, default 2)"),
+                    ("-0, --null", "", "Read NUL-separated items (git ls-files -z)"),
+                    ("--json", "", "Print one JSON object per item"),
+                    ("--worker-writes", "", "Allow edits, each item in its own Git worktree"),
+                    ("--max-turns", "N", "Lower the limit on model calls per item"),
+                ]),
+                ("Examples", [
+                    ("ls *.md | ben each", "\"Find typos in {}\"", "Check every file"),
+                    ("git ls-files -z | ben each -0 -j 4", "\"Review {}\"", "Handle any file name"),
+                ]),
+            ],
+            notes: ["`{}` becomes the item. Without it, Ben adds the item at the end. Workers only read files by default."],
+        })
+        "code" => .Some(HelpPage {
+            title: "run a script with Ben's tools, without a model",
+            args: "\"SCRIPT\"",
+            sections: [("Examples", [
+                ("ben code", "\"return ALL_TOOLS\"", "List the tools a script can call"),
+                ("ben code -", "< script.js", "Read the script from stdin"),
+            ])],
+            notes: ["In chat, use `/code`."],
+        })
+        _ => .None
+    }
+}
+
+priv fn help_marks(text: str, color: bool) -> str {
+    let out = ""
+    let marked = false
+    for part in text.split("`") {
+        out.push(if marked { tint(part, "1;36", color) } else { part.clone() })
+        marked = !marked
+    }
+    out
+}
+
+priv fn topic_help(topic: str, width: u64, color: bool, chat: bool = false) -> Option<str> {
+    let command = if chat { "/$topic" } else { "ben $topic" }
+    let page = help_page(topic, command)?
+    let title = "${tint(" Ben ", "1;30;46", color)} ·  ${page.title}"
+    let usage = "${tint("Usage", "1", color)}  ${tint(command, "1;36", color)} ${tint(page.args, "2", color)}"
+    let out = "  ${md_wrap(title, width, 2)}\n  ${md_wrap(usage, width, 2)}\n"
+    help_groups(mut out, page.sections, width, color)
+    for note in page.notes { out.push("\n  ${md_wrap(help_marks(note, color), width, 2)}") }
+    .Some(out)
+}

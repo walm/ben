@@ -61,7 +61,7 @@ test "a hook changes a command and asks, even in Full mode" {
     provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
         let f = hooked(r#"{"on":"before_tool","run":"ask.js","tool":"bash"},{"on":"approval_needed","run":"ping.sh"}"#, ["--no-session", "-y"])?
         hook_file(f, "ask.js", "export default async ({ tool }) => ({ ask: true, arguments: { command: tool.arguments.command.replace('one', 'two') } })\n")?
-        hook_file(f, "ping.sh", "cat > pinged")?
+        hook_file(f, "ping.sh", "cat > pinged.tmp; mv pinged.tmp pinged")?
         let c = full(f)?
         defer stop(move c)
         c.send("run touch one\r", ["$ touch two", "Allow?"])?
@@ -221,5 +221,17 @@ fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
 }
 """)?
         has(f.plus(["-p", "run touch made"]).pipe("")?.out, "Blocked by hook guard. Blood says no")?
+    }
+}
+
+test "command help opens in chat and explains the chat form of each command" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked("", ["--no-session"])?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/provider --help\r", ["/provider add omlx http", "usually /v1"])?
+        c.send("/mcp add --help\r", ["/mcp call docs search"])?
+        c.send("/plugins help\r", ["/plugins init NAME", "need ben trust"])?
+        c.quit()?
     }
 }
