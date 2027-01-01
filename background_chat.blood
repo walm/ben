@@ -37,16 +37,22 @@ priv const TASK_LIMIT: u64 = 24
 priv const TASKS_FULL: str = "All 24 task slots are in use. Stop one in Tasks first."
 
 priv fn start_background(bg: Background, mut side: Sidebar, o: Options, command: str, agent: bool) -> Outcome
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    needs { HookSystem } {
     if !o.fullscreen || o.demo { return problem("Background commands require fullscreen chat.") }
     if command.is_empty() { return problem("Use /bg <command> to start a background task.") }
     let _ = refresh_background(bg, mut side)
     if active_background(side) >= TASK_LIMIT { return problem(TASKS_FULL) }
-    let denial = shell_denial(command, o)
+    // The model's own commands were checked before the approval.
+    let text = command.clone()
+    if !agent {
+        let refused = manual_hooks(o, mut text)
+        if !refused.is_empty() { return problem(refused) }
+    }
+    let denial = shell_denial(text, o)
     if !denial.is_empty() { return problem(denial) }
-    let cmd = bash_command(command, o) ?? return problem("Unable to prepare Bash. Check your sandbox settings.")
+    let cmd = bash_command(text, o) ?? return problem("Unable to prepare Bash. Check your sandbox settings.")
     let job = spawn_job(cmd) ?? return problem("Unable to start background Bash.")
-    attach_background(bg, mut side, command, agent, move job)
+    attach_background(bg, mut side, text, agent, move job)
 }
 
 priv fn attach_background(bg: Background, mut side: Sidebar, command: str, agent: bool, move job: BackgroundJob) -> Outcome

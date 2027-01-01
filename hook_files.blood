@@ -1,0 +1,259 @@
+namespace ben
+
+priv const HOOK_BYTES: u64 = 4_194_304
+priv const HOOK_COUNT: u64 = 256
+
+priv fn hook_list_problem(raw: str) -> str {
+    let file = std.json.decode<Map<str, std.json.Value>>(raw) ?? return "It is not valid JSON."
+    for (key, _) in file.entries() { if key != "hooks" { return "Unknown field \"${clipped(key, 40)}\". Expected {\"hooks\": [...]}." } }
+    let list = file.get("hooks") ?? return ""
+    let items = std.json.decode<Vec<Map<str, std.json.Value>>>(std.json.encode(list)) ?? return "\"hooks\" must be a list of objects."
+    let known: Vec<str> = ["on", "run", "name", "provider", "model", "tool", "files", "agent", "project", "timeout", "env"]
+    for item in items {
+        for (key, _) in item.entries() { if !known.contains(key) { return "Unknown field \"${clipped(key, 40)}\" in a hook." } }
+    }
+    ""
+}
+
+priv fn hook_name(spec: HookSpec) -> str {
+    if !spec.name.is_empty() { return spec.name.clone() }
+    let file = std.path.file_name(spec.run) ?? return ""
+    let end = file.len()
+    for i in 1..file.len() { if file.byte(i) == '.' { end = i } }
+    file[..end].clone()
+}
+
+priv fn hook_spec_problem(s: HookSpec, local: bool) -> str {
+    let name = hook_name(s)
+    if !plugin_component(name) { return "Give the hook for \"${clipped(s.run, 60)}\" a name with letters, digits, hyphens or underscores." }
+    let events: u64 = 0
+    for raw in s.on.split(",") {
+        let on = raw.trim()
+        if !hook_events().contains(on) { return "$name uses the unknown event \"${clipped(on, 40)}\". Choose ${std.text.join(hook_events(), ", ")}." }
+        if (!s.tool.is_empty() || !s.files.is_empty()) && !about_tool(on) { return "$name filters by tool or files, but $on has no tool." }
+        events += 1
+    }
+    if s.timeout == 0 || s.timeout > 600 { return "$name needs a timeout from 1 to 600 seconds." }
+    for key in s.env {
+        if key.is_empty() { return "$name has an empty env name." }
+        for c in key.chars() {
+            if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '_' {
+                return "$name lists \"${clipped(key, 40)}\" in env. Use variable names only, not values."
+            }
+        }
+    }
+    if !local && (s.run.starts_with("/") || s.run.starts_with("~/")) { return "" }
+    for part in s.run.split("/") {
+        if !plugin_component(part) { return "$name must run a file inside the hooks folder." }
+    }
+    ""
+}
+
+priv fn read_hook_file(path: str, local: bool) -> Result<Vec<HookSpec>, str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .Ok([]) }
+    let real = if local { path.clone() } else { std.sys.Fs.resolve(path) ?? return .Err("Cannot read $path.") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, 65_536) ?? return .Err("Cannot read $path.")
+    let raw = bytes.to_str() ?? return .Err("Cannot use $path. It is not UTF-8 text.")
+    let bad = hook_list_problem(raw)
+    if !bad.is_empty() { return .Err("Cannot use $path. $bad") }
+    let file = std.json.decode<HookFile>(raw) ?? return .Err("Cannot use $path. Each hook needs \"on\" and \"run\", with text values, a numeric timeout and a list for env.")
+    let names: Set<str> = Set.new()
+    for s in file.hooks {
+        let problem = hook_spec_problem(s, local)
+        if !problem.is_empty() { return .Err("Cannot use $path. $problem") }
+        if !names.insert(hook_name(s)) { return .Err("Cannot use $path. Two hooks are named ${hook_name(s)}. Give one another \"name\".") }
+    }
+    .Ok(file.hooks)
+}
+
+// Fingerprint every file a project's hooks consist of, including whether it
+// can be executed. Links could point at something that changes on its own.
+priv fn hash_hook(path: str, mut files: Map<str, str>, mut total: u64) -> str needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) ?? return "Cannot read $path."
+    if info.kind is .Dir {
+        for item in std.sys.Fs.list(path) ?? return "Cannot list $path." {
+            let problem = hash_hook("$path/${item.name}", mut files, mut total)
+            if !problem.is_empty() { return problem }
+        }
+        return ""
+    }
+    if !(info.kind is .File) { return "$path is a link or a special file, which project hooks cannot use." }
+    total += info.len
+    if total > HOOK_BYTES || files.len() >= HOOK_COUNT { return "The project's hooks exceed 4 MiB or 256 files." }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, HOOK_BYTES) ?? return "Cannot read $path."
+    let mark = if (info.mode & 0o111) != 0 { "x:" } else { "" }
+    files.insert(path.clone(), "$mark${std.enc.base64_str(std.crypto.sha256(bytes.view_of()), .UrlNoPad)}")
+    ""
+}
+
+// Paths are relative to the project, so moving it keeps the same record.
+priv fn project_hook_files(root: str) -> Result<Map<str, str>, str> needs { std.sys.Fs } {
+    let found: Map<str, str> = Map.new()
+    let total: u64 = 0
+    for path in ["$root/.ben/hooks.json", "$root/.ben/hooks"] {
+        if (try std.sys.Fs.lstat(path)).is_err() { continue }
+        let problem = hash_hook(path, mut found, mut total)
+        if !problem.is_empty() { return .Err(problem) }
+    }
+    let files: Map<str, str> = Map.new()
+    for (path, hash) in found.entries() { files.insert(path[root.len() + 1..].clone(), hash.clone()) }
+    .Ok(files)
+}
+
+priv fn hook_digest(files: Map<str, str>) -> str {
+    let names: Vec<str> = []
+    for (path, _) in files.entries() { names.push(path.clone()) }
+    names.sort()
+    let text = ""
+    for path in names { text.push("$path\0${files.get(path) ?? ""}\n") }
+    std.enc.base64_str(std.crypto.sha256(text), .UrlNoPad)
+}
+
+priv struct ProjectHooks {
+    specs: Vec<HookSpec> = [],
+    files: Map<str, str> = Map.new(),
+    root: str = "",
+    problem: str = "",
+}
+
+// Ben's own home can be the current directory's .ben, when it runs in $HOME.
+priv fn project_hooks() -> ProjectHooks needs { std.sys.Env, std.sys.Fs } {
+    let p = ProjectHooks {}
+    p.root = std.sys.Fs.resolve(".") ?? return p
+    if (try std.sys.Fs.lstat(".ben/hooks.json")).is_err() { return p }
+    if (std.sys.Fs.resolve(home()) ?? "") == (std.sys.Fs.resolve(".ben") ?? "?") { return p }
+    match project_hook_files(p.root) { .Ok(files) => { p.files = files }, .Err(why) => { p.problem = why; return p } }
+    match read_hook_file("${p.root}/.ben/hooks.json", true) { .Ok(specs) => { p.specs = specs }, .Err(why) => { p.problem = why } }
+    for s in p.specs {
+        if !p.files.contains(".ben/hooks/${s.run}") && p.problem.is_empty() { p.problem = "${hook_name(s)} runs .ben/hooks/${s.run}, which does not exist." }
+    }
+    p
+}
+
+// A linked worktree belongs to the same project as its main checkout.
+priv fn git_word(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } {
+    let cmd = project_git()
+    for arg in args { cmd.args.push(arg.clone()) }
+    let data = git_output(cmd) ?? return ""
+    (data.to_str() ?? return "").trim().clone()
+}
+
+priv fn project_root() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let here = std.sys.Fs.resolve(".") ?? return ""
+    let git = git_word(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if git.ends_with("/.git") { std.sys.Fs.resolve(git[..git.len() - 5].clone()) ?? here } else { here }
+}
+
+priv fn hook_switches() -> Map<str, bool> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${home()}/hooks-state.json"
+    if !std.sys.Fs.exists(path)? { return Map.new() }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 262_144)?
+    std.json.decode_bytes<Map<str, bool>>(raw.view_of()) ?? fail std.sys.io(.Invalid, path)
+}
+
+priv fn hook_enabled(switches: Map<str, bool>, label: str, project: str) -> bool {
+    switches.get("$label @ $project") ?? switches.get(label) ?? true
+}
+
+priv fn count_hooks(n: u64) -> str { if n == 1 { "1 hook" } else { "$n hooks" } }
+
+// Read the hooks again for each prompt, so edits apply without a restart.
+// Returns what the user should know about hooks that are off.
+priv fn load_hooks(mut o: Options) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if o.demo || o.clean || o.worker_job { return "" }
+    o.scope.hooks.clear()
+    o.scope.problem = ""
+    let dir = home()
+    if !dir.starts_with("/") { return "" }
+    let own = match read_hook_file("$dir/hooks.json", false) {
+        .Ok(specs) => specs
+        .Err(why) => { o.scope.problem = why.clone(); return why }
+    }
+    let shared = project_hooks()
+    let waiting = if shared.problem.is_empty() { count_hooks(shared.specs.len()) } else { "hooks" }
+    let notice = ""
+    if !shared.specs.is_empty() || !shared.problem.is_empty() {
+        let allowed = if o.trust { allowed_hooks(dir) ?? Map.new() } else { Map.new() }
+        let this = if shared.specs.len() == 1 && shared.problem.is_empty() { "It is" } else { "They are" }
+        notice = if !shared.problem.is_empty() { "Project hooks are off. ${shared.problem}" }
+            else if !o.trust { "This project has $waiting. $this off. Use /trust or ben trust to review." }
+            else if allowed.is_empty() { "This project has $waiting you have not allowed. $this off. Use /trust or ben trust to review." }
+            else if hook_digest(allowed) != hook_digest(shared.files) { "This project's hooks changed since you allowed them. They are off. Use /trust or ben trust to review." }
+            else { "" }
+    }
+    let share = notice.is_empty() && !shared.specs.is_empty()
+    if own.is_empty() && !share { return notice }
+    let root = project_root()
+    o.scope.project = root.clone()
+    o.scope.branch = git_word(["symbolic-ref", "--short", "-q", "HEAD"])
+    let switches = hook_switches() catch {
+        std.sys.IoError { path, .. } => { o.scope.problem = "Cannot read $path."; return o.scope.problem.clone() }
+    }
+    let user = std.sys.Env.var("HOME") ?? ""
+    for s in own {
+        let label = hook_name(s)
+        if !hook_enabled(switches, label, root) { continue }
+        let path = if s.run.starts_with("~/") { "$user/${s.run[2..]}" } else if s.run.starts_with("/") { s.run.clone() } else { "$dir/hooks/${s.run}" }
+        let spec = s.clone()
+        spec.project = s.project.replace("~/", "$user/")
+        o.scope.hooks.push(Hook { spec, label, path })
+    }
+    if !share { return notice }
+    let digest = hook_digest(shared.files)
+    for s in shared.specs {
+        let label = "project/${hook_name(s)}"
+        if !hook_enabled(switches, label, root) { continue }
+        o.scope.hooks.push(Hook { spec: s.clone(), label, path: "${shared.root}/.ben/hooks/${s.run}", root: shared.root.clone(), digest: digest.clone() })
+    }
+    notice
+}
+
+priv fn hook_access(run: str) -> str {
+    if run.ends_with(".js") || run.ends_with(".mjs") { "JavaScript, no file or network access" } else { "runs with your account's access" }
+}
+
+// The question covers exactly the files that were read for it. If one
+// changes while the user decides, its fingerprint no longer matches.
+priv fn ask_trust(p: ProjectHooks, before: Map<str, str>) -> Option<bool> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let color = terminal_color()
+    let out = "\nThis project has ${count_hooks(p.specs.len())} that can run code on your computer.\n"
+    for s in p.specs {
+        out.push("\n  ${tint(visible(hook_name(s)), "1", color)} on ${visible(s.on)}\n    .ben/hooks/${visible(s.run)} · ${hook_access(s.run)}\n")
+        if !s.env.is_empty() { out.push("    ${tint("Gets these environment variables from you: ${visible(std.text.join(s.env, ", "))}", "33", color)}\n") }
+    }
+    if !before.is_empty() {
+        let changes: Vec<str> = []
+        for (path, hash) in p.files.entries() {
+            let old = before.get(path) ?? ""
+            if old.is_empty() { changes.push("  new      $path") } else if old != hash { changes.push("  changed  $path") }
+        }
+        for (path, _) in before.entries() { if !p.files.contains(path) { changes.push("  removed  $path") } }
+        changes.sort()
+        if !changes.is_empty() { out.push("\nSince you last allowed them\n${visible(std.text.join(changes, "\n"))}\n") }
+    }
+    out.push("\nDo you trust this project?\n  ${tint("y", "1", color)}      Yes, and allow its hooks\n  ${tint("n", "1", color)}      Yes, but keep its hooks off\n  ${tint("v", "1", color)}      View the hook files first\n  ${tint("Enter", "1", color)}  Cancel\n")
+    std.sys.Stdio.eprintln(out)
+    loop {
+        let reply = line("Choose [y/n/v], or Enter to cancel ") ?? return .None
+        match std.text.ascii_lower_str(reply.trim()) {
+            "y" | "yes" => return .Some(true)
+            "n" | "no" => return .Some(false)
+            "v" | "view" => show_hook_files(p)
+            _ => return .None
+        }
+    }
+}
+
+priv fn show_hook_files(p: ProjectHooks) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let names: Vec<str> = []
+    for (path, _) in p.files.entries() { names.push(path.clone()) }
+    names.sort()
+    for path in names {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("${p.root}/$path", HOOK_BYTES) catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("${visible(path)} · ${kind.message()}"); continue }
+        }
+        let text = bytes.to_str() ?? "(binary file, ${bytes.len()} bytes)"
+        std.sys.Stdio.eprintln("\n${tint("── ${visible(path)}", "1;36", terminal_color())}\n${visible(text).trim_end()}")
+    }
+    std.sys.Stdio.eprintln("")
+}

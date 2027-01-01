@@ -1,0 +1,224 @@
+namespace ben
+
+priv const HOOK_USAGE: str = "Use hooks add EVENT FILE [--provider P] [--model M] [--tool T] [--files F] [--agent A] [--project DIR | --here] [--timeout SECONDS] [--env NAME] [--name NAME], hooks remove NAME, hooks enable NAME [--here], hooks disable NAME [--here], hooks test NAME [EVENT] or hooks list."
+
+priv fn hooks_command(mut o: Options, args: str) -> Outcome
+    needs { HookSystem } fails { std.sys.IoError } {
+    if o.clean { return problem("Hooks are off with --no-config.") }
+    let (verb, rest) = split_command(args)
+    match verb {
+        "" | "list" => hook_list(mut o)?
+        "add" => add_hook(rest)?
+        "remove" => remove_hook(rest)?
+        "enable" | "disable" => switch_hook(mut o, rest, verb == "enable")?
+        "test" => test_hook(mut o, rest)
+        _ => problem(HOOK_USAGE)
+    }
+}
+
+priv fn hook_filters(s: HookSpec) -> str {
+    let out = ""
+    for (key, value) in [("provider", s.provider.clone()), ("model", s.model.clone()), ("tool", s.tool.clone()), ("files", s.files.clone()),
+        ("agent", s.agent.clone()), ("project", s.project.clone())] {
+        if !value.is_empty() { out.push(" · $key $value") }
+    }
+    out
+}
+
+priv fn hook_list(mut o: Options) -> Outcome needs { HookSystem } fails { std.sys.IoError } {
+    let notice = load_hooks(mut o)
+    if !o.scope.problem.is_empty() { return problem(o.scope.problem) }
+    let dir = home()
+    let own = match read_hook_file("$dir/hooks.json", false) { .Ok(s) => s, .Err(why) => return problem(why) }
+    let shared = project_hooks()
+    let switches = hook_switches()?
+    let root = project_root()
+    let rows: Vec<str> = []
+    for s in own {
+        let on = hook_enabled(switches, hook_name(s), root)
+        rows.push("${if on { "●" } else { "○" }} ${hook_name(s)} · ${s.on} · ${s.run}${hook_filters(s)}${if on { "" } else { " · disabled" }}")
+    }
+    for s in shared.specs {
+        let label = "project/${hook_name(s)}"
+        let state = if !notice.is_empty() { " · not allowed" } else if hook_enabled(switches, label, root) { "" } else { " · disabled" }
+        rows.push("${if state.is_empty() { "●" } else { "○" }} $label · ${s.on} · .ben/hooks/${s.run}${hook_filters(s)}$state")
+    }
+    if rows.is_empty() { rows.push("No hooks yet. Try hooks add before_tool guard.js --tool bash") }
+    if !notice.is_empty() { rows.push(notice) }
+    Outcome { ok: true, content: std.text.join(rows, "\n") }
+}
+
+priv fn save_hooks(path: str, hooks: Vec<HookSpec>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.format_pretty(std.json.encode(HookFile { hooks: hooks.clone() })) ?? fail std.sys.io(.Invalid, path)
+    // Keep a link into a dotfiles folder a link.
+    let target = if std.sys.Fs.exists(path)? { std.sys.Fs.resolve(path)? } else { path.clone() }
+    std.sys.write_text(target, "$text\n")?
+}
+
+priv fn hook_home() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = home()
+    if !dir.starts_with("/") { fail std.sys.io(.Invalid, "Set HOME or use an absolute BEN_HOME") }
+    std.sys.Fs.make_dir_all("$dir/hooks")?
+    dir
+}
+
+priv fn add_hook(args: str) -> Outcome needs { HookSystem } fails { std.sys.IoError } {
+    let words: Vec<str> = []
+    for word in args.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    if words.len() < 2 { return problem(HOOK_USAGE) }
+    let s = HookSpec { on: words[0].clone(), run: words[1].clone() }
+    let i: u64 = 2
+    while i < words.len() {
+        let flag = words[i]
+        i += 1
+        if flag == "--here" { s.project = project_root(); continue }
+        if i == words.len() { return problem("Missing value for $flag.") }
+        let value = words[i].clone()
+        i += 1
+        match flag {
+            "--provider" => s.provider = value
+            "--model" => s.model = value
+            "--tool" => s.tool = value
+            "--files" => s.files = value
+            "--agent" => s.agent = value
+            "--project" => s.project = value
+            "--name" => s.name = value
+            "--timeout" => s.timeout = std.num.parse_u64(value) ?? 0
+            "--env" => s.env.push(value)
+            _ => return problem("Unknown option $flag. $HOOK_USAGE")
+        }
+    }
+    let bad = hook_spec_problem(s, false)
+    if !bad.is_empty() { return problem(bad) }
+    let dir = hook_home()?
+    let path = "$dir/hooks.json"
+    let hooks = match read_hook_file(path, false) { .Ok(list) => list, .Err(why) => return problem(why) }
+    let name = hook_name(s)
+    for h in hooks { if hook_name(h) == name { return problem("There is already a hook named $name. Add --name NAME or remove it first.") } }
+    let note = ""
+    if !s.run.starts_with("/") && !s.run.starts_with("~/") {
+        let file = "$dir/hooks/${s.run}"
+        if !std.sys.Fs.exists(file)? {
+            let (event, _) = split_command(s.on.replace(",", " "))
+            let body = hook_starter(event, s.run)
+            if body.is_empty() { note = " Create $file and make it executable." }
+            else {
+                std.sys.Fs.make_dir_all(std.path.parent(file) ?? dir)?
+                std.sys.write_text(file, body)?
+                note = " Edit $file, which has a starting point that does nothing yet."
+            }
+        }
+    }
+    hooks.push(move s)
+    save_hooks(path, hooks)?
+    Outcome { ok: true, content: "Added $name.$note Try it with hooks test $name." }
+}
+
+priv fn hook_starter(event: str, run: str) -> str {
+    let accepts = hook_answers(event)
+    let field = if accepts.is_empty() { "" } else { accepts[0].clone() }
+    if run.ends_with(".js") || run.ends_with(".mjs") {
+        let use = if field.is_empty() { "  // This event takes no answer." } else { "  // return { $field: \"…\" }" }
+        return "// $event hook. See docs/hooks.md for the fields of e.\nexport default (e) => {\n$use\n}\n"
+    }
+    if run.ends_with(".sh") {
+        let use = if accepts.contains("deny") { "# To block, print a reason to stderr and use: exit 2" }
+            else if field.is_empty() { "# This event takes no answer." }
+            else { "# To tell the model something, print it to stderr and use: exit 2" }
+        return "#!/bin/sh\n# $event hook. The event is JSON on stdin.\n$use\ncat > /dev/null\nexit 0\n"
+    }
+    if run.ends_with(".blood") {
+        let use = if field.is_empty() { "" } else { "    // To answer: std.sys.Stdio.write_out(\"{\\\"$field\\\":\\\"…\\\"}\\n\")?\n" }
+        return "// $event hook. Add the fields you need to Event.\n@derive(std.Json)\nstruct Event { event: str, provider: str, model: str }\n\nfn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {\n    let raw = std.sys.Stdio.read_all_bytes(16_777_216)?\n    let e = std.json.decode_bytes<Event>(raw.view_of())?\n    std.sys.Stdio.eprintln(\"$${e.event} on $${e.provider}\")\n$use}\n"
+    }
+    ""
+}
+
+priv fn remove_hook(name: str) -> Outcome needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${hook_home()?}/hooks.json"
+    let hooks = match read_hook_file(path, false) { .Ok(list) => list, .Err(why) => return problem(why) }
+    for i in 0..hooks.len() {
+        if hook_name(hooks[i]) != name { continue }
+        let run = hooks[i].run.clone()
+        let _ = hooks.try_remove(i)
+        save_hooks(path, hooks)?
+        return Outcome { ok: true, content: "Removed $name. Its file $run is still there." }
+    }
+    problem("You have no hook named ${clipped(name, 64)}.")
+}
+
+priv fn switch_hook(mut o: Options, args: str, on: bool) -> Outcome needs { HookSystem } fails { std.sys.IoError } {
+    let (name, rest) = split_command(args)
+    if name.is_empty() || (!rest.is_empty() && rest != "--here") { return problem(HOOK_USAGE) }
+    let dir = hook_home()?
+    let known = false
+    match read_hook_file("$dir/hooks.json", false) {
+        .Ok(list) => { for s in list { if hook_name(s) == name { known = true } } }
+        .Err(why) => return problem(why)
+    }
+    let shared = name.starts_with("project/")
+    if shared { for s in project_hooks().specs { if "project/${hook_name(s)}" == name { known = true } } }
+    if !known { return problem("No hook named ${clipped(name, 72)}. Use hooks list.") }
+    let path = "$dir/hooks-state.json"
+    let lock = std.sys.Fs.lock_path(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let switches = hook_switches()?
+    let root = project_root()
+    let here = shared || rest == "--here"
+    // Without --here the choice applies everywhere, including this project.
+    if !here { let _ = switches.remove("$name @ $root") }
+    switches.insert(if here { "$name @ $root" } else { name.clone() }, on)
+    std.sys.write_text(path, std.json.encode(switches))?
+    let _ = load_hooks(mut o)
+    Outcome { ok: true, content: "${if on { "Enabled" } else { "Disabled" }} $name${if here { " in this project" } else { "" }}." }
+}
+
+// Run one hook on sample input, ignoring its filters.
+priv fn test_hook(mut o: Options, args: str) -> Outcome needs { HookSystem } {
+    let (name, rest) = split_command(args)
+    let notice = load_hooks(mut o)
+    if !o.scope.problem.is_empty() { return problem(o.scope.problem) }
+    for h in o.scope.hooks {
+        if h.label != name { continue }
+        let (first, _) = split_command(h.spec.on.replace(",", " "))
+        let event = if rest.is_empty() { first } else { rest.clone() }
+        if !hook_on(h.spec, event) { return problem("$name does not run on $event.") }
+        let ev = sample_event(o, h, event)
+        let timer = std.time.Timer.start()
+        let done = match run_hook(o, h, ev) { .Ok(r) => r, .Err(why) => return problem("$name failed. $why") }
+        let out = "$name · $event · ${timer.elapsed_ms()} ms · exit ${done.code}\n\nInput\n${std.json.format_pretty(std.json.encode(ev)) ?? ""}"
+        if !done.err.trim().is_empty() { out.push("\n\nstderr\n${clipped(done.err.trim(), 4000)}") }
+        match hook_reply(event, done) {
+            .Ok(fields) => {
+                if fields.is_empty() { out.push("\n\nDecision\nnone, so Ben continues as usual") }
+                else { out.push("\n\nDecision\n${std.json.format_pretty(std.json.encode(fields)) ?? ""}") }
+            }
+            .Err(why) => return problem("$out\n\n$why")
+        }
+        return Outcome { ok: true, content: out }
+    }
+    let extra = if notice.is_empty() { "" } else { " $notice" }
+    problem("No active hook named ${clipped(name, 72)}. Use hooks list.$extra")
+}
+
+priv fn sample_event(o: Options, h: Hook, event: str) -> HookEvent needs { std.sys.Fs } {
+    let ev = hook_event(o, event)
+    ev.hook = h.label.clone()
+    ev.source = "test"
+    match event {
+        "session_start" | "session_end" => ev.reason = "new"
+        "prompt_submit" | "agent_start" => ev.prompt = .Some("Fix the failing test")
+        "turn_end" | "agent_end" => { ev.answer = .Some("The test passes now."); ev.ok = .Some(true); ev.files = ["src/app.js"]; ev.attempt = .Some(1) }
+        _ => ()
+    }
+    if about_tool(event) {
+        let edit = event == "after_edit" || hook_filter(h.spec.tool, "edit") && !h.spec.tool.is_empty() || !h.spec.files.is_empty()
+        let tool = if edit {
+            HookTool { name: "edit", path: "src/app.js", arguments: std.json.Value.parse(r#"{"path":"src/app.js","oldText":"a","newText":"b"}"#) ?? .Null }
+        } else { HookTool { name: "bash", arguments: std.json.Value.parse(r#"{"command":"rm -rf build"}"#) ?? .Null } }
+        if event == "after_tool" { tool.result = .Some("done"); tool.ok = .Some(true); tool.elapsed_ms = .Some(12) }
+        if event == "after_edit" { ev.files = ["src/app.js"] }
+        ev.tool = .Some(tool)
+    }
+    ev
+}

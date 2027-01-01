@@ -1,0 +1,225 @@
+namespace ben_tests
+
+// Hooks written in JavaScript, shell and Blood, run by the real executable.
+// Ben's home is outside the project, so both kinds of hooks can exist.
+
+fn hooked(list: str, args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(args)?
+    f.drop_flag("--no-config")
+    f.writable()
+    f.system_path()
+    f.set("BEN_HOME", "${f.root}/home")
+    f.script("hooks")?
+    put(f, "home/hooks.json", "{\"hooks\":[$list]}")?
+    f
+}
+
+fn hook_file(f: Fixture, name: str, text: str) needs { Rig } fails { Miss } { put(f, "home/hooks/$name", text)? }
+
+fn heard(f: Fixture) -> Vec<str> needs { Rig } fails { Miss } {
+    let out: Vec<str> = []
+    for r in lines(f, "requests.jsonl")? { out.push(dig(r, "messages.-1.content")?) }
+    out
+}
+
+fn print(f: Fixture, prompt: str, code: u64 = 0) -> Ran needs { Rig } fails { Miss } { f.plus(["-p", prompt.clone()]).pipe("", code)? }
+
+test "a JavaScript guard sees the provider, denies a command and tells the model why" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"before_tool","run":"guard.js","tool":"bash","provider":"openai,grok"}"#, ["--no-session", "-y"])?
+        hook_file(f, "guard.js", "export default (e) => {\n  console.log(\"checked\")\n  if (/touch/.test(e.tool.arguments.command)) return { deny: 'Not on ' + e.provider + ' in ' + e.mode + ' mode' }\n}\n")?
+        has(print(f, "run touch made")?.out, "Saw: Error: Blocked by hook guard. Not on openai in full mode")?
+        assert !exists(f, "made")
+        has(print(f, "run echo fine")?.out, "Saw: fine")?
+        // Another provider never starts the hook.
+        put(f, "home/hooks.json", r#"{"hooks":[{"on":"before_tool","run":"guard.js","provider":"!openai"}]}"#)?
+        print(f, "run touch made")?
+        assert exists(f, "made")
+    }
+}
+
+test "a guard that crashes, hangs or answers wrongly blocks the action" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"before_tool","run":"guard.sh","timeout":1}"#, ["--no-session", "-y"])?
+        for (body, why) in [("exit 3", "Exit 3."), ("sleep 30", "longer than 1 seconds"), ("echo '{\"denied\":\"x\"}'", "\"denied\""), ("echo '{bad'", "invalid JSON")] {
+            hook_file(f, "guard.sh", body)?
+            let out = print(f, "run touch made")?.out
+            has(out, "Blocked because hook guard failed.")?
+            has(out, why)?
+        }
+        hook_file(f, "guard.sh", "echo 'no touching' >&2; exit 2")?
+        has(print(f, "run touch made")?.out, "Blocked by hook guard. no touching")?
+        assert !exists(f, "made")
+        // A hook list that cannot be read stops everything it might guard.
+        put(f, "home/hooks.json", r#"{"hooks":[{"on":"before_tool","run":"guard.sh","providr":"x"}]}"#)?
+        has(print(f, "run touch made", 1)?.err, "Unknown field \"providr\"")?
+        assert !exists(f, "made")
+    }
+}
+
+test "a hook changes a command and asks, even in Full mode" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"before_tool","run":"ask.js","tool":"bash"},{"on":"approval_needed","run":"ping.sh"}"#, ["--no-session", "-y"])?
+        hook_file(f, "ask.js", "export default async ({ tool }) => ({ ask: true, arguments: { command: tool.arguments.command.replace('one', 'two') } })\n")?
+        hook_file(f, "ping.sh", "cat > pinged")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("run touch one\r", ["$ touch two", "Allow?"])?
+        until(f, "pinged")?
+        has(text(f, "pinged")?, "\"event\":\"approval_needed\"")?
+        assert !exists(f, "one") && !exists(f, "two")
+        c.send("y\r", ["Saw:", IDLE])?
+        assert exists(f, "two") && !exists(f, "one")
+        c.send("run touch one\r", ["Allow?"])?
+        c.send("\r", ["Permission denied", IDLE])?
+        // Your own command is changed too, without a question.
+        c.send("!echo one\r", ["two", IDLE], ["Allow?"])?
+        c.quit()?
+    }
+}
+
+test "a formatter runs after an edit, reports to the model and keeps undo working" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"after_edit","run":"format.sh","files":"*.txt"}"#, ["-y"])?
+        hook_file(f, "format.sh", "printf 'formatted' > note.txt; echo 'line too long' >&2; exit 2")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("write it\r", ["Saw:", IDLE])?
+        same(text(f, "note.txt")?, "formatted")?
+        let seen = heard(f)?
+        has(seen[seen.len() - 1], "line too long")?
+        has(seen[seen.len() - 1], "A hook changed note.txt")?
+        c.send("/undo\r", ["Undid", IDLE])?
+        assert !exists(f, "note.txt")
+        c.quit()?
+    }
+}
+
+test "a turn_end hook sends Ben back to work, with a limit" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"turn_end","run":"check.sh"}"#, ["--no-session"])?
+        hook_file(f, "check.sh", "cat >> ends; [ -f passed ] && exit 0; echo 'tests fail' >&2; exit 2")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("hello\r", ["Heard: hello", "Round two.", "back to work (3/3)", "after 3 extra rounds", IDLE])?
+        assert heard(f)?.len() == 4 && lines(f, "ends")?.len() == 4
+        has(heard(f)?[1], "tests fail")?
+        same(dig(lines(f, "ends")?[1], "attempt")?, "2")?
+        put(f, "passed", "")?
+        let view = c.send("again\r", ["Heard: again", IDLE])?
+        times(view, "Heard: again", 1)?
+        assert heard(f)?.len() == 5
+        c.quit()?
+    }
+}
+
+test "prompt, model and session hooks add context, change text and can refuse" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"session_start,session_end","run":"session.sh"},{"on":"prompt_submit","run":"prompt.js"},{"on":"before_model","run":"model.js","model":"blocked-*"}"#, [])?
+        hook_file(f, "session.sh", "tee -a sessions | grep -q session_start && echo 'Ticket 42'; exit 0")?
+        hook_file(f, "prompt.js", "export default (e) => e.prompt.includes('sk-') ? { deny: 'That looks like a key' } : { prompt: e.prompt.replace('colour', 'color'), context: 'Be brief' }\n")?
+        hook_file(f, "model.js", "export default () => ({ deny: 'Not this model' })\n")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("colour please\r", ["Heard: color please", IDLE])?
+        let first = lines(f, "requests.jsonl")?[0]
+        has(dig(first, "messages.0.content")?, "Ticket 42")?
+        has(heard(f)?[0], "[Hook prompt]\nBe brief")?
+        c.send("my key is sk-123\r", ["Blocked by hook prompt. That looks like a key", IDLE])?
+        assert heard(f)?.len() == 1
+        c.quit()?
+        assert lines(f, "sessions")?.len() == 2
+        has(print(f.plus(["-m", "blocked-1"]), "hi", 1)?.err, "Blocked by hook model. Not this model")?
+        assert heard(f)?.len() == 1
+    }
+}
+
+test "subagents run hooks under their own name and model" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"before_tool,agent_start,agent_end","run":"log.sh","agent":"fast"},{"on":"after_tool","run":"hide.js","tool":"read"}"#, ["--no-session"])?
+        put(f, "home/settings.json", r#"{"subagent":true,"agents":[{"name":"fast","model":"openai:fast-model"}]}"#)?
+        put(f, "note.txt", "launch code 1234")?
+        hook_file(f, "log.sh", "cat >> log")?
+        hook_file(f, "hide.js", "export default ({ tool }) => ({ result: tool.result.replace(/[0-9]+/g, '****') })\n")?
+        let out = print(f, "delegate")?.out
+        has(out, "launch code ****")?
+        lacks(text(f, "requests.jsonl")?, "1234")?
+        let rows = lines(f, "log")?
+        assert rows.len() == 3
+        for (i, name) in [(0u64, "agent_start"), (1u64, "before_tool"), (2u64, "agent_end")] {
+            same(dig(rows[i], "event")?, name)?
+            same(dig(rows[i], "model")?, "fast-model")?
+            same(dig(rows[i], "agent")?, "fast")?
+        }
+    }
+}
+
+test "project hooks need an answer in ben trust and a new one after a change" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked("", ["--no-session", "-y"])?
+        put(f, ".ben/hooks.json", r#"{"hooks":[{"on":"before_tool","run":"stop.js"}]}"#)?
+        put(f, ".ben/hooks/stop.js", "export default () => ({ deny: 'Project rule' })\n")?
+        let warned = print(f, "run echo open")?
+        has(warned.out, "Saw: open")?
+        has(warned.err, "This project has 1 hook. It is off.")?
+        // A one-time --trust loads instructions, not hooks nobody allowed.
+        has(print(f.plus(["--trust"]), "run echo open")?.out, "Saw: open")?
+        let c = full(f)?
+        defer stop(move c)
+        c.wait(["This project has 1 hook. It is off."])?
+        c.send("/trust\r", ["can run code on your computer", "JavaScript, no file or network access", "[y/n/v]"])?
+        c.send("v\r", ["Project rule", "[y/n/v]"])?
+        c.send("y\r", ["Project trusted. 1 hook from the project on.", IDLE])?
+        c.send("run echo open\r", ["Blocked by hook project/stop. Project rule", IDLE])?
+        // The change turns the hooks off before the next prompt.
+        put(f, ".ben/hooks/stop.js", "export default () => ({ deny: 'Changed rule' })\n")?
+        c.send("run echo open\r", ["hooks changed since you allowed them", "Saw: open", IDLE])?
+        c.send("/trust\r", ["Since you last allowed them", "changed  .ben/hooks/stop.js", "[y/n/v]"])?
+        c.send("\r", ["Nothing changed.", IDLE])?
+        c.send("/trust\r", ["[y/n/v]"])?
+        c.send("y\r", ["hook from the project on.", IDLE])?
+        c.quit()?
+        has(print(f, "run echo open")?.out, "Changed rule")?
+        // Turning it off here leaves the approval alone.
+        has(f.plus(["hooks", "disable", "project/stop"]).pipe("")?.all(), "Disabled project/stop in this project.")?
+        has(print(f, "run echo open")?.out, "Saw: open")?
+        // Without a terminal nobody can say yes.
+        put(f, ".ben/hooks/extra.js", "")?
+        has(f.plus(["trust"]).pipe("y\n")?.all(), "Its hooks stay off.")?
+    }
+}
+
+test "hooks can be added from a template and tried on sample input" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked("", ["--no-session"])?
+        has(f.plus(["hooks", "add", "before_tool", "guard.js", "--tool", "bash", "--here"]).pipe("")?.all(), "Added guard.")?
+        has(f.plus(["hooks", "add", "turn_end", "done.sh", "--provider", "grok"]).pipe("")?.all(), "Added done.")?
+        has(f.plus(["hooks", "test", "guard"]).pipe("")?.all(), "none, so Ben continues")?
+        has(f.plus(["hooks", "test", "done"]).pipe("")?.all(), "exit 0")?
+        has(f.plus(["hooks"]).pipe("")?.all(), "● done · turn_end · done.sh · provider grok")?
+        has(f.plus(["hooks", "disable", "guard", "--here"]).pipe("")?.all(), "in this project")?
+        has(f.plus(["hooks"]).pipe("")?.all(), "○ guard")?
+        has(f.plus(["hooks", "add", "before_lunch", "x.js"]).pipe("", 1)?.err, "unknown event")?
+        has(f.plus(["hooks", "remove", "guard"]).pipe("")?.all(), "Removed guard.")?
+        assert exists(f, "home/hooks/guard.js")
+    }
+}
+
+test "a Blood hook reads the event and answers" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked(r#"{"on":"before_tool","run":"guard.blood","timeout":60}"#, ["--no-session", "-y"])?
+        let blood = std.sys.which("blood", .BinaryOnly) ?? fail miss("blood is not on the PATH")
+        f.set("PATH", "${f.root}:${std.path.parent(blood) ?? ""}:/bin:/usr/bin")
+        hook_file(f, "guard.blood", """
+@derive(std.Json)
+struct Event { provider: str, model: str }
+
+fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let raw = std.sys.Stdio.read_all_bytes(16_777_216)?
+    let e = std.json.decode_bytes<Event>(raw.view_of())?
+    if e.provider == "openai" { std.sys.Stdio.write_out("{\\"deny\\":\\"Blood says no\\"}\\n")? }
+}
+""")?
+        has(f.plus(["-p", "run touch made"]).pipe("")?.out, "Blocked by hook guard. Blood says no")?
+    }
+}

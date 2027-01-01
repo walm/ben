@@ -12,7 +12,7 @@ ben --read-only --json -p "/review inspect the parser"
 
 Headless runs print the answer to stdout and tool activity to stderr. Ben keeps the model's original Markdown. Without an interactive terminal, Ben denies any request that needs approval. Use `--mode auto` to allow workspace edits through the native file tools while keeping model-requested Bash disabled in headless runs. Only `--mode full` or `--yes` pre-approves Bash. Review [Tools and approvals](tools.md) before automating edits.
 
-With `--json`, stdout carries one JSON object per line. Each event includes `type`, `content` and an optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `answer` and `error`. A successful run ends with the complete `answer` and cumulative session [usage counters](reliability.md#while-chatting). If you assemble the answer from deltas, avoid printing the final answer a second time.
+With `--json`, stdout carries one JSON object per line. Each event includes `type`, `content` and an optional tool `name`. Types include `delta`, `progress`, `tool`, `result`, `hook`, `answer` and `error`. A successful run ends with the complete `answer` and cumulative session [usage counters](reliability.md#while-chatting). If you assemble the answer from deltas, avoid printing the final answer a second time.
 
 Use `--no-stream` for buffered output. ChatGPT plan requests still stream over HTTP and Ben waits for the completion event before running any tools.
 

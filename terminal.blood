@@ -45,6 +45,8 @@ priv struct Event {
     @std.Json(omit_empty) usage: Option<Usage> = .None,
     // Private fullscreen events only. Public JSON output stays unchanged.
     @std.Json(omit_empty) timing: Option<ReplyTiming> = .None,
+    // A hook asked for this approval, whatever the current mode is.
+    @std.Json(omit_empty) forced: Option<bool> = .None,
 }
 
 priv fn send_event(record: Event) needs { std.sys.Stdio } {
@@ -68,6 +70,7 @@ pub fn event(o: Options, kind: str, content: str, name: str = "", usage: Option<
             "tool" => "› $name",
             "result" => "  ↳",
             "error" => "error",
+            "hook" => "hook",
             _ => "ben",
         }
         let display = visible(content)

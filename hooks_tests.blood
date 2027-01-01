@@ -1,0 +1,111 @@
+namespace ben
+
+priv fn sample(list: str) -> Result<Vec<HookSpec>, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/hooks.json", "{\"hooks\":[$list]}")?
+    read_hook_file("/hooks.json", false)
+}
+
+priv fn script(code: str) -> (str, str) fails { bloodjs.JsError } {
+    hook_script(HookScript { name: "x.js", code: code.clone(), event: r#"{"provider":"grok"}"#, timeout: 1000 })?
+}
+
+priv fn said(out: str, code: u64) -> HookOutput { HookOutput { code, out: out.clone(), err: "why" } }
+
+priv fn fingerprint() -> str needs { std.sys.Fs } {
+    match project_hook_files("/p") { .Ok(files) => hook_digest(files), .Err(_) => "" }
+}
+
+test "hook filters take lists, wildcards and exclusions" {
+    for (list, value) in [("", "grok"), ("grok", "grok"), ("openai, grok", "grok"), ("claude-*", "claude-opus-5-6"), ("*.ts", "src/a.ts"),
+        ("!omlx", "grok"), ("claude-*,!*haiku*", "claude-opus-5-6"), ("*", ""), ("src/*/x", "src/a/b/x")] {
+        assert hook_filter(list, value)
+    }
+    for (list, value) in [("grok", "grok2"), ("grok", ""), ("!omlx", "omlx"), ("claude-*,!*haiku*", "claude-haiku-5-5"), ("*.ts", "a.tsx"), ("src/*/x", "src/x")] {
+        assert !hook_filter(list, value)
+    }
+}
+
+test "a hook runs only when its event and every filter match" {
+    provide { std.sys.MemFs } {
+        let o = Options { provider: "grok", model: "grok-4.7", scope: HookScope { project: "/work/shop" } }
+        let spec = HookSpec { on: "before_tool, after_edit", run: "x.js", provider: "grok", tool: "edit", files: "src/*", project: "/work/*", agent: "main" }
+        let h = Hook { spec, label: "x", path: "/x.js" }
+        let ev = hook_event(o, "before_tool")
+        assert !hook_matches(h, ev)
+        ev.tool = .Some(HookTool { name: "edit", path: "src/a.js" })
+        assert hook_matches(h, ev)
+        ev.tool = .Some(HookTool { name: "edit", path: "docs/a.md" })
+        assert !hook_matches(h, ev)
+        ev.tool = .Some(HookTool { name: "bash" })
+        assert !hook_matches(h, ev)
+        ev.tool = .Some(HookTool { name: "edit", path: "src/a.js" })
+        ev.agent = "scout"
+        assert !hook_matches(h, ev)
+        ev.agent = "main"
+        ev.event = "after_tool"
+        assert !hook_matches(h, ev)
+    }
+}
+
+test "answers are checked against the event, and exit 2 picks the right one" {
+
+    match hook_reply("before_tool", said("", 2)) { .Ok(f) => { assert hook_text(f, "deny") == .Some("why") }, .Err(_) => { assert false } }
+    match hook_reply("turn_end", said("", 2)) { .Ok(f) => { assert hook_text(f, "continue") == .Some("why") }, .Err(_) => { assert false } }
+    match hook_reply("after_edit", said("", 2)) { .Ok(f) => { assert hook_text(f, "context") == .Some("why") }, .Err(_) => { assert false } }
+    match hook_reply("session_start", said("Ticket 42", 0)) { .Ok(f) => { assert hook_text(f, "context") == .Some("Ticket 42") }, .Err(_) => { assert false } }
+    for (event, out) in [("before_tool", "checked 3 files"), ("turn_end", "null"), ("after_edit", "")] {
+        match hook_reply(event, said(out, 0)) { .Ok(f) => { assert f.is_empty() }, .Err(_) => { assert false } }
+    }
+    for (event, out) in [("before_tool", r#"{"approve":true}"#), ("before_tool", r#"{"deny":true}"#), ("before_tool", r#"{"arguments":"x"}"#),
+        ("turn_end", r#"{"deny":"x"}"#), ("before_tool", "{")] {
+        assert hook_reply(event, said(out, 0)) is .Err(_)
+    }
+    assert hook_reply("before_tool", said("", 1)) is .Err(_) && hook_reply("session_end", said("", 2)) is .Err(_)
+    // Nothing a hook returns can stand in for the user's approval.
+    for event in hook_events() { for field in ["approve", "allow", "ask_user"] { assert !hook_answers(event).contains(field) } }
+}
+
+test "hook files reject mistakes that would silently widen or disable a hook" {
+    provide { std.sys.MemFs } {
+        assert sample(r#"{"on":"before_tool","run":"guard.js"},{"on":"turn_end","run":"~/bin/done.sh","timeout":60,"env":["TOKEN"]}"#)? is .Ok(_)
+        for bad in [r#"{"on":"before_tool","run":"a.js","provder":"x"}"#, r#"{"on":"before_lunch","run":"a.js"}"#, r#"{"on":"","run":"a.js"}"#,
+            r#"{"on":"turn_end","run":"../a.js"}"#, r#"{"on":"turn_end","run":"a.js","tool":"bash"}"#, r#"{"on":"turn_end","run":"a.js","timeout":0}"#,
+            r#"{"on":"turn_end","run":"a.js","env":["A=b"]}"#, r#"{"on":"turn_end","run":"a.js"},{"on":"turn_end","run":"a.sh"}"#, r#"{"run":"a.js"}"#] {
+            assert sample(bad)? is .Err(_)
+        }
+        std.sys.write_text("/hooks.json", r#"{"hook":[]}"#)?
+        assert read_hook_file("/hooks.json", false) is .Err(_)
+        // A project's hook cannot name a program elsewhere on the machine.
+        std.sys.write_text("/hooks.json", r#"{"hooks":[{"on":"turn_end","run":"/bin/date"}]}"#)?
+        assert read_hook_file("/hooks.json", false) is .Ok(_) && read_hook_file("/hooks.json", true) is .Err(_)
+    }
+}
+
+test "the project fingerprint covers names and contents of every file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/.ben/hooks/lib")?
+        std.sys.write_text("/p/.ben/hooks.json", "{}")?
+        std.sys.write_text("/p/.ben/hooks/lib/a.sh", "one")?
+
+        let first = fingerprint()
+        assert !first.is_empty() && first == fingerprint()
+        std.sys.write_text("/p/.ben/hooks/lib/a.sh", "two")?
+        let second = fingerprint()
+        assert second != first
+        std.sys.write_text("/p/.ben/hooks/b.js", "")?
+        assert fingerprint() != second
+    }
+}
+
+test "JavaScript hooks export a function and have no way out of the sandbox" {
+
+    let (out, log) = script("// note\nexport default async function check({ provider }) {\n  console.log('seen')\n  return { deny: provider }\n}")?
+    assert out == r#"{"deny":"grok"}"# && log == "seen"
+    let (none, _) = script("export default () => {}")?
+    assert none == "null"
+    let (globals, _) = script("export default () => ({ context: [typeof fetch, typeof require, typeof process].join() })")?
+    assert globals == r#"{"context":"undefined,undefined,undefined"}"#
+    for bad in ["const x = 1", "export default () => { throw new Error('no') }", "export default () => { while (true) {} }", "export default () => new Promise(() => {})"] {
+        assert (try script(bad)).is_err()
+    }
+}

@@ -4,9 +4,9 @@ Start with `ben --read-only` to explore an unfamiliar repository. Decide whether
 
 ## Project trust
 
-`ben --trust` reads this directory's `AGENTS.md`, skills and project plugins for the current run. To remember this choice, use `ben trust` from the directory. Use `ben untrust` there to revoke it. Review these files before trusting a project.
+`ben --trust` reads this directory's `AGENTS.md`, skills and project plugins for the current run. To remember this choice, use `ben trust` from the directory. Use `ben untrust` there to revoke it. Review these files before trusting a project. If the project has [hooks](hooks.md#share-hooks-with-a-project), `ben trust` lists them and asks whether to allow them. `/trust` does the same in chat.
 
-Ben records the resolved directory, device and inode in `$BEN_HOME/trusted.json` (default `~/.ben/trusted.json`). Trust applies to that directory alone. A child directory or fresh worktree gets its own choice. Changing branches in the same directory retains trust. `--no-config` ignores remembered trust. Project trust never auto-approves tools.
+Ben records the resolved directory, device and inode in `$BEN_HOME/trusted.json` (default `~/.ben/trusted.json`). Trust applies to that directory alone. A child directory or fresh worktree gets its own choice. Changing branches in the same directory retains trust, but hooks that changed turn off until you allow them again. `--no-config` ignores remembered trust. Project trust never auto-approves tools.
 
 ## Restrict Bash writes
 

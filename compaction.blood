@@ -78,9 +78,12 @@ priv fn compact_context(o: Options, mut s: Session) -> Outcome
     options.stream = false
     options.interactive = false
     options.effort = ""
+    let system = COMPACT_INSTRUCTIONS.clone()
+    let refused = model_hooks(o, "compaction", mut system)
+    if !refused.is_empty() { return problem(refused) }
     event(o, "progress", "Compacting earlier messages…")
     let timer = std.time.Timer.start()
-    let result = request(options, COMPACT_INSTRUCTIONS, source, [], conversation_id(s))
+    let result = request(options, system, source, [], conversation_id(s))
     if !result.error.is_empty() { return problem("Compaction failed: ${result.error}") }
     let previous = s.metrics.clone()
     let prior = s.memory.clone()

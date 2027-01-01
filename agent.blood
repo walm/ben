@@ -54,8 +54,24 @@ priv fn record_tool(call: Call, result: Outcome, mut session: Session) {
 @derive(std.Json)
 priv struct ScriptInput { code: str }
 
+priv fn script_call_with_hooks(o: Options, f: Invocation, mut session: Session) -> Outcome needs { HookSystem, std.sys.Stdio } {
+    let call = f.clone()
+    let ask = false
+    let denial = before_tool(o, mut call, mut ask)
+    if !denial.is_empty() { return problem(denial) }
+    if ask && !approve(o, "codemode", call.arguments, true) { return problem("Permission denied. Ask the user before retrying.") }
+    let timer = std.time.Timer.start()
+    let result = match try std.json.decode<ScriptInput>(call.arguments) {
+        .Ok(script) => code_mode(o, script.code, mut session.store, mut session.changes),
+        .Err(_) => problem("Expected {code: string}."),
+    }
+    after_tool(o, call, mut result, timer.elapsed_ms(), mut session.changes)
+    result
+}
+
 priv fn independent(o: Options, f: Invocation, remaining: u64) -> bool {
-    (inspection(f.name) && (o.files || o.read_only)) || (can_delegate(o) && f.name == "subagent" && remaining > 0 && !delegates_later(o, f))
+    // Hooks run one at a time, in the order the model asked.
+    (inspection(f.name) && (o.files || o.read_only) && !hooks_on(o, "before_tool") && !hooks_on(o, "after_tool")) || (can_delegate(o) && f.name == "subagent" && remaining > 0 && !delegates_later(o, f))
 }
 
 priv fn announce(o: Options, f: Invocation) needs { std.sys.Env, std.sys.Stdio } {
@@ -133,10 +149,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
                 remaining -= 1
                 delegate(o, a)
             } else if a.name == "codemode" && o.code {
-                match try std.json.decode<ScriptInput>(a.arguments) {
-                    .Ok(script) => code_mode(o, script.code, mut session.store, mut session.changes),
-                    .Err(_) => problem("Expected {code: string}."),
-                }
+                script_call_with_hooks(o, a, mut session)
             } else if a.name == "subagent" && o.workers {
                 if o.max_cost > 0 { problem("Workers disabled under --max-cost.") } else { problem("Worker limit reached.") }
             } else { local_call(o, a, mut session.changes) }
@@ -170,6 +183,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     let started = std.time.Timer.start()
     let compacted = false
     let begun = false
+    let live = o.clone()
     for step in 0..o.turns {
         if live_chat(o) { send_event(Event { kind: "turn-count", content: "${step + 1}/${o.turns}" }) }
         // Compaction consumes one model call. Only run at a checkpoint and
@@ -188,10 +202,16 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
             session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
                 timestamp: submission.timestamp, original_prompt: submission.original.clone() })
         } else if live_chat(o) && o.supervise_steering && !o.worker_job {
-            receive_steering(mut session)?
+            receive_steering(live, mut session)?
         }
         let timer = std.time.Timer.start()
         let instructions = turn_instructions(system, o.turns - step)
+        live.scope.usage = session.totals
+        let refused = model_hooks(live, "turn", mut instructions)
+        if !refused.is_empty() {
+            if !begun { let _ = session.messages.pop() ?? return problem(refused) }
+            return problem(refused)
+        }
         let reply = if session.memory.through == 0 { request(o, instructions, session.messages, tools, conversation_id(session)) }
             else { request(o, instructions, projected_history(session, session.messages.len()), tools, conversation_id(session)) }
         if !reply.error.is_empty() {
@@ -242,7 +262,8 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         if !reply.streamed && !reply.message.content.is_empty() && !(o.fullscreen && live_chat(o)) {
             event(o, "progress", reply.message.content)
         }
-        execute(o, reply.message.tool_calls, mut session, mut remaining)
+        live.scope.usage = session.totals
+        execute(live, reply.message.tool_calls, mut session, mut remaining)
         checkpoint(mut session)?
         if interrupted(o) { return problem("Interrupted.") }
     }

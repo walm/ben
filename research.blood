@@ -26,6 +26,8 @@ priv fn worker_options(o: Options, named: Option<Agent> = .None) -> Options {
         parallelism: o.parallelism, turns: std.num.min(o.turns, 5),
         provider: o.provider.clone(), model: o.model.clone(), account: o.account,
         base: o.base.clone(), providers: o.providers.clone(), effort: o.effort.clone(),
+        scope: HookScope { hooks: o.scope.hooks.clone(), agent: if named is .Some(a) { a.name.clone() } else { "subagent" }, source: "agent",
+            project: o.scope.project.clone(), branch: o.scope.branch.clone() },
         input_price: o.input_price, output_price: o.output_price,
         system: if write { CONTRIBUTOR.clone() } else { RESEARCHER.clone() },
     }

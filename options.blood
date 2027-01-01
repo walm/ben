@@ -28,6 +28,7 @@ pub struct Options {
     sandbox: bool = false,
     worktree: bool = false,
     pre_bash_hook: str = "",
+    scope: HookScope = HookScope {},
     worker_writes: bool = false,
     worker_depth: u64 = 1,
     parallelism: u64 = 2,
@@ -166,7 +167,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     i = args.len()
                 }
             }
-            "provider" | "agents" => {
+            "provider" | "agents" | "hooks" => {
                 o.action = arg.clone()
                 let tail: Vec<str> = []
                 for part in args[i..] { tail.push(part.clone()) }

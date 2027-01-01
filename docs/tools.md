@@ -40,6 +40,7 @@ The same rules apply to [code mode](code-mode.md). Read-only sessions stay locke
 | `-y`, `--yes` | Same as `--mode full` for this invocation. |
 | `--sandbox` | Restrict Bash writes to the workspace with macOS sandbox-exec or Linux bubblewrap. |
 | `--worktree` | Start in a detached Git worktree at HEAD. |
+| `ben hooks` | Run [your own code](hooks.md) on Ben's events, in JavaScript, shell or Blood. |
 | `--pre-bash-hook PATH` | Let a trusted executable veto shell commands. |
 | `--subagents` | Delegate focused questions to separate read-only workers. |
 | `ben agents` | Name [subagents that use other models](isolation.md#ask-other-models). |

@@ -33,7 +33,7 @@ A plugin can bundle prompts, skills and MCP tools. A minimal `plugin.json` looks
 }
 ```
 
-Use plugin-relative paths for prompt text and skills. Ben skips paths that escape the plugin directory or traverse a symbolic link. Use `--pre-bash-hook` for executable command checks. Plugin activation alone cannot install a policy hook.
+Use plugin-relative paths for prompt text and skills. Ben skips paths that escape the plugin directory or traverse a symbolic link. Use [hooks](hooks.md) for command checks and other automation. Plugins cannot install hooks.
 
 ## MCP client
 

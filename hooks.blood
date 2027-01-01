@@ -1,0 +1,532 @@
+namespace ben
+
+// Hooks are small programs that Ben runs at fixed points. Each gets one JSON
+// event on stdin and may answer with one JSON decision on stdout. The user's
+// hooks live in Ben's home. A project's hooks need the user's approval.
+@derive(std.Json)
+priv struct HookSpec {
+    on: str,
+    run: str,
+    @std.Json(omit_empty) name: str = "",
+    @std.Json(omit_empty) provider: str = "",
+    @std.Json(omit_empty) model: str = "",
+    @std.Json(omit_empty) tool: str = "",
+    @std.Json(omit_empty) files: str = "",
+    @std.Json(omit_empty) agent: str = "",
+    @std.Json(omit_empty) project: str = "",
+    timeout: u64 = HOOK_SECONDS,
+    @std.Json(omit_empty) env: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct HookFile { hooks: Vec<HookSpec> = [] }
+
+@derive(std.Json)
+priv struct Hook {
+    spec: HookSpec,
+    label: str,
+    path: str,
+    // Set for a project hook. Check its files again right before each run.
+    root: str = "",
+    digest: str = "",
+}
+
+// Everything a turn needs travels with its options, so a supervised turn and
+// a background agent apply the same hooks as the chat that started them.
+@derive(std.Json)
+priv struct HookScope {
+    hooks: Vec<Hook> = [],
+    problem: str = "",
+    agent: str = "",
+    mode: str = "",
+    source: str = "",
+    session: str = "",
+    project: str = "",
+    branch: str = "",
+    context: str = "",
+    usage: Usage = Usage {},
+}
+
+@derive(std.Json)
+priv struct HookTool {
+    name: str,
+    arguments: std.json.Value = .Null,
+    @std.Json(omit_empty) path: str = "",
+    @std.Json(omit_empty) manual: Option<bool> = .None,
+    @std.Json(omit_empty) result: Option<str> = .None,
+    @std.Json(omit_empty) ok: Option<bool> = .None,
+    @std.Json(omit_empty) elapsed_ms: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct HookEvent {
+    event: str,
+    hook: str = "",
+    provider: str,
+    model: str,
+    effort: str = "",
+    mode: str,
+    agent: str = "",
+    source: str,
+    session: str = "",
+    cwd: str = "",
+    project: str = "",
+    branch: str = "",
+    ben_version: str = VERSION,
+    usage: Usage = Usage {},
+    @std.Json(omit_empty) tool: Option<HookTool> = .None,
+    @std.Json(omit_empty) prompt: Option<str> = .None,
+    @std.Json(omit_empty) answer: Option<str> = .None,
+    @std.Json(omit_empty) ok: Option<bool> = .None,
+    @std.Json(omit_empty) error: str = "",
+    @std.Json(omit_empty) files: Vec<str> = [],
+    @std.Json(omit_empty) reason: str = "",
+    @std.Json(omit_empty) attempt: Option<u64> = .None,
+}
+
+priv struct HookResult {
+    deny: str = "",
+    ask: bool = false,
+    context: str = "",
+    again: str = "",
+    notes: Vec<str> = [],
+}
+
+priv const HOOK_SECONDS: u64 = 10
+priv const HOOK_OUTPUT: u64 = 1_048_576
+priv const HOOK_CONTEXT: u64 = 16_000
+priv const HOOK_ROUNDS: u64 = 3
+priv const HOOK_MARK: str = "[Ben hook]"
+
+priv fn hook_events() -> Vec<str> {
+    ["session_start", "session_end", "prompt_submit", "before_model", "before_tool", "after_tool",
+        "after_edit", "turn_end", "agent_start", "agent_end", "approval_needed"]
+}
+
+bundle HookSystem = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Poll, std.sys.Clock }
+
+// What an event accepts back. A hook that could have blocked the action
+// blocks it when it fails, so a broken guard never lets anything through.
+priv fn hook_answers(event: str) -> Vec<str> {
+    match event {
+        "session_start" => ["context"]
+        "prompt_submit" | "agent_start" => ["deny", "prompt", "context"]
+        "before_model" => ["deny", "context"]
+        "before_tool" => ["deny", "ask", "arguments"]
+        "after_tool" => ["result", "context"]
+        "after_edit" => ["context"]
+        "turn_end" | "agent_end" => ["continue"]
+        _ => []
+    }
+}
+
+priv fn hook_guards(event: str) -> bool { hook_answers(event).contains("deny") }
+
+priv fn about_tool(event: str) -> bool {
+    event == "before_tool" || event == "after_tool" || event == "after_edit" || event == "approval_needed"
+}
+
+// '*' matches any text, including '/'.
+priv fn wildcard(pattern: str, value: str) -> bool {
+    let p = std.bytes.of_str(pattern)
+    let v = std.bytes.of_str(value)
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: Option<u64> = .None
+    let mark: u64 = 0
+    while j < v.len() {
+        if i < p.len() && p[i] == '*' { star = .Some(i); mark = j; i += 1 }
+        else if i < p.len() && p[i] == v[j] { i += 1; j += 1 }
+        else if star is .Some(at) { mark += 1; i = at + 1; j = mark }
+        else { return false }
+    }
+    while i < p.len() && p[i] == '*' { i += 1 }
+    i == p.len()
+}
+
+// "grok,xai" accepts either. "!anthropic" accepts everything else.
+priv fn hook_filter(list: str, value: str) -> bool {
+    let wanted = false
+    let found = false
+    for raw in list.split(",") {
+        let part = raw.trim()
+        if part.is_empty() { continue }
+        if part.starts_with("!") {
+            if wildcard(part[1..].trim(), value) { return false }
+        } else {
+            wanted = true
+            found = found || wildcard(part, value)
+        }
+    }
+    found || !wanted
+}
+
+priv fn hook_on(spec: HookSpec, event: str) -> bool {
+    for part in spec.on.split(",") { if part.trim() == event { return true } }
+    false
+}
+
+priv fn hook_matches(h: Hook, ev: HookEvent) -> bool {
+    let s = h.spec
+    if !hook_on(s, ev.event) || !hook_filter(s.provider, ev.provider) || !hook_filter(s.model, ev.model)
+        || !hook_filter(s.agent, ev.agent) { return false }
+    if !hook_filter(s.project, ev.project) && !hook_filter(s.project, ev.cwd) { return false }
+    if s.tool.is_empty() && s.files.is_empty() { return true }
+    let tool = ev.tool ?? return false
+    hook_filter(s.tool, tool.name) && (s.files.is_empty() || (!tool.path.is_empty() && hook_filter(s.files, tool.path)))
+}
+
+priv fn hooks_on(o: Options, event: str) -> bool {
+    for h in o.scope.hooks { if hook_on(h.spec, event) { return true } }
+    false
+}
+
+priv fn hook_event(o: Options, event: str) -> HookEvent needs { std.sys.Fs } {
+    let s = o.scope
+    HookEvent {
+        event: event.clone(), provider: o.provider.clone(), model: o.model.clone(), effort: o.effort.clone(),
+        mode: if s.mode.is_empty() { hook_mode(o) } else { s.mode.clone() }, agent: if s.agent.is_empty() { "main" } else { s.agent.clone() },
+        source: if o.notification { "notification" } else if s.source.is_empty() { o.action.clone() } else { s.source.clone() },
+        session: s.session.clone(), cwd: std.sys.Fs.resolve(".") ?? "", project: s.project.clone(), branch: s.branch.clone(),
+        usage: s.usage,
+    }
+}
+
+priv fn hook_mode(o: Options) -> str {
+    match approval_mode(o) { .ReadOnly => "read-only", .Full => "full", .Auto => "auto", .Ask => "ask" }
+}
+
+priv fn session_name(s: Session) -> str {
+    let dir = std.path.parent(s.path) ?? return ""
+    std.path.file_name(dir) ?? ""
+}
+
+// Find the program for a hook. JavaScript runs inside Ben's own sandbox with
+// no files, network or environment. Everything else is a normal program.
+priv fn hook_command(h: Hook) -> Result<std.sys.Command, str> needs { HookSystem } {
+    if h.path.ends_with(".js") || h.path.ends_with(".mjs") {
+        let exe = std.sys.Process.self_path() ?? return .Err("Cannot locate Ben.")
+        let cmd = std.sys.command(exe)
+        cmd.args = ["--hook-worker"]
+        cmd.env = .Some([])
+        return .Ok(cmd)
+    }
+    let info = std.sys.Fs.stat(h.path) ?? return .Err("Cannot find ${h.path}.")
+    if !(info.kind is .File) { return .Err("${h.path} is not a file.") }
+    let env = child_env()
+    for name in h.spec.env {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    let cmd = std.sys.command(h.path)
+    if h.path.ends_with(".blood") {
+        cmd.program = std.sys.which("blood", .BinaryOnly) ?? "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
+        if !(std.sys.Fs.exists(cmd.program) ?? false) { return .Err("Blood hooks need the blood command on your PATH.") }
+        cmd.args = ["run", h.path.clone()]
+    } else if (info.mode & 0o111) == 0 {
+        if !h.path.ends_with(".sh") { return .Err("Make it executable with chmod +x ${h.path}.") }
+        cmd.program = "/bin/sh"
+        cmd.args = [h.path.clone()]
+    }
+    cmd.env = .Some(env)
+    .Ok(cmd)
+}
+
+priv fn hook_input(h: Hook, ev: HookEvent) -> Result<str, str> needs { std.sys.Fs } {
+    let event = std.json.encode(ev)
+    if !h.path.ends_with(".js") && !h.path.ends_with(".mjs") { return .Ok("$event\n") }
+    let path = std.sys.Fs.resolve(h.path) ?? return .Err("Cannot find ${h.path}.")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 262_144) ?? return .Err("Cannot read ${h.path}.")
+    let code = bytes.to_str() ?? return .Err("${h.path} is not UTF-8 text.")
+    .Ok("${std.json.encode(HookScript { name: std.path.file_name(path) ?? "hook.js", code, event, timeout: h.spec.timeout * 1000 })}\n")
+}
+
+priv struct HookOutput { code: u64, out: str, err: str }
+
+// Stop at exit even if a grandchild keeps the pipes open. The whole process
+// group ends with the hook, on a timeout and when the user interrupts.
+priv fn run_hook(o: Options, h: Hook, ev: HookEvent) -> Result<HookOutput, str> needs { HookSystem } {
+    if !h.root.is_empty() {
+        let same = match project_hook_files(h.root) { .Ok(files) => hook_digest(files) == h.digest, .Err(_) => false }
+        if !same { return .Err("The project's hook files changed. Use /trust to review them.") }
+    }
+    let input = match hook_input(h, ev) { .Ok(text) => text, .Err(why) => return .Err(why) }
+    let cmd = match hook_command(h) { .Ok(c) => c, .Err(why) => return .Err(why) }
+    let limit = h.spec.timeout * 1000
+    // The loop below enforces the limit. This one bounds a stalled write.
+    cmd.timeout_ns = (limit + 1000) * 1_000_000
+    let timer = std.time.Timer.start()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    }) catch { std.sys.IoError { kind, .. } => return .Err("Cannot start it (${kind.message()}).") }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let status: Option<std.sys.Exit> = .None
+    let failed = ""
+    // A hook may ignore its input and exit first.
+    if (try child.write_all(std.bytes.of_str(input))) is .Err(std.sys.IoError { kind, .. }) && kind != .BrokenPipe {
+        failed = "Cannot send its input (${kind.message()})."
+    }
+    child.close_stdin()
+    while failed.is_empty() {
+        let done = status.is_some()
+        let quiet = true
+        let n = child.read_stdout_within(mut out, if done { 0 } else { 20_000_000 }) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 0
+            std.sys.IoError { kind, .. } => { failed = "Cannot read its output (${kind.message()})."; 0 }
+        }
+        if n > 0 { quiet = false }
+        let m = child.read_stderr_within(mut err, 0) catch { std.sys.IoError { .. } => 0 }
+        if m > 0 { quiet = false }
+        if out.len() + err.len() > HOOK_OUTPUT { failed = "It printed more than 1 MiB." }
+        if done && quiet { break }
+        if !done {
+            status = child.try_wait() ?? .None
+            if status.is_none() && quiet {
+                // Both pipes can close long before the program ends.
+                status = child.wait_within(5_000_000) ?? .None
+            }
+        }
+        if timer.elapsed_ms() >= limit { failed = "It took longer than ${h.spec.timeout} seconds." }
+        else if interrupted(o) { failed = "Interrupted." }
+    }
+    std.sys.IoChild.abort(move child)
+    if !failed.is_empty() { return .Err(failed) }
+    let text = std.text.from_utf8_lossy(out.view_of())
+    let note = std.text.from_utf8_lossy(err.view_of())
+    match status {
+        .Some(.Code(n)) => .Ok(HookOutput { code: n.to_u64(), out: text, err: note })
+        _ => .Err("It was terminated.")
+    }
+}
+
+priv fn hook_detail(r: HookOutput) -> str {
+    let text = if r.err.trim().is_empty() { r.out.trim() } else { r.err.trim() }
+    clipped(text, HOOK_CONTEXT)
+}
+
+// Exit 2 is the short way for a script to say no, or to send its output back
+// to the model. Any other failure means that the hook itself is broken.
+priv fn hook_reply(event: str, r: HookOutput) -> Result<Map<str, std.json.Value>, str> {
+    let accepts = hook_answers(event)
+    let empty: Map<str, std.json.Value> = Map.new()
+    if r.code == 2 {
+        let text = hook_detail(r)
+        if text.is_empty() { text = "No reason given." }
+        for field in ["deny", "continue", "context"] {
+            if accepts.contains(field) { empty.insert(field.clone(), .Str { value: text }); return .Ok(empty) }
+        }
+    }
+    if r.code != 0 { return .Err("Exit ${r.code}. ${clipped(hook_detail(r), 500)}".trim().clone()) }
+    let text = r.out.trim()
+    if text.is_empty() || text == "null" { return .Ok(empty) }
+    if !text.starts_with("{") {
+        // Plain text is context where that is the point, and noise elsewhere.
+        if accepts.contains("context") && !about_tool(event) && event != "before_model" {
+            empty.insert("context", .Str { value: text.clone() })
+        }
+        return .Ok(empty)
+    }
+    let fields = std.json.decode<Map<str, std.json.Value>>(text) ?? return .Err("It printed invalid JSON.")
+    for (key, value) in fields.entries() {
+        if !accepts.contains(key) {
+            let options = if accepts.is_empty() { "no answer" } else { std.text.join(accepts, ", ") }
+            return .Err("It returned \"${clipped(key, 40)}\", but $event accepts $options.")
+        }
+        let valid = match key {
+            "ask" => value.is_bool()
+            "arguments" => value.is_object()
+            _ => value.is_str()
+        }
+        if !valid { return .Err("It returned an invalid value for \"$key\".") }
+    }
+    .Ok(fields)
+}
+
+// Run the matching hooks in order. Each sees the previous one's changes and
+// the first denial ends the chain.
+priv fn run_hooks(o: Options, mut ev: HookEvent) -> HookResult needs { HookSystem } {
+    let r = HookResult {}
+    for h in o.scope.hooks {
+        if !hook_matches(h, ev) { continue }
+        ev.hook = h.label.clone()
+        let answer: Result<Map<str, std.json.Value>, str> = match run_hook(o, h, ev) {
+            .Ok(done) => hook_reply(ev.event, done)
+            .Err(why) => .Err(why)
+        }
+        let fields = match answer {
+            .Ok(f) => f
+            .Err(why) => {
+                if hook_guards(ev.event) {
+                    r.deny = "Blocked because hook ${h.label} failed. $why"
+                    return r
+                }
+                r.notes.push("Hook ${h.label} failed. $why")
+                continue
+            }
+        }
+        if hook_text(fields, "deny") is .Some(why) {
+            r.deny = "Blocked by hook ${h.label}. $why"
+            return r
+        }
+        if (fields.get("ask") ?? std.json.Value.Null).as_bool() == .Some(true) {
+            r.ask = true
+            r.notes.push("Hook ${h.label} asks for your approval.")
+        }
+        if hook_text(fields, "prompt") is .Some(text) {
+            ev.prompt = .Some(text)
+            r.notes.push("Hook ${h.label} changed the prompt.")
+        }
+        if (try fields.get("arguments")) is .Ok(value) {
+            if ev.tool is .Some(t) {
+                let next = t.clone()
+                next.arguments = value.clone()
+                next.path = tool_path(std.json.encode(value))
+                ev.tool = .Some(next)
+                r.notes.push("Hook ${h.label} changed the arguments.")
+            }
+        }
+        if hook_text(fields, "result") is .Some(text) {
+            if ev.tool is .Some(t) {
+                let next = t.clone()
+                next.result = .Some(text)
+                ev.tool = .Some(next)
+                r.notes.push("Hook ${h.label} changed the result.")
+            }
+        }
+        if hook_text(fields, "context") is .Some(text) { r.context.push("\n\n[Hook ${h.label}]\n${clipped(text, HOOK_CONTEXT)}") }
+        if hook_text(fields, "continue") is .Some(text) { r.again.push("\n\n[Hook ${h.label}]\n${clipped(text, HOOK_CONTEXT)}") }
+    }
+    r
+}
+
+priv fn hook_text(fields: Map<str, std.json.Value>, key: str) -> Option<str> {
+    let value = fields.get(key) ?? return .None
+    value.as_str()
+}
+
+priv fn tool_path(arguments: str) -> str {
+    let args = std.json.decode<FileArgs>(arguments) ?? return ""
+    args.path
+}
+
+priv fn hook_notes(o: Options, notes: Vec<str>) needs { std.sys.Env, std.sys.Stdio } {
+    for note in notes { event(o, "hook", note) }
+}
+
+// Returns a refusal, or an empty string with the call as it should now run.
+priv fn before_tool(o: Options, mut call: Invocation, mut ask: bool) -> str
+    needs { HookSystem, std.sys.Stdio } {
+    if !o.scope.problem.is_empty() { return o.scope.problem.clone() }
+    if !hooks_on(o, "before_tool") { return "" }
+    let ev = hook_event(o, "before_tool")
+    let given = std.json.Value.parse(call.arguments) ?? return "Invalid tool arguments."
+    ev.tool = .Some(HookTool {
+        name: call.name.clone(), arguments: given, path: tool_path(call.arguments) })
+    let r = run_hooks(o, mut ev)
+    hook_notes(o, r.notes)
+    if !r.deny.is_empty() { return r.deny }
+    ask = r.ask
+    if ev.tool is .Some(t) { call.arguments = std.json.encode(t.arguments) }
+    ""
+}
+
+// A formatter may rewrite the file that was just edited. Keep the undo
+// history in step with it, and tell the model that its copy is out of date.
+priv fn after_edit(o: Options, call: Invocation, mut result: Outcome, mut changes: EditBatch) needs { HookSystem, std.sys.Stdio } {
+    let path = workspace_path(tool_path(call.arguments)) ?? return
+    let before = snapshot_file(path) ?? return
+    let ev = hook_event(o, "after_edit")
+    ev.files = [path.clone()]
+    ev.tool = .Some(HookTool {
+        name: call.name.clone(), arguments: std.json.Value.parse(call.arguments) ?? .Null, path: path.clone(),
+    })
+    let r = run_hooks(o, mut ev)
+    hook_notes(o, r.notes)
+    result.content.push(r.context)
+    let now = snapshot_file(path) ?? return
+    if now == before { return }
+    for i in 0..changes.files.len() {
+        if changes.files[i].path == path && now is .Some(text) { changes.files[i].after = text.clone() }
+    }
+    result.content.push("\n\nA hook changed $path after this edit. Read it again before you edit it.")
+}
+
+priv fn after_tool(o: Options, call: Invocation, mut result: Outcome, elapsed: u64, mut changes: EditBatch)
+    needs { HookSystem, std.sys.Stdio } {
+    if result.ok && (call.name == "write" || call.name == "edit") && hooks_on(o, "after_edit") {
+        after_edit(o, call, mut result, mut changes)
+    }
+    if !hooks_on(o, "after_tool") || interrupted(o) { return }
+    let ev = hook_event(o, "after_tool")
+    ev.tool = .Some(HookTool {
+        name: call.name.clone(), arguments: std.json.Value.parse(call.arguments) ?? .Null, path: tool_path(call.arguments),
+        result: .Some(result.content.clone()), ok: .Some(result.ok), elapsed_ms: .Some(elapsed),
+    })
+    let r = run_hooks(o, mut ev)
+    hook_notes(o, r.notes)
+    if ev.tool is .Some(t) && t.result is .Some(text) { result.content = text.clone() }
+    result.content.push(r.context)
+}
+
+// Session events run in the chat itself. Text from session_start stays in
+// the instructions of every turn in that session.
+priv fn session_hooks(mut o: Options, session: Session, event: str, reason: str) -> Vec<str> needs { HookSystem } {
+    if event == "session_start" { o.scope.context = "" }
+    if !hooks_on(o, event) { return [] }
+    let ev = hook_event(o, event)
+    ev.session = session_name(session)
+    ev.usage = session.totals
+    ev.reason = reason.clone()
+    let r = run_hooks(o, mut ev)
+    if event == "session_start" { o.scope.context = r.context.trim().clone() }
+    r.notes
+}
+
+// JavaScript hooks export one function. Its return value is the decision.
+@derive(std.Json)
+priv struct HookScript { name: str, code: str, event: str, timeout: u64 }
+
+priv fn hook_source(code: str) -> str {
+    let out = ""
+    let found = false
+    for line in code.split("\n") {
+        if !found && line.trim_start().starts_with("export default ") {
+            let at = line.find("export default ") ?? 0
+            out.push("${line[..at]}globalThis.__hook = ${line[at + 15..]}\n")
+            found = true
+        } else { out.push("$line\n") }
+    }
+    if found { out } else { "" }
+}
+
+priv fn hook_script(script: HookScript) -> (str, str) fails { bloodjs.JsError } {
+    let source = hook_source(script.code)
+    if source.is_empty() { fail bloodjs.js_runtime_err("Expected export default (event) => { … }") }
+    let opts = bloodjs.SandboxOptions.default()
+    opts.deadline_ms = script.timeout
+    opts.memory_limit = 64 * 1024 * 1024
+    let host = bloodjs.SandboxHost.new(opts)
+    host.set_global_json("__event", script.event)?
+    let _ = host.start_async(script.name, "$source\n;return JSON.stringify((await globalThis.__hook(globalThis.__event)) ?? null)")?
+    loop {
+        let result = host.pump()?
+        if result is .Some(.Err(reason)) { fail bloodjs.js_runtime_err(host.classify_thrown_value(reason).formatted) }
+        if result is .Some(.Ok(value)) {
+            let log = std.text.join(host.vm.take_console(), "\n")
+            return (if bloodjs.is_str(value) { host.val_to_str(value) } else { "null" }, log)
+        }
+        if host.is_stalled() { fail bloodjs.js_runtime_err("The hook waits for a promise that never settles") }
+    }
+}
+
+priv fn hook_worker() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { return 1 }
+    let raw = std.sys.Stdio.read_all_bytes(TURN_LIMIT)?
+    let script = std.json.decode_bytes<HookScript>(raw.view_of()) ?? return 1
+    let (out, log) = hook_script(script) catch {
+        e => { std.sys.Stdio.eprintln(bloodjs.classify_js_error(e).formatted); return 1 }
+    }
+    if !log.is_empty() { std.sys.Stdio.eprintln(log) }
+    std.sys.Stdio.write_out("$out\n")?
+    0
+}

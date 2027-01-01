@@ -21,7 +21,7 @@ priv struct Frame {
 }
 
 pub fn code_mode(o: Options, code: str, mut state: str, mut changes: EditBatch) -> Outcome
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } {
+    needs { HookSystem, std.sys.Stdio } {
     if !o.code { return problem("Code mode is disabled.") }
     if code.len() > 262144 { return problem("Script exceeds 256 KiB.") }
     let exe = std.sys.Process.self_path() ?? return problem("Cannot locate Ben for code mode.")
@@ -46,7 +46,7 @@ pub fn code_mode(o: Options, code: str, mut state: str, mut changes: EditBatch) 
 }
 
 priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state: str, mut changes: EditBatch) -> Outcome
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Poll } fails { std.sys.IoError } {
+    needs { HookSystem, std.sys.Stdio } fails { std.sys.IoError } {
     let script = Script { code: code.clone(), state: state.clone() }
     for tool in local_tools(o) {
         script.tools.push(CodeTool { name: tool.name.clone(), description: tool.description.clone() })

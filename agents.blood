@@ -226,7 +226,7 @@ priv fn agent_log(kind: str, content: str, name: str) needs { std.sys.Stdio } {
     let text = match kind {
         "tool" => "· $name ${job_title(Invocation { name: name.clone(), arguments: content.clone() })}"
         "result" => { if content.starts_with("ok · ") { return }; "  ↳ $content" }
-        "progress" | "error" => content.clone()
+        "progress" | "error" | "hook" => content.clone()
         _ => return
     }
     std.sys.Stdio.write_out("${visible(text)}\n") ?? ()
@@ -366,7 +366,7 @@ priv fn ask_context(session: Session) -> str {
     let user = ""
     let answer = ""
     for m in session.messages {
-        if m.role == "user" && !m.content.starts_with("[Ben task notification]") { user = m.content.clone() }
+        if m.role == "user" && !m.content.starts_with("[Ben task notification]") && !m.content.starts_with(HOOK_MARK) { user = m.content.clone() }
         if m.role == "assistant" && !m.content.is_empty() { answer = m.content.clone() }
     }
     if user.is_empty() && answer.is_empty() { return "" }

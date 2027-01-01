@@ -65,7 +65,7 @@ priv fn supervised_turn() -> u8
     let outcome = match job.kind {
         _ if o.demo && !(job.kind is .Prompt) => problem("Local tools are disabled in demo mode.")
         .Compact => compact_context(o, mut session)?
-        .Bash => shell(job.text, o)
+        .Bash => manual_bash(o, job.text)
         .Code => code_mode(o, job.text, mut session.store, mut session.changes)
         .Prompt if o.worker_job => worker_turn(mut o, job.text, mut session)
         .Prompt => submit(o, job.text, mut session, job.submission) catch {
@@ -77,19 +77,19 @@ priv fn supervised_turn() -> u8
     0
 }
 
-priv fn turn_approval(name: str, details: str) -> bool needs { std.sys.Stdio } {
-    let msg = Event { kind: "approval", name: name.clone(), content: details.clone() }
+priv fn turn_approval(name: str, details: str, forced: bool = false) -> bool needs { std.sys.Stdio } {
+    let msg = Event { kind: "approval", name: name.clone(), content: details.clone(), forced: if forced { .Some(true) } else { .None } }
     std.sys.Stdio.write_out("${std.json.encode(msg)}\n") ?? return false
     (line("") ?? return false).trim() == "allow"
 }
 
 // The foreground turn cannot own a process which outlives it. Ask its
 // supervisor to approve and start the exact command, or read a saved log.
-priv fn ask_background(o: Options, kind: str, content: str) -> Outcome needs { std.sys.Stdio } {
+priv fn ask_background(o: Options, kind: str, content: str, forced: bool = false) -> Outcome needs { std.sys.Stdio } {
     if !live_chat(o) || !o.fullscreen || o.worker_job || o.read_only || o.demo {
         return problem("Background tools require fullscreen chat.")
     }
-    ask_supervisor(Event { kind: kind.clone(), name: "background", content: content.clone() })
+    ask_supervisor(Event { kind: kind.clone(), name: "background", content: content.clone(), forced: if forced { .Some(true) } else { .None } })
 }
 
 priv fn ask_supervisor(msg: Event) -> Outcome needs { std.sys.Stdio } {
@@ -133,9 +133,13 @@ priv fn read_turn_frame() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std
     move raw
 }
 
-priv fn receive_steering(mut session: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn receive_steering(o: Options, mut session: Session) needs { HookSystem, std.sys.Stdio } fails { std.sys.IoError } {
     send_event(Event { kind: "steering", content: "" })
     let raw = read_turn_frame()?
     let messages = std.json.decode_bytes<Vec<Message>>(raw.view_of()) ?? fail std.sys.io(.Invalid, "Steering messages")
-    for message in move messages { session.messages.push(move message) }
+    for message in move messages {
+        // A message sent during a turn is a prompt like any other.
+        let denied = prompt_hooks(o, mut message)
+        if denied.is_empty() { session.messages.push(move message) } else { event(o, "hook", denied) }
+    }
 }

@@ -58,9 +58,16 @@ pub fn offered(tools: Vec<Tool>, name: str) -> bool {
 }
 
 // Never take an approval from piped input, a JSON client or the model.
-priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Stdio, std.sys.Env } {
-    if auto_allows(approval_mode(o), name) { return true }
-    if o.interactive { return turn_approval(name, details) }
+priv fn approve(o: Options, name: str, details: str, forced: bool = false) -> bool needs { HookSystem, std.sys.Stdio } {
+    if !o.interactive && !o.json && (forced || !auto_allows(approval_mode(o), name)) && std.sys.Stdio.is_tty(0) {
+        approval_hooks(o, name, details)
+    }
+    confirm(o, name, details, forced)
+}
+
+priv fn confirm(o: Options, name: str, details: str, forced: bool = false) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    if !forced && auto_allows(approval_mode(o), name) { return true }
+    if o.interactive { return turn_approval(name, details, forced) }
     if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
     let color = std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
     let preview = approval_preview(name, details, 0, color)
@@ -71,9 +78,26 @@ priv fn approve(o: Options, name: str, details: str) -> bool needs { std.sys.Std
 }
 
 pub fn local_call(o: Options, call: Invocation, mut changes: EditBatch) -> Outcome
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Poll } {
+    needs { HookSystem, std.sys.Stdio } {
     if interrupted(o) { return problem("Interrupted.") }
     if !offered(local_tools(o), call.name) { return problem("Tool denied or disabled.") }
+    // Hooks see a request before the user does, so the approval shows what
+    // will actually run.
+    let ready = call.clone()
+    let ask = false
+    let denial = before_tool(o, mut ready, mut ask)
+    if !denial.is_empty() { return problem(denial) }
+    let timer = std.time.Timer.start()
+    let result = run_tool(o, ready, mut changes, ask)
+    after_tool(o, ready, mut result, timer.elapsed_ms(), mut changes)
+    result
+}
+
+priv fn run_tool(o: Options, call: Invocation, mut changes: EditBatch, ask: bool) -> Outcome
+    needs { HookSystem, std.sys.Stdio } {
+    if interrupted(o) { return problem("Interrupted.") }
+    if ask && call.name != "bash" && call.name != "write" && call.name != "edit"
+        && !approve(o, call.name, call.arguments, true) { return problem("Permission denied. Ask the user before retrying.") }
     if inspection(call.name) { return file_tool(call.name, call.arguments) }
     let denied = "Permission denied. Ask the user before retrying."
     if call.name == "task_output" { return ask_background(o, "task-output", call.arguments) }
@@ -81,14 +105,14 @@ pub fn local_call(o: Options, call: Invocation, mut changes: EditBatch) -> Outco
         let input = std.json.decode<ShellInput>(call.arguments) ?? return problem("Expected {command: string}.")
         if input.background {
             if o.notification { return problem("A completion notification cannot launch another background task.") }
-            return ask_background(o, "approval", input.command)
+            return ask_background(o, "approval", input.command, ask)
         }
-        if !approve(o, "bash", input.command) { return problem(denied) }
+        if !approve(o, "bash", input.command, ask) { return problem(denied) }
         return shell(input.command, o)
     }
     let args = std.json.decode<FileArgs>(call.arguments) ?? return problem("Invalid file arguments.")
     let canonical = std.json.encode(args)
-    if !approve(o, call.name, canonical) { return problem(denied) }
+    if !approve(o, call.name, canonical, ask) { return problem(denied) }
     if interrupted(o) { return problem("Interrupted.") }
     tracked_file(call.name, call.arguments, mut changes)
 }

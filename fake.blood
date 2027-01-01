@@ -12,7 +12,7 @@ priv fn demo_approved(o: Options, scene: str) -> bool
     if scene != "approve" && scene != "approvals" { return true }
     if o.read_only { return false }
     if scene == "approvals" {
-        if !approve(o, "bash", "blood check") { return false }
+        if !confirm(o, "bash", "blood check") { return false }
         if live_chat(o) {
             event(o, "command-start", "blood check")
             event(o, "command", "ok: check\n")
@@ -20,7 +20,7 @@ priv fn demo_approved(o: Options, scene: str) -> bool
             event(o, "command-end", "")
         }
     }
-    approve(o, "bash", "blood test")
+    confirm(o, "bash", "blood test")
 }
 
 priv fn demo_activity(o: Options, scene: str) -> bool

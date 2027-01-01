@@ -29,6 +29,8 @@ priv struct BackgroundJob {
     started: std.time.Timer,
     keep_log: bool = true,
     agent: bool = false,
+    // Stop a notification hook that runs past its own limit.
+    limit: u64 = 0,
     last_update: u64 = 0,
     tail: std.bytes.Bytes = std.bytes.Bytes.new(),
     truncated: bool = false,
@@ -157,7 +159,7 @@ priv fn update_job(mut job: BackgroundJob, stop: bool) -> (Option<BackgroundUpda
                 }
                 failed = exit != std.sys.Exit.Code(0)
                 if job.agent && failed { status = "Failed · $elapsed" }
-            } else if job.agent && now >= AGENT_LIMIT {
+            } else if (job.agent && now >= AGENT_LIMIT) || (job.limit > 0 && now >= job.limit) {
                 status = "Timed out"
                 failed = true
             }

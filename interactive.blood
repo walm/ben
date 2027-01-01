@@ -44,7 +44,7 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
         }
         let msg = session.messages[i]
         if msg.role == "user" {
-            if msg.timestamp.is_none() && msg.content.starts_with("[Ben task notification]\n") {
+            if msg.timestamp.is_none() && (msg.content.starts_with("[Ben task notification]\n") || msg.content.starts_with("$HOOK_MARK\n")) {
                 chat_print(mut screen, visible(msg.content), "tool")
                 continue
             }
@@ -64,6 +64,10 @@ priv fn recap(o: Options, session: Session, mut screen: Screen) needs { std.sys.
     if screen.enabled && session.memory.through > 0 && session.memory.at >= n {
         screen_add(mut screen, "compact", "Context compacted · ${session.memory.through} messages summarized")
     }
+}
+
+priv fn show_notes(mut screen: Screen, notes: Vec<str>) needs { std.sys.Stdio } {
+    for note in notes { chat_print(mut screen, "  ${visible(note)}") }
 }
 
 priv fn chat_error(o: Options, mut screen: Screen, text: str) needs { std.sys.Env, std.sys.Stdio } {
@@ -139,6 +143,28 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                 if verb == "add" && saved.subagent { o.workers = true }
             }
             return respond(o, mut pending.screen, outcome)
+        }
+        "/hooks" => {
+            let (verb, _) = split_command(rest)
+            if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {
+                return chat_error(o, mut pending.screen, "Piped hook changes require --yes.")
+            }
+            return respond(o, mut pending.screen, hooks_command(mut o, rest)?)
+        }
+        "/trust" => {
+            if !std.sys.Stdio.is_tty(0) { return chat_error(o, mut pending.screen, "Use ben trust outside chat.") }
+            if o.clean { return chat_error(o, mut pending.screen, "Cannot save trust with --no-config.") }
+            modal(mut pending.screen, true)
+            defer modal(mut pending.screen, false)
+            if !trust_project()? { "Nothing changed." }
+            else {
+                o.trust = true
+                let notice = load_hooks(mut o)
+                let count: u64 = 0
+                for h in o.scope.hooks { if !h.root.is_empty() { count += 1 } }
+                let hooks = if !notice.is_empty() { " $notice" } else if count > 0 { " ${count_hooks(count)} from the project on." } else { "" }
+                "Project trusted.$hooks"
+            }
         }
         "/tasks" => {
             if !o.fullscreen { return std.sys.Stdio.eprintln("Tasks are available in fullscreen chat.") }
@@ -249,6 +275,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             if !error.is_empty() { return chat_error(o, mut pending.screen, error) }
             o.images.clear()
             pending.screen.continuation = ""
+            show_notes(mut pending.screen, session_hooks(mut o, session, "session_end", command[1..]))
             session = move next
             edits = EditHistory {}
             pending.panels.items.clear()
@@ -256,6 +283,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             clear_screen_history(mut pending.screen)
             open_timeline(mut pending.screen, session)
             recap(o, session, mut pending.screen)
+            show_notes(mut pending.screen, session_hooks(mut o, session, "session_start", command[1..]))
             transcript_path(session)
         }
         "/code" => {
@@ -283,7 +311,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
                     if !result.ok { pending.expand.labels.clear() }
                     return respond(o, mut pending.screen, result)
                 }
-                return respond(o, mut pending.screen, shell(text[1..].clone(), o))
+                return respond(o, mut pending.screen, manual_bash(o, text[1..].clone()))
             }
             if !o.fullscreen && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(accent("  ben")) }
             if o.fullscreen && !o.images.is_empty() && !pending.screen.blocks.is_empty() {
@@ -383,6 +411,9 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         if !o.trust && std.sys.Fs.exists("AGENTS.md")? {
             chat_print(mut screen, "  Project instructions skipped. Start with --trust to include them.")
         }
+        let notice = load_hooks(mut o)
+        if !notice.is_empty() { chat_print(mut screen, "  ${visible(notice)}") }
+        show_notes(mut screen, session_hooks(mut o, session, "session_start", if o.resume.is_empty() { "new" } else { "resume" }))
         if o.provider == "chatgpt" {
             let status = plan_status(o.account)?
             if status != "plan enabled" { chat_print(mut screen, "  ChatGPT $status") }
@@ -494,6 +525,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
                 let latest = restart_error(exe, session, text)
                 if !latest.is_empty() { chat_error(o, mut pending.screen, latest); continue }
             }
+            show_notes(mut pending.screen, session_hooks(mut o, session, "session_end", "restart"))
             return .Restart(restart_session(session))
         }
         if persist && !notifying && (try save_input(raw)).is_err() {
@@ -516,6 +548,9 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         // completion wakes the model. A notification gets a fresh grant scope.
         let images = if notifying { std.mem.replace(mut o.images, []) } else { [] }
         o.notification = notifying
+        let hooks = o.scope.hooks.len()
+        let notice = load_hooks(mut o)
+        if !notice.is_empty() && hooks > 0 && o.scope.hooks.len() < hooks { chat_print(mut pending.screen, "  ${visible(notice)}") }
         handle(mut o, mut session, text, mut pending, mut edits, bg, submission) catch {
             std.sys.IoError { path, kind } => {
                 pending.expand.labels.clear()
@@ -527,6 +562,7 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         if fullscreen { show_edits(mut pending.screen, mut pending.panels, session.changes) }
         remember_changes(o, mut session, mut edits)
     }
+    let _ = session_hooks(mut o, session, "session_end", "quit")
     .Done(0)
 }
 

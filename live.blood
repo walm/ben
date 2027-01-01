@@ -449,6 +449,15 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         }
         return
     }
+    if msg.kind == "answer-end" {
+        // A hook sends Ben back to work after a complete answer.
+        if !p.answer_seen {
+            if p.screen.enabled { screen_answer(mut p.screen, o, msg.content, msg.timing ?? ReplyTiming { seconds: now_seconds() }) }
+            else { render_live(mut p, "${model_display(o, msg.content)}\n") }
+        }
+        p.answer_seen = false
+        return
+    }
     let name = visible(msg.name).replace("\n", " ")
     let content = visible(msg.content)
     let text = match msg.kind {
@@ -487,6 +496,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
             if o.verbose { "    ↳ $content" }
             else { fit_row("  › $name  ${content.replace("\n", " ")}", o.markdown_width) }
         }
+        "hook" => fit_row("  › $content", 400)
         "progress" => model_display(o, content).trim_end()
         _ => return
     }
@@ -500,7 +510,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
 }
 
 priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std.sys.PipeChild, allow: bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    needs { HookSystem } fails { std.sys.IoError } {
     let pending = std.mem.replace(mut p.background, .None)
     if !allow || p.mode is .ReadOnly {
         p.approved_bash = .None
@@ -709,7 +719,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                         }
                         p.background = .Some(msg.content.clone())
                     }
-                    let automatic = auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name))
+                    let automatic = msg.forced != .Some(true) && (auto_allows(p.mode, msg.name) || (f.allow_turn && auto_allows(.Full, msg.name)))
                     while input_ready(0)? {
                         let (key, _) = poll_keys(mut f, mut p.mode, mut p.screen, bg)?
                         if key == "cancel" {
@@ -729,6 +739,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                         continue
                     }
                     f.pending.clear()
+                    if kind is .Prompt { announce_approval(o, p.mode, bg, msg) }
                 }
                 live_event(mut p, mut f, msg, o, timer.elapsed_ms())
                 if f.approval { draw_panel(mut p, mut f, stdin, now)?; paint = now + 250 }
@@ -768,6 +779,7 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     active.interactive = true
     // Let the terminal decide each request with the current setting. A
     // worker inheriting Auto or Full could bypass a mid-turn revocation.
+    active.scope.mode = hook_mode(o)
     active.mode = .Ask
     let child = start_turn(active, text, session, "", kind, submission)?
     let mode = if kind is .Prompt { approval_mode(o, text) } else { approval_mode(o) }

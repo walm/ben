@@ -1,0 +1,152 @@
+namespace ben
+
+priv fn prompt_hooks(o: Options, mut message: Message) -> str needs { HookSystem, std.sys.Stdio } {
+    let text = message.content.clone()
+    let extra = ""
+    let denied = submit_hooks(o, mut text, mut extra)
+    if denied.is_empty() && (text != message.content || !extra.is_empty()) {
+        if message.original_prompt.is_empty() { message.original_prompt = message.content.clone() }
+        message.content = "$text$extra"
+    }
+    denied
+}
+
+// A subagent's assignment goes through agent_start, a user's own text through
+// prompt_submit. Returns a refusal, or an empty string.
+priv fn submit_hooks(o: Options, mut text: str, mut extra: str) -> str needs { HookSystem, std.sys.Stdio } {
+    let name = if o.worker_job { "agent_start" } else { "prompt_submit" }
+    if !hooks_on(o, name) { return "" }
+    let ev = hook_event(o, name)
+    ev.prompt = .Some(text.clone())
+    let r = run_hooks(o, mut ev)
+    hook_notes(o, r.notes)
+    if !r.deny.is_empty() { return r.deny }
+    if ev.prompt is .Some(changed) { text = changed.clone() }
+    extra = r.context.clone()
+    ""
+}
+
+priv fn model_hooks(o: Options, reason: str, mut system: str) -> str needs { HookSystem, std.sys.Stdio } {
+    if !hooks_on(o, "before_model") { return "" }
+    let ev = hook_event(o, "before_model")
+    ev.reason = reason.clone()
+    let r = run_hooks(o, mut ev)
+    hook_notes(o, r.notes)
+    system.push(r.context)
+    r.deny
+}
+
+priv fn last_answer(s: Session) -> str {
+    if s.messages.is_empty() { return "" }
+    let m = s.messages[s.messages.len() - 1]
+    if m.role == "assistant" { m.content.clone() } else { "" }
+}
+
+// A hook can send Ben back to work a few times, for example until the tests
+// pass. Each round is a normal turn with its own budget and approvals.
+priv fn finish_hooks(mut o: Options, system: str, move first: Outcome, mut session: Session) -> Outcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
+    fails { std.sys.IoError } {
+    let name = if o.worker_job { "agent_end" } else { "turn_end" }
+    let result = move first
+    if !hooks_on(o, name) { return result }
+    o.images.clear()
+    for attempt in 1..HOOK_ROUNDS + 2 {
+        if interrupted(o) { return result }
+        o.scope.usage = session.totals
+        let ev = hook_event(o, name)
+        ev.answer = .Some(if result.ok { last_answer(session) } else { "" })
+        ev.ok = .Some(result.ok)
+        if !result.ok { ev.error = result.content.clone() }
+        for c in session.changes.files { ev.files.push(c.path.clone()) }
+        ev.attempt = .Some(attempt)
+        let r = run_hooks(o, mut ev)
+        let more = result.ok && !r.again.is_empty()
+        let timing: Option<ReplyTiming> = if result.ok && live_chat(o) { .Some(last_reply_timing(session)) } else { .None }
+        if more && attempt <= HOOK_ROUNDS {
+            // Close this answer before the next round starts another.
+            if live_chat(o) { send_event(Event { kind: "answer-end", content: result.content.clone(), timing }) }
+            else if !result.content.is_empty() { event(o, "progress", result.content) }
+        }
+        for note in r.notes {
+            if live_chat(o) { send_event(Event { kind: "hook", content: note.clone(), timing }) } else { event(o, "hook", note) }
+        }
+        if !more { return result }
+        if attempt > HOOK_ROUNDS {
+            event(o, "hook", "A hook asked for more work after $HOOK_ROUNDS extra rounds. Stopping here.")
+            return result
+        }
+        event(o, "hook", "A hook sent Ben back to work ($attempt/$HOOK_ROUNDS).")
+        result = task(o, system, "$HOOK_MARK${r.again[1..]}", mut session)?
+    }
+    result
+}
+
+priv fn manual_hooks(o: Options, mut command: str) -> str needs { HookSystem } {
+    if !o.scope.problem.is_empty() { return o.scope.problem.clone() }
+    if !hooks_on(o, "before_tool") { return "" }
+    let ev = hook_event(o, "before_tool")
+    let args: Map<str, str> = Map.new()
+    args.insert("command", command.clone())
+    ev.tool = .Some(HookTool { name: "bash", arguments: std.json.Value.parse(std.json.encode(args)) ?? .Null, manual: .Some(true) })
+    let r = run_hooks(o, mut ev)
+    if r.deny.is_empty() && ev.tool is .Some(t) {
+        let input = std.json.decode<ShellInput>(std.json.encode(t.arguments)) ?? return "A hook returned an invalid command."
+        command = input.command.clone()
+    }
+    r.deny
+}
+
+// You typed this command yourself, so a hook may refuse or change it but
+// there is no point in asking you to approve it.
+priv fn manual_bash(o: Options, text: str) -> Outcome needs { HookSystem, std.sys.Stdio } {
+    let command = text.clone()
+    let refused = manual_hooks(o, mut command)
+    if !refused.is_empty() { return problem(refused) }
+    shell(command, o)
+}
+
+priv fn approval_event(o: Options, name: str, details: str) -> HookEvent needs { std.sys.Fs } {
+    let ev = hook_event(o, "approval_needed")
+    let tool = if name == "background" { "bash" } else { name.clone() }
+    let args: Map<str, str> = Map.new()
+    args.insert("command", details.clone())
+    let shown = if tool == "bash" { std.json.encode(args) } else { details.clone() }
+    ev.tool = .Some(HookTool { name: tool, arguments: std.json.Value.parse(shown) ?? .Null, path: if name == "bash" { "" } else { tool_path(shown) } })
+    ev
+}
+
+priv fn approval_hooks(o: Options, name: str, details: str) needs { HookSystem, std.sys.Stdio } {
+    if !hooks_on(o, "approval_needed") { return }
+    let ev = approval_event(o, name, details)
+    hook_notes(o, run_hooks(o, mut ev).notes)
+}
+
+// The chat must keep drawing and taking keys while a question is open, so
+// these hooks run beside it. Their output is not shown.
+priv fn announce_approval(o: Options, mode: ApprovalMode, bg: Background, msg: Event) needs { HookSystem } {
+    if !hooks_on(o, "approval_needed") { return }
+    let ev = approval_event(o, msg.name, msg.content)
+    ev.mode = hook_mode(Options { mode, read_only: mode is .ReadOnly })
+    if !o.fullscreen { let _ = run_hooks(o, mut ev); return }
+    for h in o.scope.hooks {
+        if !hook_matches(h, ev) { continue }
+        ev.hook = h.label.clone()
+        if !h.root.is_empty() {
+            match project_hook_files(h.root) { .Ok(files) => { if hook_digest(files) != h.digest { continue } }, .Err(_) => continue }
+        }
+        let input = match hook_input(h, ev) { .Ok(text) => text, .Err(_) => continue }
+        let cmd = match hook_command(h) { .Ok(c) => c, .Err(_) => continue }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+        }) catch { std.sys.IoError { .. } => continue }
+        if (try child.write_all(std.bytes.of_str(input))).is_err() { std.sys.IoChild.abort(move child); continue }
+        child.close_stdin()
+        let _ = send_request(bg, .Start { job: BackgroundJob {
+            id: HOOK_JOB, child, started: std.time.Timer.start(), keep_log: false, limit: h.spec.timeout * 1000,
+        } })
+    }
+}
+
+// No task has this id, so the chat ignores the job's updates.
+priv const HOOK_JOB: u64 = 18_446_744_073_709_551_615

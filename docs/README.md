@@ -8,6 +8,7 @@
 | --- | --- |
 | Find files, edit prompts or manage tasks | [Terminal](terminal.md) |
 | Review commands and control what Ben can change | [Tools and approvals](tools.md) |
+| Run my own code when something happens | [Hooks](hooks.md) |
 | Resume a chat or use Ben in a script | [Automation and history](automation.md) |
 | Check token usage and costs | [Context and usage](reliability.md) |
 | Use project instructions or isolate changes | [Trust and execution](isolation.md) |

@@ -106,10 +106,17 @@ pub fn submit(o: Options, text: str, mut session: Session, submission: Submissio
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
     if o.demo { return demo_turn(o, text, mut session) }
+    if !o.scope.problem.is_empty() { return problem(o.scope.problem) }
     let active = o.clone()
-    let prompt = text.clone()
-    if text.starts_with("/") || text.starts_with("$") {
-        let (name, rest) = split_command(text[1..].clone())
+    active.scope.session = session_name(session)
+    active.scope.usage = session.totals
+    let asked = text.clone()
+    let extra = ""
+    let denied = submit_hooks(active, mut asked, mut extra)
+    if !denied.is_empty() { return problem(denied) }
+    let prompt = asked.clone()
+    if asked.starts_with("/") || asked.starts_with("$") {
+        let (name, rest) = split_command(asked[1..].clone())
         let content = skill(name, o.trust, o.clean)?
         if !content.is_empty() {
             if read_only_skill(name) {
@@ -117,14 +124,17 @@ pub fn submit(o: Options, text: str, mut session: Session, submission: Submissio
                 active.files = true
             }
             prompt = "$content\n\n$rest"
-        } else if o.action == "chat" && text.starts_with("/") {
+        } else if o.action == "chat" && asked.starts_with("/") {
             return problem("Unknown command. Try /help or /skills.")
         }
     }
+    prompt.push(extra)
     let system = instructions(active)?
+    if !o.scope.context.is_empty() { system.push("\n\nContext from the user's hooks\n${o.scope.context}") }
     let info = submission.clone()
     if info.timestamp.is_some() && info.original.is_empty() && text != prompt { info.original = text.clone() }
-    task(active, system, prompt, mut session, info)?
+    let result = task(active, system, prompt, mut session, info)?
+    finish_hooks(mut active, system, move result, mut session)?
 }
 
 test "project context requires explicit trust and skills reject traversal" {

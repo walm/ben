@@ -11,6 +11,8 @@ priv struct TrustedProject {
     path: str,
     dev: u64,
     inode: u64,
+    // The project hooks the user allowed, as path and fingerprint.
+    @std.Json(omit_empty) hooks: Map<str, str> = Map.new(),
 }
 
 priv fn trusted_projects(path: str) -> Vec<TrustedProject>
@@ -20,7 +22,42 @@ priv fn trusted_projects(path: str) -> Vec<TrustedProject>
     std.json.decode_bytes<Vec<TrustedProject>>(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
 }
 
-priv fn remember_project(enable: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+priv fn allowed_hooks(dir: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cwd = std.sys.Fs.resolve(".")?
+    let info = std.sys.Fs.stat(cwd)?
+    for project in trusted_projects("$dir/trusted.json")? {
+        if project.path == cwd && project.dev == info.dev && project.inode == info.inode { return project.hooks.clone() }
+    }
+    Map.new()
+}
+
+// Returns false if the user changed their mind at the question about hooks.
+priv fn trust_project() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = project_hooks()
+    let allowed: Map<str, str> = Map.new()
+    let note = ""
+    if !p.problem.is_empty() { note = "  Its hooks stay off. ${visible(p.problem)}" }
+    else if !p.specs.is_empty() {
+        let before = allowed_hooks(home())?
+        if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) {
+            let allow = ask_trust(p, before) ?? {
+                std.sys.Stdio.eprintln("Nothing changed.")
+                return false
+            }
+            if allow { allowed = p.files.clone(); note = "  ${count_hooks(p.specs.len())} allowed. Ben asks again if the files change." }
+            else { note = "  Its hooks stay off." }
+        } else {
+            // Without a terminal nobody can answer. Keep an earlier answer.
+            allowed = before.clone()
+            if hook_digest(before) != hook_digest(p.files) { note = "  Its hooks stay off. Run ben trust in a terminal to allow them." }
+        }
+    }
+    remember_project(true, allowed)?
+    if !note.is_empty() { std.sys.Stdio.eprintln(note) }
+    true
+}
+
+priv fn remember_project(enable: bool, hooks: Map<str, str> = Map.new()) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     let dir = home()
     if !dir.starts_with("/") { fail std.sys.io(.Invalid, "Set HOME or use an absolute BEN_HOME") }
@@ -34,7 +71,7 @@ priv fn remember_project(enable: bool) needs { std.sys.Env, std.sys.Fs, std.sys.
     for project in trusted_projects(path)? {
         if project.path != cwd { kept.push(project.clone()) }
     }
-    if enable { kept.push(TrustedProject { path: cwd.clone(), dev: info.dev, inode: info.inode }) }
+    if enable { kept.push(TrustedProject { path: cwd.clone(), dev: info.dev, inode: info.inode, hooks: hooks.clone() }) }
     let data = std.json.encode(kept)
     if data.len() > 1_048_576 { fail std.sys.io(.Invalid, "Trust list full") }
     std.sys.write_text(path, data)?
@@ -96,11 +133,11 @@ pub fn prepare_workspace(mut o: Options) -> bool
     }
     if o.action == "trust" || o.action == "untrust" {
         if o.clean { fail std.sys.io(.Invalid, "Cannot save trust with --no-config") }
-        remember_project(o.action == "trust")?
+        if o.action == "trust" { let _ = trust_project()? } else { remember_project(false)? }
         return true
     }
     if !o.clean && !o.trust && (o.action == "run" || o.action == "chat" || o.action == "doctor"
-        || o.action == "prompt" || o.action == "skills" || o.action == "plugins" || o.action == "mcp") {
+        || o.action == "prompt" || o.action == "skills" || o.action == "plugins" || o.action == "mcp" || o.action == "hooks") {
         o.trust = trusted_here(home())?
     }
     false
