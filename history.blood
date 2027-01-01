@@ -25,6 +25,6 @@ priv fn save_input(value: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys
     let lock = std.sys.Fs.lock_path(path)?
     defer std.sys.Fs.Lock.release(move lock)
     let history = load_inputs()
-    remember_input(mut history, value)
+    remember_input(mut history, masked(value))
     std.sys.write_text(path, std.json.encode(history))?
 }

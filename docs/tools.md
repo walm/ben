@@ -51,6 +51,19 @@ Read operations run without confirmation and can send workspace text to the prov
 
 File tools handle UTF-8 files up to 1 MiB. Read offsets start at line 1. Search skips common dependency and build directories. Foreground Bash stops after 60 seconds or 1 MiB of output. Results sent to the model are limited to about 32 KiB per tool.
 
+## Secrets
+
+Ben replaces secrets it knows with their name, such as `[secret:DB_PASSWORD]`, before text reaches a provider, your saved chats or your input history. This covers tool results, your prompts and project instructions. Your screen can still show the real value while a command runs.
+
+Ben knows the values of variables named like a key, token, secret or password, and of URLs with a password. It looks in its own environment and in `.env` files in the current folder. It also knows your saved provider keys and sign-ins.
+
+- **Ben can't recognize a key it doesn't know**, such as one written directly in a source file. A [hook](hooks.md#examples) can look for patterns.
+- It skips values shorter than 10 characters, plain words, numbers and paths. Encoded or split values get through.
+- Ben refuses to write a placeholder to a file or use it in a command, so it can't overwrite the real value.
+- Bash never receives your API key variables. It gets a short list, such as `PATH` and `HOME`.
+
+To turn this off, set `"show_secrets": true` in `~/.ben/settings.json`.
+
 ## Background tools
 
 In fullscreen chat, ask Ben to run a command in the background, or press **Ctrl+B** while it runs. The usual Bash permissions apply. Background tasks have no time limit. Press **Ctrl+T** to [view or stop tasks](terminal.md#background-commands).

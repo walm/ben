@@ -15,6 +15,7 @@ priv struct Settings {
     hide_timeline: bool = false,
     turns: u64 = 100,
     no_auto_compact: bool = false,
+    show_secrets: bool = false,
     effort: str = "",
     system: str = "",
     prompt_file: str = "",

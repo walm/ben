@@ -90,12 +90,15 @@ pub fn local_call(o: Options, call: Invocation, mut changes: EditBatch) -> Outco
     let timer = std.time.Timer.start()
     let result = run_tool(o, ready, mut changes, ask)
     after_tool(o, ready, mut result, timer.elapsed_ms(), mut changes)
+    result.content = masked(result.content)
     result
 }
 
 priv fn run_tool(o: Options, call: Invocation, mut changes: EditBatch, ask: bool) -> Outcome
     needs { HookSystem, std.sys.Stdio } {
     if interrupted(o) { return problem("Interrupted.") }
+    let hidden = placeholder_problem(call)
+    if !hidden.is_empty() { return problem(hidden) }
     if ask && call.name != "bash" && call.name != "write" && call.name != "edit"
         && !approve(o, call.name, call.arguments, true) { return problem("Permission denied. Ask the user before retrying.") }
     if inspection(call.name) { return file_tool(call.name, call.arguments) }

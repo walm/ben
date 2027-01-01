@@ -136,7 +136,9 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
                 result
             }
             let _ = std.sync.Mutex.into_inner(move writer)
-            for result in results {
+            for raw in results {
+                let result = raw.clone()
+                result.content = masked(raw.content)
                 if panels { record_tool(calls[i], result, mut session) }
                 else { report(o, calls[i], result, mut session) }
                 i += 1

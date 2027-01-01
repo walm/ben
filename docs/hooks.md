@@ -136,7 +136,7 @@ Hooks run in the order they are listed. Each one sees the changes the previous o
 - `answer`, `ok`, `error`, `files` and `attempt` are present in `turn_end` and `agent_end`. `files` lists what the file tools changed. `attempt` starts at 1 and counts up each time a hook sends Ben back.
 - `reason` says why a session starts or ends, and whether `before_model` is for a `turn` or a `compaction`.
 
-Ben never puts API keys in the event. Ben's own credentials are also left out of the hook's environment.
+The event holds the actual text, before Ben [hides secrets](tools.md#secrets) from the model. Ben does not add its own credentials, and your API key variables are left out of the hook's environment.
 
 ## Languages
 

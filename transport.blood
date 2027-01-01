@@ -37,7 +37,7 @@ priv fn pause_retry(o: Options, ms: u64) -> bool needs { std.sys.Clock, std.sys.
 // Use the system curl for HTTPS. The request and authorization travel over
 // a private pipe, never in the command line or a temporary file.
 priv fn post(o: Options, key: str, body: str, conversation: str, mut state: StreamState, mut attempt: HttpAttempt) -> Outcome
-    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
     // A local model can spend minutes reading a long prompt or thinking.
     let local = !o.base.is_empty() || custom_provider(o).is_some()
@@ -54,7 +54,7 @@ priv fn post(o: Options, key: str, body: str, conversation: str, mut state: Stre
         let header = if o.provider == "anthropic" { "x-api-key: $key" } else { "Authorization: Bearer $key" }
         data.push("header = ${std.json.encode(header)}\n")
     }
-    data.push("data-binary = ${std.json.encode(body)}\n")
+    data.push("data-binary = ${std.json.encode(mask_body(body))}\n")
     if data.len() > 9_000_000 { return problem("Context too large. Shorten the transcript or start a new session.") }
     let child = std.sys.spawn_stdin(cmd)?
     if (try child.write_all(data)).is_err() {

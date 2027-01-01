@@ -1,0 +1,24 @@
+namespace ben_tests
+
+// Known values stay on this machine, whichever way they enter the chat.
+test "secrets reach neither the provider nor the saved chat" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = hooked("", ["-y"])?
+        f.set("SERVICE_TOKEN", "service-token-1")
+        put(f, ".env", "DB_PASSWORD='plain-secret'\nDEBUG=true\n")?
+        put(f, "note.txt", "uses plain-secret here")?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("run cat .env\r", ["Saw: DB_PASSWORD='[secret:DB_PASSWORD]'", IDLE])?
+        c.send("read\r", ["uses [secret:DB_PASSWORD] here", IDLE])?
+        c.send("my token is service-token-1\r", ["Heard: my token is [secret:SERVICE_TOKEN]", IDLE])?
+        c.send("run echo [secret:DB_PASSWORD] > .env\r", ["stands for a value Ben keeps from you", IDLE])?
+        has(text(f, ".env")?, "plain-secret")?
+        c.quit()?
+        for path in [only(f, "transcript.json")?, only(f, "history.json")?, "requests.jsonl"] {
+            let saved = text(f, path)?
+            lacks(saved, "plain-secret")?
+            lacks(saved, "service-token-1")?
+        }
+    }
+}

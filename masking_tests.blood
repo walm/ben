@@ -1,0 +1,39 @@
+namespace ben
+
+test "only values that look like secrets are hidden" {
+    for (name, value) in [("OPENAI_API_KEY", "sk-live-1234567"), ("db-password", "correct-horse"), ("DATABASE_URL", "postgres://me:hunter22@db/app"), ("GITHUB_TOKEN", "ghp_abcdefgh1")] {
+        assert secret_value(name, value)
+    }
+    for (name, value) in [("EDITOR", "code --wait --new"), ("API_KEY", "short"), ("SSH_KEY", "/Users/me/.ssh/id"), ("TOKEN", "100000000000"), ("MAX_TOKENS", "abcdefghijkl"),
+        ("STRIPE_PUBLISHABLE_KEY", "pk_live_1234567"), ("HOMEPAGE", "https://example.org/a:b"), ("KEY", "two separate words"), ("DB_PASSWORD", "development")] {
+        assert !secret_value(name, value)
+    }
+}
+
+test "values from the environment, .env files and saved keys become names" {
+    let vars = std.sys.EnvMap.from([("BEN_HOME", "/user/.ben"), ("SERVICE_TOKEN", "service-token-1"), ("PATH", "/usr/bin:/bin")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars) } {
+        std.sys.write_text(".env", "# note\nexport API_SECRET=\"quoted-secret\" # why\nDB_PASSWORD=plain-secret # comment\nDEBUG=true\nLONG_KEY=service-token-1-and-more\n")?
+        std.sys.write_text(".env.example", "API_KEY=your-key-goes-here\n")?
+        assert masked("a service-token-1 b quoted-secret c plain-secret") == "a [secret:SERVICE_TOKEN] b [secret:API_SECRET] c [secret:DB_PASSWORD]"
+        assert masked("service-token-1-and-more") == "[secret:LONG_KEY]"
+        assert masked("your-key-goes-here /usr/bin:/bin true") == "your-key-goes-here /usr/bin:/bin true"
+        let write = Invocation { name: "write", arguments: r#"{"path":"a","content":"k=[secret:API_SECRET]"}"# }
+        assert placeholder_problem(write).contains("API_SECRET")
+        write.arguments = r#"{"path":"a","content":"[secret:OTHER]"}"#
+        assert placeholder_problem(write).is_empty()
+        save_settings(Settings { show_secrets: true })?
+        assert masked("service-token-1") == "service-token-1"
+    }
+}
+
+test "a request body hides values in every JSON layer" {
+    let vars = std.sys.EnvMap.from([("APP_PASSWORD", "qu\"ote\\secret")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars) } {
+        let inner = std.json.encode(Message { role: "user", content: "x qu\"ote\\secret y" })
+        for body in [inner, std.json.encode(inner)] {
+            let out = mask_body(body)
+            assert out.contains("x [secret:APP_PASSWORD] y") && !out.contains("ote")
+        }
+    }
+}

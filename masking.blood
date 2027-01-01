@@ -1,0 +1,138 @@
+namespace ben
+
+// Values that must not reach a provider or a transcript. Ben finds them where
+// secrets are usually kept and replaces them with their name. This catches
+// known values only. It cannot recognize a key it has never seen.
+priv struct Secret { name: str, value: str }
+
+priv const SECRET_MIN: u64 = 10
+
+// A name such as API_KEY is a hint. A path, a number or a short word is not
+// a secret even then, and hiding it would garble ordinary text.
+priv fn secret_name(name: str) -> bool {
+    let words = std.text.ascii_upper_str(name).replace("-", "_")
+    let found = false
+    for word in words.split("_") {
+        match word {
+            "PUBLIC" | "PUBLISHABLE" => return false
+            "KEY" | "APIKEY" | "TOKEN" | "SECRET" | "PASSWORD" | "PASSWD" | "PASS" | "PASSPHRASE" | "CREDENTIAL" | "CREDENTIALS" | "PAT" => { found = true }
+            _ => ()
+        }
+    }
+    found
+}
+
+priv fn secret_value(name: str, value: str) -> bool {
+    if value.len() < SECRET_MIN || value.len() > 65_536 || value.starts_with("/") || value.starts_with("~") || value.starts_with("$$") { return false }
+    let digits = true
+    let letters = true
+    for c in value.chars() {
+        if c <= 32 || c == 127 { return false }
+        if c < '0' || c > '9' { digits = false }
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') { letters = false }
+    }
+    // PASSWORD=development would hide an ordinary word everywhere.
+    if digits || (letters && value.len() < 20) { return false }
+    secret_name(name) || login_url(value)
+}
+
+// postgres://user:password@host
+priv fn login_url(value: str) -> bool {
+    let start = value.find("://") ?? return false
+    let rest = value[start + 3..]
+    let end = rest.find("@") ?? return false
+    let colon = rest[..end].find(":") ?? return false
+    colon + 1 < end
+}
+
+priv fn env_file(name: str) -> bool {
+    if name == ".env" || name == ".envrc" { return true }
+    if !name.starts_with(".env.") { return false }
+    for part in ["example", "sample", "template", "dist"] { if name.contains(part) { return false } }
+    true
+}
+
+priv fn env_lines(text: str, mut out: Vec<Secret>) {
+    for raw in text.lines() {
+        let row = raw.trim()
+        if row.starts_with("export ") { row = row[7..].trim() }
+        let at = row.find("=") ?? continue
+        let name = row[..at].trim()
+        let value = row[at + 1..].trim().clone()
+        if name.is_empty() || name.starts_with("#") { continue }
+        let quote = if value.starts_with("\"") { "\"" } else if value.starts_with("'") { "'" } else { "" }
+        if !quote.is_empty() { let inner = value[1..]; value = inner[..(inner.find(quote) ?? continue)].clone() }
+        else { value = value[..(value.find(" #") ?? value.len())].trim().clone() }
+        if secret_value(name, value) { out.push(Secret { name: name.clone(), value: value.clone() }) }
+    }
+}
+
+priv fn known_secrets() -> Vec<Secret> needs { std.sys.Env, std.sys.Fs } {
+    if (settings() ?? Settings {}).show_secrets { return [] }
+    let found: Vec<Secret> = []
+    for row in std.sys.Env.vars_bytes() {
+        let name = row.key.to_str() ?? continue
+        let value = row.value.to_str() ?? continue
+        if secret_value(name, value) { found.push(Secret { name, value }) }
+    }
+    for item in std.sys.Fs.list(".") ?? [] {
+        if !env_file(item.name) { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(item.name, 262_144) ?? continue
+        env_lines(std.text.from_utf8_lossy(bytes.view_of()), mut found)
+    }
+    if !home().is_empty() && (try credentials()) is .Ok(data) {
+        for (provider, key) in data.keys.entries() { found.push(Secret { name: "$provider key", value: key.clone() }) }
+        for a in data.accounts {
+            for value in [a.access_token.clone(), a.refresh_token.clone(), a.id_token.clone()] { found.push(Secret { name: "ChatGPT token", value: value.clone() }) }
+        }
+        if data.grok is .Some(g) {
+            for value in [g.access_token.clone(), g.refresh_token.clone()] { found.push(Secret { name: "Grok token", value: value.clone() }) }
+        }
+    }
+    let secrets: Vec<Secret> = []
+    // Replace the longest first, in case one value contains another.
+    for s in found {
+        if s.value.len() < SECRET_MIN { continue }
+        let at: u64 = 0
+        while at < secrets.len() && secrets[at].value.len() >= s.value.len() { at += 1 }
+        secrets.insert(at, Secret { name: s.name.clone(), value: s.value.clone() }) ?? continue
+    }
+    secrets
+}
+
+priv fn mask_with(secrets: Vec<Secret>, text: str) -> str {
+    let out = text.clone()
+    for s in secrets {
+        if out.contains(s.value) { out = out.replace(s.value, "[secret:${s.name}]") }
+    }
+    out
+}
+
+priv fn masked(text: str) -> str needs { std.sys.Env, std.sys.Fs } { mask_with(known_secrets(), text) }
+
+// A request body holds text as JSON, and tool arguments as JSON inside JSON.
+priv fn mask_body(body: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let forms: Vec<Secret> = []
+    for s in known_secrets() {
+        let once = std.json.encode(s.value)
+        once = once[1..once.len() - 1].clone()
+        let twice = std.json.encode(once)
+        twice = twice[1..twice.len() - 1].clone()
+        if twice != once { forms.push(Secret { name: s.name.clone(), value: twice }) }
+        if once != s.value { forms.push(Secret { name: s.name.clone(), value: once }) }
+        forms.push(Secret { name: s.name.clone(), value: s.value.clone() })
+    }
+    mask_with(forms, body)
+}
+
+// The model only knows the placeholder. Writing it to a file would destroy
+// the real value there, and a command could not work with it either.
+priv fn placeholder_problem(call: Invocation) -> str needs { std.sys.Env, std.sys.Fs } {
+    if !call.arguments.contains("[secret:") { return "" }
+    for s in known_secrets() {
+        if call.arguments.contains("[secret:${s.name}]") {
+            return "[secret:${s.name}] stands for a value Ben keeps from you. Leave that text unchanged, or refer to the variable by name."
+        }
+    }
+    ""
+}

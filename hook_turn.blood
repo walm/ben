@@ -8,6 +8,8 @@ priv fn prompt_hooks(o: Options, mut message: Message) -> str needs { HookSystem
         if message.original_prompt.is_empty() { message.original_prompt = message.content.clone() }
         message.content = "$text$extra"
     }
+    message.content = masked(message.content)
+    message.original_prompt = masked(message.original_prompt)
     denied
 }
 
@@ -77,7 +79,7 @@ priv fn finish_hooks(mut o: Options, system: str, move first: Outcome, mut sessi
             return result
         }
         event(o, "hook", "A hook sent Ben back to work ($attempt/$HOOK_ROUNDS).")
-        result = task(o, system, "$HOOK_MARK${r.again[1..]}", mut session)?
+        result = task(o, system, masked("$HOOK_MARK${r.again[1..]}"), mut session)?
     }
     result
 }
