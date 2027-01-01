@@ -40,6 +40,7 @@ test "floating help scrolls independently and consumes mouse actions" {
 test "fullscreen help has its own header target and leaves no shortcut strip" {
     let s = Screen { enabled: true, editing: true, mouse: true, cols: 80, rows: 24, page: 20, total: 20 }
     assert screen_rule(s, 79) == std.text.repeat("─", 79)
+    assert screen_rule(Screen { color: true }, 9) == "\x1b[38;5;240m─────────\x1b[0m"
     s.total = 30
     assert screen_rule(s, 79).contains("─ ↓ Scroll to bottom ─") && std.text.str_width(screen_rule(s, 79)) == 79
     assert screen_rule(s, 79, true).contains("↓ 10 below") && screen_rule(s, 20).contains("↓ 10 below")

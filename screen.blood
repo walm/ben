@@ -110,13 +110,17 @@ priv fn over_bottom(s: Screen, asking: bool = false) -> bool {
     s.pointer_y == s.page + 2 && s.pointer_x >= col && s.pointer_x < col + std.text.str_width(TO_BOTTOM)
 }
 
+// A solid gray. Some terminals draw dim text translucent, so the line would
+// look dotted where its characters overlap.
+priv const RULE_STYLE: str = "38;5;240"
+
 priv fn screen_rule(s: Screen, width: u64, asking: bool = false) -> str {
     if bottom_button(s, width, asking) is .Some(col) {
         let left = if s.feedback.is_empty() { "" } else { "── ${s.feedback} " }
         let used = std.text.str_width(left)
         let size = std.text.str_width(TO_BOTTOM)
-        let before = tint(std.text.repeat("─", col - 1 - used), "2", s.color)
-        let after = tint(std.text.repeat("─", width - size - col + 1), "2", s.color)
+        let before = tint(std.text.repeat("─", col - 1 - used), RULE_STYLE, s.color)
+        let after = tint(std.text.repeat("─", width - size - col + 1), RULE_STYLE, s.color)
         let button = tint(TO_BOTTOM, if over_bottom(s) { "1;30;46" } else { "48;5;236;38;5;195" }, s.color)
         return "${tint(left, "36", s.color)}$before$button$after"
     }
@@ -124,7 +128,7 @@ priv fn screen_rule(s: Screen, width: u64, asking: bool = false) -> str {
     let label = if !s.feedback.is_empty() { s.feedback.clone() }
         else if s.drag.is_some() { "Release to copy" }
         else if gap > 0 { "↓ $gap below" } else { "" }
-    if label.is_empty() { return tint(std.text.repeat("─", width), "2", s.color) }
+    if label.is_empty() { return tint(std.text.repeat("─", width), RULE_STYLE, s.color) }
     let hint = fit_row(" $label ", width.saturating_sub(2))
     let line = std.text.repeat("─", width.saturating_sub(std.text.str_width(hint) + 2))
     tint("──$hint$line", if !s.feedback.is_empty() || s.drag.is_some() { "36" } else { "33" }, s.color)
