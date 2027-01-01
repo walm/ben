@@ -11,6 +11,12 @@ priv struct TaskPreview {
     agent: bool = false,
     notify: bool = false,
     log: str = "",
+    // Only for subagents. A group reports together. Asked holds a /ask question.
+    who: str = "",
+    asked: str = "",
+    group: u64 = 0,
+    path: str = "",
+    reply: Option<AgentReply> = .None,
 }
 
 priv struct Sidebar {

@@ -113,11 +113,11 @@ priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80,
     save_snippets(mut s, mut md)
 }
 
-priv fn screen_answer(mut s: Screen, o: Options, source: str, timing: ReplyTiming) needs { std.sys.Env, std.sys.Clock } {
+priv fn screen_answer(mut s: Screen, o: Options, source: str, timing: ReplyTiming, who: str = "Ben") needs { std.sys.Env, std.sys.Clock } {
     let md = markdown_for(o)
     let text = md_feed(mut md, source)
     text.push(md_finish(mut md))
-    screen_add(mut s, "ben", text)
+    screen_add(mut s, "ben", text, 0, visible(who))
     let i = s.blocks.len() - 1
     s.blocks[i].source = source.clone()
     stamp_reply(mut s.blocks[i], timing)

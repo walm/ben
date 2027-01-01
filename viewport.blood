@@ -156,12 +156,12 @@ priv fn block_rows(b: ScreenBlock) -> u64 {
     b.lines.len() + if b.source.is_empty() { 0 } else { 1 }
 }
 
-priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0) {
+priv fn screen_add(mut s: Screen, kind: str, text: str, number: u64 = 0, who: str = "Ben") {
     s.writing = false
     if text.is_empty() && kind != "ben" { return }
     make_block_room(mut s)
     let body = text.replace("\t", "  ")
-    if kind == "ben" { body = "${tint("✦ Ben", "1;36", s.color)}\n$body" }
+    if kind == "ben" { body = "${tint("✦ $who", "1;36", s.color)}\n$body" }
     else if kind == "error" { body = "${tint("! Error", "1;31", s.color)}  $body" }
     let snapshot = if number == 0 { "" } else { body.clone() }
     s.blocks.push(ScreenBlock { kind: kind.clone(), body, number, snapshot })

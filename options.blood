@@ -15,7 +15,11 @@ pub struct Options {
     notification: bool = false,
     inline_ui: bool = false,
     demo: bool = false,
+    supervise_agents: bool = false,
     worker_job: bool = false,
+    // A background agent prints a readable log and can start from a diff.
+    agent_log: bool = false,
+    attach_diff: bool = false,
     verbose: bool = false,
     blood_theme: bool = false,
     reduce_motion: bool = false,
@@ -52,6 +56,8 @@ pub struct Options {
     // Servers named in settings, without their keys.
     @std.Json(omit_empty)
     providers: Vec<Provider> = [],
+    @std.Json(omit_empty)
+    agents: Vec<Agent> = [],
     base: str = "",
     prompt: str = "",
     system: str = "",
@@ -160,8 +166,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     i = args.len()
                 }
             }
-            "provider" => {
-                o.action = "provider"
+            "provider" | "agents" => {
+                o.action = arg.clone()
                 let tail: Vec<str> = []
                 for part in args[i..] { tail.push(part.clone()) }
                 o.prompt = std.text.join(tail, " ")
@@ -269,6 +275,8 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         o.base = ""
         o.clean = true
         o.ephemeral = true
+        o.agents = [Agent { name: "scout", model: "demo:small", about: "Search code quickly" },
+            Agent { name: "reviewer", model: "demo:large", about: "Second opinion" }]
         if o.context_window == 0 { o.context_window = 8192 }
     }
     let auth = o.action == "login" || o.action == "logout"

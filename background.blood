@@ -20,6 +20,7 @@ priv struct BackgroundUpdate {
     log: str = "",
     status: str = "",
     failed: bool = false,
+    reply: Option<AgentReply> = .None,
 }
 
 priv struct BackgroundJob {
@@ -27,6 +28,7 @@ priv struct BackgroundJob {
     child: std.sys.IoChild,
     started: std.time.Timer,
     keep_log: bool = true,
+    agent: bool = false,
     last_update: u64 = 0,
     tail: std.bytes.Bytes = std.bytes.Bytes.new(),
     truncated: bool = false,
@@ -39,6 +41,19 @@ priv fn open_background() -> Background {
 }
 
 priv fn abort_job(move job: BackgroundJob) needs { std.sys.Process } {
+    // An agent's request runs in its own process group. Closing the pipe lets
+    // the agent cancel it, so nothing keeps using tokens. Then make sure.
+    if job.agent {
+        job.child.close_stdin()
+        for _ in 0..75 {
+            let sink = std.bytes.Bytes.new()
+            let n = job.child.read_stdout_within(mut sink, 20_000_000) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue
+                std.sys.IoError { .. } => break
+            }
+            if n == 0 { break }
+        }
+    }
     std.sys.IoChild.abort(move job.child)
 }
 
@@ -101,6 +116,7 @@ priv fn read_background(mut job: BackgroundJob) -> bool fails { std.sys.IoError 
 
 priv fn background_tail(job: BackgroundJob, limit: u64 = 8192) -> str {
     let bytes = job.tail.view_of()
+    if job.agent { bytes = bytes[..log_end(bytes)] }
     let end = preview_end(bytes, job.eof)
     let start = bytes.len.saturating_sub(limit)
     while start < end && (bytes[start] & 192) == 128 { start += 1 }
@@ -140,6 +156,10 @@ priv fn update_job(mut job: BackgroundJob, stop: bool) -> (Option<BackgroundUpda
                     _ => "Terminated · $elapsed"
                 }
                 failed = exit != std.sys.Exit.Code(0)
+                if job.agent && failed { status = "Failed · $elapsed" }
+            } else if job.agent && now >= AGENT_LIMIT {
+                status = "Timed out"
+                failed = true
             }
         } catch {
             std.sys.IoError { kind, .. } => {
@@ -153,7 +173,13 @@ priv fn update_job(mut job: BackgroundJob, stop: bool) -> (Option<BackgroundUpda
         let log = if finished && job.keep_log { background_tail(job, BASH_LIMIT) } else { "" }
         job.dirty = false
         job.last_update = now
-        return (.Some(BackgroundUpdate { id: job.id, output: background_tail(job), log, status, failed }), more)
+        let output = background_tail(job)
+        let reply = if finished && job.agent { agent_reply(job.tail.view_of()) } else { Option<AgentReply>.None }
+        if reply is .Some(r) {
+            log.push("\n${visible(r.content)}")
+            output = log[log.floor_char_boundary(log.len().saturating_sub(8192))..].clone()
+        }
+        return (.Some(BackgroundUpdate { id: job.id, output, log, status, failed, reply }), more)
     }
     (.None, more)
 }
@@ -189,5 +215,7 @@ priv fn collect_background(bg: Background) needs { std.sys.Process, std.sys.Cloc
         }
         jobs = move active
     }
+    // Let every agent cancel at once instead of waiting for each in turn.
+    for job in mut jobs { if job.agent { job.child.close_stdin() } }
     for job in move jobs { abort_job(move job) }
 }

@@ -64,7 +64,7 @@ Use `/bg` in fullscreen chat to start a local command and keep typing. Try this 
 
 Ben opens **Tasks** and selects the new job. Its output includes both standard output and errors. The header shows how many background commands are running. Close Tasks with **Esc** and come back with **Ctrl+T**. Select a command with **↑/↓** or a click, then press **Ctrl+X** to stop it immediately. This leaves your draft, other tasks and the current conversation intact.
 
-You can run up to eight background commands at a time. When all eight slots are full, **Ctrl+B** leaves the command in the foreground. Stop a task and try again. Use non-interactive commands and leave off the trailing `&`. Ben supplies no terminal input to them. Background commands continue while you chat, read help or edit a prompt externally. Quitting Ben stops all remaining jobs. Background commands require fullscreen chat with Bash enabled.
+You can run up to 24 background tasks at a time, including agents. When all slots are full, **Ctrl+B** leaves the command in the foreground. Stop a task and try again. Use non-interactive commands and leave off the trailing `&`. Ben supplies no terminal input to them. Background commands continue while you chat, read help or edit a prompt externally. Quitting Ben stops all remaining jobs. Background commands require fullscreen chat with Bash enabled.
 
 ### Let the agent run a task
 
@@ -81,6 +81,7 @@ Start `ben --demo` to use a fake model without signing in. Send any ordinary mes
 | `think` | Expand the simulated thinking summary. |
 | `command` or `fail` | Watch a passing or failing test run, then click the collapsed line count. |
 | `tasks` | Open Tasks with **Ctrl+T** and compare two subagent results. |
+| `/ask all Is it safe?` | Ask two simulated agents in the background and compare their answers. |
 | `approvals` | Try **A + Enter** to allow both simulated actions. Send `approve` next to see that Ben asks again. |
 | `long` | Scroll a long report while drafting another prompt. |
 | `chat` | Check Markdown headings and inline code. |

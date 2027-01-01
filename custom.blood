@@ -25,7 +25,11 @@ priv fn custom_provider(o: Options) -> Option<Provider> {
 priv fn provider_name_ok(name: str) -> bool {
     let taken = key_providers()
     for other in ["chatgpt", "grok", "demo", "status"] { taken.push(other.clone()) }
-    if name.is_empty() || name.len() > 32 || taken.contains(name) { return false }
+    slug_ok(name) && !taken.contains(name)
+}
+
+priv fn slug_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 { return false }
     for i in 0..name.len() {
         let b = name.byte(i)
         let letter = b >= 'a' && b <= 'z'

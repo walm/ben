@@ -22,6 +22,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     fails { std.sys.IoError, std.Malformed } {
     if std.os.args() == ["--code-worker"] { return code_worker()? }
     if std.os.args() == ["--turn-pipe"] { return supervised_turn()? }
+    if std.os.args() == ["--agent-pipe"] { return background_agent()? }
     let o = options()
     let error = configure(mut o, std.os.args())?
     if !error.is_empty() { return fatal(error) }
@@ -56,6 +57,11 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         }
         "provider" => {
             let result = provider_command(o, o.prompt)?
+            if !result.ok { return fatal(result.content) }
+            event(o, "answer", result.content)
+        }
+        "agents" => {
+            let result = agent_command(o, o.prompt)?
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }

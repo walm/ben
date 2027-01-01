@@ -67,6 +67,7 @@ priv fn supervised_turn() -> u8
         .Compact => compact_context(o, mut session)?
         .Bash => shell(job.text, o)
         .Code => code_mode(o, job.text, mut session.store, mut session.changes)
+        .Prompt if o.worker_job => worker_turn(mut o, job.text, mut session)
         .Prompt => submit(o, job.text, mut session, job.submission) catch {
             std.sys.IoError { path, kind } => problem("$path · ${kind.message()}")
         }

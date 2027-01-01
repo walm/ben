@@ -15,6 +15,7 @@ priv struct EditorUi {
     mode: ApprovalMode = .Ask,
     skills: str = "",
     servers: Vec<str> = [],
+    agents: Vec<str> = [],
     panels: Vec<Suggestion> = [],
     color: bool = false,
     plain: bool = false,
@@ -51,7 +52,7 @@ priv fn ui_for(o: Options, metrics: Metrics) -> EditorUi needs { std.sys.Env, st
         tags: std.text.join(labels, " · "),
         mode: approval_mode(o),
         skills: skills(o.trust, o.clean),
-        servers,
+        servers, agents: agent_names(o),
         metrics: metrics.clone(), color: std.sys.Env.var("NO_COLOR").is_none(),
     }
 }
@@ -174,7 +175,7 @@ priv struct Picker {
 
 priv fn menu_options(p: Picker, c: Composer, ui: EditorUi) -> Vec<Suggestion> {
     if p.hidden || c.at != c.text.len() { return [] }
-    let matches = suggestions(c.text, ui.skills, ui.servers)
+    let matches = suggestions(c.text, ui.skills, ui.servers, ui.agents)
     if c.text.starts_with("/expand ") {
         for item in ui.panels { offer(mut matches, c.text, item.clone()) }
     }

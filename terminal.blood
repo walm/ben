@@ -53,7 +53,8 @@ priv fn send_event(record: Event) needs { std.sys.Stdio } {
 
 pub fn event(o: Options, kind: str, content: str, name: str = "", usage: Option<Usage> = .None)
     needs { std.sys.Stdio, std.sys.Env } {
-    if o.json {
+    if o.agent_log { agent_log(kind, content, name) }
+    else if o.json {
         send_event(Event { kind: kind.clone(), content: content.clone(), name: name.clone(), usage })
     } else if kind == "progress" && o.markdown_width > 0 {
         std.sys.Stdio.eprintln(model_display(o, content))

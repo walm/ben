@@ -50,7 +50,7 @@ priv fn command_help(width: u64 = 79, color: bool = false) -> str {
         ("Chat", "/help /new /sessions /resume /restart /transcript /expand /tasks /clear /stats /context /compact /continue /quit"),
         ("Settings", "/settings /models /model /effort /prompt /tools /sandbox /verbose"),
         ("File changes", "/diff /undo /redo"),
-        ("Skills & tools", "/skills /design /plan /build /review /image /code /bg"),
+        ("Skills & tools", "/skills /design /plan /build /review /agents /ask /image /code /bg"),
         ("Connections", "/login /logout /provider /plugins /mcp"),
     ] {
         let rows: Vec<Suggestion> = []

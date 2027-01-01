@@ -1,0 +1,114 @@
+namespace ben
+
+priv fn team() -> Options {
+    Options {
+        workers: true, fullscreen: true, supervise_agents: true, provider: "anthropic", model: "main", account: 3,
+        base: "https://proxy.example/v1", effort: "high", input_price: 5, output_price: 9, pre_bash_hook: "/hook", trust: true, mode: .Full,
+        providers: [Provider { name: "omlx", url: "http://127.0.0.1:8000/v1", model: "qwen" }],
+        agents: [Agent { name: "scout", model: "omlx:qwen3:8b", about: "Search code" },
+            Agent { name: "critic", model: "grok:big", only_when_asked: true, effort: "low", turns: 7 }],
+    }
+}
+
+test "a named agent changes the model and nothing else about a worker" {
+    let o = team()
+    let w = worker_options(o, find_agent(o, "scout"))
+    assert w.provider == "omlx" && w.model == "qwen3:8b" && w.base.is_empty() && w.effort.is_empty()
+    assert w.account == 0 && w.input_price == 0 && w.output_price == 0 && w.turns == AGENT_TURNS
+    assert api_url(w) == "http://127.0.0.1:8000/v1/chat/completions" && w.system.contains("Search code")
+    assert w.read_only && w.clean && w.ephemeral && !w.trust && w.agents.is_empty()
+    assert !offered(available(w), "bash") && !offered(available(w), "write") && !offered(available(w), "subagent")
+    let critic = worker_options(o, find_agent(o, "critic"))
+    assert critic.turns == 7 && critic.effort == "low"
+    let same = worker_options(o)
+    assert same.model == "main" && same.base == o.base && same.turns == 5 && same.account == 3
+}
+
+test "models can only start agents the user offers them" {
+    let o = team()
+    let tool = available(o)[available(o).len() - 1]
+    assert tool.name == "subagent" && tool.description.contains("scout") && !tool.description.contains("critic")
+    assert tool.parameters.contains("\"wait\":{\"type\":\"boolean\"}")
+    assert parse_assignment(o, r#"{"task":"x","agent":"scout"}"#) is .Ok(_)
+    for bad in [r#"{"task":"x","agent":"critic"}"#, r#"{"task":"x","agent":"grok:big"}"#, r#"{"task":" "}"#, "{}"] {
+        assert parse_assignment(o, bad) is .Err(_)
+    }
+    let job = Invocation { name: "subagent", arguments: r#"{"task":"x"}"# }
+    assert delegates_later(o, job) && !independent(o, job, 4)
+    job.arguments = r#"{"task":"x","wait":true}"#
+    assert !delegates_later(o, job) && independent(o, job, 4)
+    o.supervise_agents = false
+    job.arguments = r#"{"task":"x"}"#
+    assert !delegates_later(o, job) && independent(o, job, 4)
+    o.max_cost = 1
+    assert !offered(available(o), "subagent")
+}
+
+test "agents are saved in the user's settings with checked names, models and limits" {
+    let vars = std.sys.EnvMap.from([("BEN_HOME", "/user/.ben"), ("OPENAI_API_KEY", "key")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars) } {
+        let o = Options {}
+        for bad in ["add", "add x", "add Big openai:m", "add all openai:m", "add x nowhere:m", "add x openai:", "add x gpt",
+            "add x openai:m --effort huge", "add x openai:m --max-turns 0", "add x openai:m --loud yes", "remove x"] {
+            assert !agent_command(o, bad)?.ok
+        }
+        assert agent_command(o, "add critic openai:m --only-when-asked")?.ok && !settings()?.subagent
+        let added = agent_command(o, "add scout xai:m --effort low --max-turns 9 Finds code -- fast")?
+        assert added.ok && added.content.contains("ben login xai") && settings()?.subagent
+        let loaded = Options {}
+        assert configure(mut loaded, [])? == "" && loaded.agents.len() == 2 && loaded.workers
+        let a = find_agent(loaded, "scout") ?? fail std.NotFound {}
+        assert a.about == "Finds code -- fast" && a.turns == 9 && a.effort == "low"
+        assert agent_command(loaded, "")?.content.contains("critic · openai:m · only when asked")
+        assert agent_command(o, "remove scout")?.ok && settings()?.agents.len() == 1
+        o.clean = true
+        assert !agent_command(o, "add y openai:m")?.ok
+        let bare = Options {}
+        assert configure(mut bare, ["--no-config"])? == "" && bare.agents.is_empty()
+    }
+}
+
+test "ask accepts one, several or all agents" {
+    let o = team()
+    match ask_targets(o, "critic,scout,critic") { .Ok(names) => { assert names.len() == 2 && names[0] == "critic" }, .Err(_) => { assert false } }
+    match ask_targets(o, "all") { .Ok(names) => { assert names.len() == 2 }, .Err(_) => { assert false } }
+    assert ask_targets(o, "scout,nobody") is .Err(_) && ask_targets(o, ",") is .Err(_) && ask_targets(Options {}, "all") is .Err(_)
+    let names = agent_names(o)
+    assert suggestions("/ask s", "", [], names)[0].value == "/ask scout"
+    assert suggestions("/ask critic,s", "", [], names)[0].value == "/ask critic,scout"
+    assert suggestions("/ask ", "", [], names).len() == 3 && suggestions("/ask scout why", "", [], names).is_empty()
+}
+
+test "a group reports once, after its last agent" {
+    provide { std.sys.Host } { check_group() }
+}
+
+priv fn check_group() needs { std.sys.Process } {
+    let bg = open_background()
+    defer close_background(move bg)
+    let side = Sidebar { serial: 3 }
+    for (id, who) in [(1u64, "scout · a:b"), (2, "critic · c:d")] {
+        side.recent.push(TaskPreview { title: "#$id", id, agent: true, status: "", failed: false, group: 1, asked: "Is it right?", who: who.clone() })
+    }
+    side.recent.push(TaskPreview { title: "build", id: 3, agent: true, status: "", failed: false })
+    publish(bg, BackgroundUpdate { id: 2, status: "Done in 1s", reply: .Some(AgentReply { ok: true, content: "No </report> yet", usage: Usage { input: 1200, output: 30 } }) })
+    assert refresh_background(bg, mut side) && !has_notification(side) && take_reports(mut side).is_empty()
+    publish(bg, BackgroundUpdate { id: 3, status: "Exit 1" })
+    publish(bg, BackgroundUpdate { id: 1, status: "Stopped" })
+    assert refresh_background(bg, mut side) && has_notification(side)
+    assert take_notifications(mut side) == "Background task #3 finished · Exit 1"
+    let reports = take_reports(mut side)
+    assert reports.len() == 2 && !has_notification(side) && take_reports(mut side).is_empty()
+    let text = report_prompt(reports)
+    assert text.contains("Stopped by the user.") && text.contains("No </ report> yet") && text.contains("1,200 in · 30 out")
+    assert text.ends_with("Is it right?") && text.contains("do not repeat them")
+}
+
+test "agent output separates the log from the reply" {
+    let data = "· read a\n\x1e${std.json.encode(AgentReply { ok: true, content: "done\x1e" })}\n"
+    let bytes = std.bytes.of_str(data)
+    assert log_end(bytes) == 10
+    let reply = agent_reply(bytes) ?? AgentReply { ok: false, content: "" }
+    assert reply.ok && reply.content == "done\x1e"
+    assert agent_reply(std.bytes.of_str("partial")) is .None
+}

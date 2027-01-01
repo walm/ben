@@ -79,11 +79,7 @@ priv fn choose_model(mut o: Options, choice: str) -> str needs { std.sys.Env, st
     let provider = o.provider.clone()
     if (try value.find(":")) is .Ok(i) {
         let prefix = value[..i].clone()
-        let providers = key_providers()
-        providers.push("chatgpt")
-        providers.push("grok")
-        for p in o.providers { providers.push(p.name.clone()) }
-        if providers.contains(prefix) {
+        if known_providers(o).contains(prefix) {
             provider = move prefix
             value = value[i + 1..].clone()
         }

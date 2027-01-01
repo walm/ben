@@ -64,6 +64,8 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
             ("ben each", "[-j N] [-0] \"task {}\"", "One worker per line, read-only by default"),
             ("-j, --jobs", "N", "Concurrent batch workers (1–4, default 2)"),
             ("-0, --null", "", "Read NUL-separated items (git ls-files -z)"),
+            ("ben agents add", "NAME PROVIDER:MODEL", "Name a subagent that uses another model"),
+            ("ben agents", "[remove NAME]", "List named agents or remove one"),
             ("--subagents", "", "Enable read-only research workers"),
             ("--worker-writes", "", "Allow edits in isolated Git worktrees"),
             ("--worker-depth", "N", "Worker levels (1–3, default 1)"),

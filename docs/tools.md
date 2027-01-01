@@ -42,6 +42,7 @@ The same rules apply to [code mode](code-mode.md). Read-only sessions stay locke
 | `--worktree` | Start in a detached Git worktree at HEAD. |
 | `--pre-bash-hook PATH` | Let a trusted executable veto shell commands. |
 | `--subagents` | Delegate focused questions to separate read-only workers. |
+| `ben agents` | Name [subagents that use other models](isolation.md#ask-other-models). |
 | `--worker-writes` | Opt into automatic file edits in a separate worktree for each first-level worker. |
 | `--trust` | Include project instructions, skills and enabled project plugins for this invocation. |
 

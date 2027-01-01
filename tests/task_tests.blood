@@ -299,13 +299,13 @@ test "a full task list leaves the command running in the foreground" {
         let c = full(f)?
         defer stop(move c)
         let jobs: Vec<str> = []
-        for i in 0..8u64 {
+        for i in 0..24u64 {
             c.send("/bg bash watch job$i\r", ["job$i online", "Ctrl+X"])?
             for p in pids(f, "job$i")? { jobs.push(p.clone()) }
         }
-        c.send("\x14", ["8 running"], ["Esc close tasks"])?
+        c.send("\x14", ["24 running"], ["Esc close tasks"])?
         c.send("!bash report\r", ["started pid", "Running…"])?
-        c.send("\x02", ["Eight tasks are running.", "started pid", "$MODEL · default"], [IDLE])?
+        c.send("\x02", ["All 24 task slots are in use.", "started pid", "$MODEL · default"], [IDLE])?
         release(f)?
         c.wait(["Exit 7", "finished pid", IDLE])?
         c.quit()?

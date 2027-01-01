@@ -27,6 +27,7 @@ priv fn demo_activity(o: Options, scene: str) -> bool
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll } {
     let tour = match scene {
         "think" | "command" | "approve" | "approvals" | "fail" | "tasks" | "chat" | "code" | "long" | "timeline" => false
+        _ if scene.starts_with("[ben task") => false
         _ => true
     }
     if tour || scene == "think" {
@@ -88,6 +89,9 @@ priv fn demo_turn(o: Options, text: str, mut session: Session) -> Outcome
         chunks.push("Approval declined.")
     } else {
         if live_chat(o) && !demo_activity(o, scene) { return problem("Interrupted.") }
+        if scene.starts_with("[ben task") {
+            chunks.push("They agree on the unclosed quote. I would add that test first, then check the offsets.\n\n")
+        }
         if scene == "chat" {
             chunks.push("## Offline preview\n\n")
             chunks.push("Try `think` or `tasks` for more examples.\n\n")

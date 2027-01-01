@@ -1,0 +1,115 @@
+namespace ben_tests
+
+// Named agents on other models. The slow one waits for a file, so tests can
+// look at the chat while it works.
+
+fn team_fixture() -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(["--no-session"])?
+    f.drop_flag("--no-config")
+    f.system_path()
+    f.script("team")?
+    put(f, ".ben/settings.json", r#"{"subagent":true,"agents":[{"name":"slow","model":"openai:slow-model","about":"Thinks hard"},{"name":"fast","model":"openai:fast-model"}]}"#)?
+    f
+}
+
+fn sent_to(f: Fixture, model: str) -> Vec<str> needs { Rig } fails { Miss } {
+    let out: Vec<str> = []
+    for r in lines(f, "requests.jsonl")? { if dig(r, "model")? == model { out.push(r.clone()) } }
+    out
+}
+
+test "ask several agents, keep chatting and compare the answers once" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = team_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("hello\r", ["Still chatting.", IDLE])?
+        c.send("/ask all Is the plan right?\r", ["Asked slow, fast", "#1 slow · Is the plan right?", "✓ #2 fast", IDLE])?
+        until(f, "waiting")?
+        // The fast answer waits for the slow one, and the chat stays usable.
+        c.send("anything else\r", ["anything else", IDLE], ["Working"])?
+        assert sent_to(f, MODEL)?.len() == 2
+        release(f)?
+        c.wait(["✦ slow · openai:slow-model", "Slow opinion.", "✦ fast · openai:fast-model", "Fast opinion.", "Both reports compared.", IDLE])?
+        let chat = sent_to(f, MODEL)?
+        assert chat.len() == 3
+        has(dig(chat[2], "messages.-1.content")?, "Is the plan right?")?
+        for model in ["slow-model", "fast-model"] {
+            let r = sent_to(f, model)?
+            assert r.len() == 1
+            has(r[0], "Still chatting.")?
+            for tool in ["bash", "write", "subagent"] { lacks(r[0], "\"name\":\"$tool\"")? }
+        }
+        c.send("/stats\r", ["5 model calls"])?
+        c.quit()?
+    }
+}
+
+test "the chat starts agents in the background and hears back from both" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = team_fixture()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("delegate\r", ["Agents launched.", "#1 slow · look around", "✓ #2 fast", IDLE])?
+        until(f, "waiting")?
+        has(sent_to(f, "fast-model")?[0], "Uncommitted changes")?
+        release(f)?
+        // The chat summarizes these reports, so only their status is shown.
+        let view = c.wait(["Both reports compared.", "1,200 in", IDLE])?
+        lacks(view, "✦ slow")?
+        c.send("delegate and wait\r", ["Waited for: Fast opinion.", IDLE])?
+        c.quit()?
+    }
+}
+
+test "stopping or quitting ends an agent and its request" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = team_fixture()?
+        tool(f, "curl", text(f, "curl")?.replace("#!/bin/sh\n", "#!/bin/sh\necho $$$$ >> pids\n"))?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/ask slow First?\r", ["Asked slow", IDLE])?
+        until(f, "waiting")?
+        c.send("\x18", ["Stopped", "One report: true", IDLE])?
+        std.sys.Fs.remove("${f.root}/waiting") ?? fail miss("cannot rearm")
+        c.send("/ask slow Second?\r", ["#2 slow · Second?", IDLE])?
+        until(f, "waiting")?
+        let work = lines(f, "pids")?
+        assert work.len() == 3
+        running([work[2].clone()])?
+        reaped([work[0].clone()])?
+        c.quit()?
+        reaped(work)?
+    }
+}
+
+test "a background agent edits its own worktree and reports the path" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = team_fixture()?
+        f.writable()
+        f.flags(["--worker-writes"])
+        git(f, ["init", "-q"])?
+        git(f, ["add", "curl"])?
+        git(f, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "start"])?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("delegate an edit\r", ["#1 fast · openai:fast-model", "Git worktree · ", "One report: false", IDLE])?
+        assert !exists(f, "result.txt")
+        let path = only(f, "result.txt")?
+        has(path, ".ben/worktrees/ben-")?
+        same(text(f, path)?, "from the agent")?
+        c.quit()?
+    }
+}
+
+test "demo agents answer without a model" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = demo()?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/ask scout,reviewer Is the parser safe?\r", ["Asked scout, reviewer", "#2 reviewer"])?
+        c.wait(["✦ scout · demo:small", "✦ reviewer · demo:large", "They agree", IDLE])?
+        c.quit()?
+        untouched(f)?
+    }
+}

@@ -96,7 +96,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     let (command, rest) = split_command(text)
     if o.demo && (text.starts_with("!") || text.starts_with("/")) {
         match command {
-            "/" | "/help" | "/settings" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" => ()
+            "/" | "/help" | "/settings" | "/clear" | "/new" | "/expand" | "/tasks" | "/stats" | "/transcript" | "/ask" | "/agents" => ()
             _ => return chat_error(o, mut pending.screen, "Unavailable in demo mode. Try command, approvals or tasks.")
         }
     }
@@ -122,6 +122,23 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
         "/bg" => {
             let result = start_background(bg, mut pending.screen.sidebar, o, rest, false)
             return respond(o, mut pending.screen, result)
+        }
+        "/ask" => {
+            let result = ask_agents(bg, mut pending.screen.sidebar, o, session, rest)
+            return respond(o, mut pending.screen, result)
+        }
+        "/agents" => {
+            let (verb, _) = split_command(rest)
+            if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {
+                return chat_error(o, mut pending.screen, "Piped agent changes require --yes.")
+            }
+            let outcome = agent_command(o, rest)?
+            if outcome.ok && !o.clean {
+                let saved = settings()?
+                o.agents = saved.agents.clone()
+                if verb == "add" && saved.subagent { o.workers = true }
+            }
+            return respond(o, mut pending.screen, outcome)
         }
         "/tasks" => {
             if !o.fullscreen { return std.sys.Stdio.eprintln("Tasks are available in fullscreen chat.") }
@@ -327,7 +344,7 @@ priv fn run_chat(mut o: Options, exe: str) -> ChatExit
     let rich = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && std.sys.Env.var("TERM") != .Some("dumb")
     if rich && std.sys.Stdio.is_tty(1) { o.markdown_width = terminal_width(1) }
     o.fullscreen = o.markdown_width > 0 && !o.inline_ui && !o.json
-    if !o.fullscreen || o.demo || o.read_only { return chat_loop(mut o, rich, bg, exe)? }
+    if !o.fullscreen { return chat_loop(mut o, rich, bg, exe)? }
     scope {
         let worker = fork { collect_background(bg) }
         defer {
@@ -403,9 +420,19 @@ priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatE
         let ui = if rich { ui_for(o, session.metrics) } else { EditorUi { plain: true } }
         let notifying = !pending.screen.settings.open && has_notification(pending.screen.sidebar)
         let raw = if notifying {
+            let text = "[Ben task notification]\n"
             let notes = take_notifications(mut pending.screen.sidebar)
-            screen_add(mut pending.screen, "tool", notes)
-            "[Ben task notification]\n$notes\nReview results with task_output as needed. Report on the original request. If the user stopped a task, leave it stopped."
+            if !notes.is_empty() {
+                screen_add(mut pending.screen, "tool", notes)
+                text.push("$notes\nReview results with task_output as needed. Report on the original request. If the user stopped a task, leave it stopped.\n")
+            }
+            let reports = take_reports(mut pending.screen.sidebar)
+            if !reports.is_empty() {
+                show_reports(o, mut pending.screen, reports)
+                for t in reports { if t.reply is .Some(r) { session.add_usage(r.usage) } }
+                text.push(report_prompt(reports))
+            }
+            text.trim_end().clone()
         } else if queued_count(pending) > 0 {
             // No further tool boundary: steer before ordinary follow-ups.
             let item = if pending.steering.is_empty() { pending.queue.try_remove(0) ?? break }

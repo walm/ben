@@ -29,24 +29,48 @@ priv fn parse_git_summary(text: str) -> GitSummary {
 // Only sample at the prompt, never on a keystroke or animation tick. Avoid
 // running configured clean filters while checking worktree contents.
 priv fn git_summary() -> GitSummary needs { std.sys.Process, std.sys.Env } {
-    let config = project_git()
-    config.timeout_ns = 150_000_000
-    for arg in ["config", "--name-only", "--list"] { config.args.push(arg.clone()) }
-    let keys = git_output(config) ?? return GitSummary {}
-    let cmd = project_git()
-    cmd.timeout_ns = 250_000_000
-    for key in (keys.to_str() ?? return GitSummary {}).lines() {
-        if key.starts_with("filter.") && (key.ends_with(".clean") || key.ends_with(".process") || key.ends_with(".required")) {
-            if key.contains("=") { return GitSummary {} }
-            cmd.args.push("-c")
-            cmd.args.push(if key.ends_with(".required") { "$key=false" } else { "$key=" })
-        }
-    }
+    let cmd = filtered_git() ?? return GitSummary {}
     for arg in ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--ignore-submodules=all", "-uall"] {
         cmd.args.push(arg.clone())
     }
     let data = git_output(cmd) ?? return GitSummary {}
     parse_git_summary(std.text.from_utf8_lossy(data.view_of()))
+}
+
+priv fn filtered_git() -> Option<std.sys.Command> needs { std.sys.Process, std.sys.Env } {
+    let config = project_git()
+    config.timeout_ns = 150_000_000
+    for arg in ["config", "--name-only", "--list"] { config.args.push(arg.clone()) }
+    let keys = git_output(config) ?? return .None
+    let cmd = project_git()
+    cmd.timeout_ns = 250_000_000
+    for key in (keys.to_str() ?? return .None).lines() {
+        if key.starts_with("filter.") && (key.ends_with(".clean") || key.ends_with(".process") || key.ends_with(".required")) {
+            if key.contains("=") { return .None }
+            cmd.args.push("-c")
+            cmd.args.push(if key.ends_with(".required") { "$key=false" } else { "$key=" })
+        }
+    }
+    .Some(cmd)
+}
+
+// Agents have no Bash, so hand a reviewer the uncommitted changes.
+priv fn workspace_diff() -> str needs { std.sys.Process, std.sys.Env } {
+    let missing = "Uncommitted changes are unavailable. Inspect the files instead."
+    let cmd = filtered_git() ?? return missing
+    let names = cmd.clone()
+    cmd.timeout_ns = 10_000_000_000
+    for arg in ["diff", "HEAD", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all"] { cmd.args.push(arg.clone()) }
+    let data = git_output(cmd, true) ?? return missing
+    let diff = clipped(visible(std.text.from_utf8_lossy(data.view_of())), 200_000)
+    let out = if diff.is_empty() { "No uncommitted changes to tracked files." } else { "Uncommitted changes (git diff HEAD)\n$diff" }
+    names.timeout_ns = 2_000_000_000
+    for arg in ["ls-files", "--others", "--exclude-standard"] { names.args.push(arg.clone()) }
+    if git_output(names, true) is .Some(list) {
+        let text = clipped(visible(std.text.from_utf8_lossy(list.view_of())), 8000)
+        if !text.is_empty() { out.push("\n\nNew files, not in the diff\n$text") }
+    }
+    out
 }
 
 priv fn git_label(g: GitSummary, width: u64, color: bool) -> (str, u64) {

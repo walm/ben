@@ -8,6 +8,7 @@ priv struct LivePane {
     effort: str = "default",
     background: Option<str> = .None,
     approved_bash: Option<str> = .None,
+    agent_group: u64 = 0,
     screen: Screen = Screen {},
     expand: ExpandHint = ExpandHint {},
     state: StreamState = StreamState {},
@@ -675,6 +676,19 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                     paint = 0
                     continue
                 }
+                if msg.kind == "agent" {
+                    let request = std.json.decode<AgentRequest>(msg.content) ?? AgentRequest { task: "" }
+                    let result = if !(kind is .Prompt) || o.demo || o.notification { problem("Agents cannot run in the background here.") }
+                        else { start_agent(bg, mut p.screen.sidebar, o, request, p.agent_group) }
+                    if result.ok && p.agent_group == 0 { p.agent_group = p.screen.sidebar.serial }
+                    finish_delta(mut p, o)
+                    let side = p.screen.sidebar
+                    let label = if result.ok { "${side.recent[side.recent.len() - 1].title} · in the background" } else { visible(result.content) }
+                    screen_add(mut p.screen, if result.ok { "tool" } else { "error" }, label)
+                    child.write_all("${std.json.encode(result)}\n")?
+                    paint = 0
+                    continue
+                }
                 if msg.kind == "task-output" {
                     let _ = refresh_background(bg, mut p.screen.sidebar)
                     let result = if o.fullscreen && kind is .Prompt && !(p.mode is .ReadOnly) {
@@ -747,6 +761,7 @@ priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followu
     }
     let active = o.clone()
     active.supervise_steering = o.fullscreen && kind is .Prompt && !o.demo
+    active.supervise_agents = active.supervise_steering && !o.notification
     active.supervise_bash = o.fullscreen && !o.demo && !o.read_only
     // User-invoked scripts are local and must never wake a provider.
     if !(kind is .Prompt) { active.fullscreen = false }

@@ -31,6 +31,8 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/transcript", hint: "Show the editable transcript path" },
         Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
         Suggestion { value: "/provider", args: "[add | remove]", hint: "Add a local or custom model server" },
+        Suggestion { value: "/agents", args: "[add | remove]", hint: "Name subagents that use other models" },
+        Suggestion { value: "/ask", args: "<agent,agent | all>", hint: "Ask one or more agents in the background" },
         Suggestion { value: "/logout", args: "[provider]", hint: "Sign out or remove a saved key" },
         Suggestion { value: "/skills", hint: "List available skills" },
         Suggestion { value: "/plugins", args: "[action name]", hint: "List, init, info, enable or disable plugins" },
@@ -127,6 +129,11 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
             options.push(Suggestion { value: "$word remove", hint: "Forget a server and its key" })
             options.push(Suggestion { value: "$word list", hint: "Show added servers" })
         }
+        "/agents" => {
+            options.push(Suggestion { value: "$word add", hint: "NAME PROVIDER:MODEL DESCRIPTION" })
+            options.push(Suggestion { value: "$word remove", hint: "Forget an agent" })
+            options.push(Suggestion { value: "$word list", hint: "Show agents and their models" })
+        }
         "/login" | "/logout" => {
             let login = command == "/login"
             if login { options.push(Suggestion { value: "$word status", hint: "Show connections and key sources" }) }
@@ -168,7 +175,7 @@ priv fn mcp_actions() -> Vec<Suggestion> {
     ]
 }
 
-priv fn suggestions(text: str, skill_names: str, servers: Vec<str> = []) -> Vec<Suggestion> {
+priv fn suggestions(text: str, skill_names: str, servers: Vec<str> = [], agents: Vec<str> = []) -> Vec<Suggestion> {
     let matches: Vec<Suggestion> = []
     // A qualified plugin server can contain two 64-byte names plus a dot.
     if text.starts_with("/mcp ") && text.len() <= 150 {
@@ -182,6 +189,21 @@ priv fn suggestions(text: str, skill_names: str, servers: Vec<str> = []) -> Vec<
             }
             return matches
         }
+    }
+    for prefix in ["/ask ", "/agents remove "] {
+        if !text.starts_with(prefix) || text.len() > 300 { continue }
+        // Complete the last name of a comma-separated list.
+        let typed = text[prefix.len()..]
+        let start: u64 = 0
+        if prefix == "/ask " && (try std.text.rfind(typed, ",")) is .Ok(i) { start = i + 1 }
+        let head = text[..prefix.len() + start].clone()
+        for name in agents {
+            if name.starts_with(typed[start..]) { offer(mut matches, text, Suggestion { value: "$head$name", hint: "Agent" }) }
+        }
+        if prefix == "/ask " && start == 0 && agents.len() > 1 && "all".starts_with(typed) {
+            offer(mut matches, text, Suggestion { value: "/ask all", hint: "Every agent" })
+        }
+        return matches
     }
     if !text.starts_with("/") || text.len() > 65 { return matches }
     if text.contains(" ") {

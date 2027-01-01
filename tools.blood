@@ -5,7 +5,7 @@ priv fn spec(name: str, description: str, fields: Vec<str>, required: Vec<str>) 
     for field in fields {
         let kind = match field {
             "offset" | "limit" | "id" => "integer"
-            "background" => "boolean"
+            "background" | "wait" | "diff" => "boolean"
             _ => "string"
         }
         let item: Map<str, str> = Map.new()

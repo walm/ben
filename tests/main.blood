@@ -12,6 +12,7 @@ pub fn main() -> u8 {
             match mode {
                 "live" => live(request)?
                 "agent" => agent(request)?
+                "team" => team(request)?
                 "compaction" => compaction(request)?
                 "thinking" => thinking(request)?
                 _ => fail miss("unknown mode $mode")
@@ -136,6 +137,34 @@ fn agent(request: str) needs { Host } fails { Miss, std.sys.IoError } {
         }
     }
     reply(message, 20, 5)?
+}
+
+// Two named agents and the chat that starts them. The slow agent waits for a
+// release, and the chat says what it received.
+fn team(request: str) needs { Host } fails { Miss, std.sys.IoError } {
+    let model = dig(request, "model")?
+    record(request)?
+    let last = dig(request, "messages.-1")?
+    let text = dig(last, "content")?
+    if model == "slow-model" { hold()?; reply(said("Slow **opinion**."), 1200, 30)?; return }
+    if text.ends_with("edit it") {
+        reply(calls([tool_call("w", "write", r#"{"path":"result.txt","content":"from the agent"}"#)]), 40, 5)?
+        return
+    }
+    if model == "fast-model" { reply(said("Fast opinion."), 40, 5)?; return }
+    let message = if dig(last, "role")? == "tool" {
+        if text.contains("in the background") { said("Agents launched.") } else { said("Waited for: $text") }
+    } else if text.contains("[Ben task notification]") {
+        let all = text.contains("Slow **opinion**.") && text.contains("Fast opinion.")
+        said(if all { "Both reports compared." } else { "One report: ${text.contains("Stopped by the user.")}" })
+    } else if text == "delegate" {
+        calls([tool_call("a", "subagent", r#"{"task":"look around","agent":"slow"}"#), tool_call("b", "subagent", r#"{"task":"look again","agent":"fast","diff":true}"#)])
+    } else if text == "delegate an edit" {
+        calls([tool_call("a", "subagent", r#"{"task":"edit it","agent":"fast"}"#)])
+    } else if text == "delegate and wait" {
+        calls([tool_call("a", "subagent", r#"{"task":"look again","agent":"fast","wait":true}"#)])
+    } else { said("Still chatting.") }
+    reply(message, 15, 5)?
 }
 
 fn compaction(request: str) needs { Host } fails { Miss, std.sys.IoError } {

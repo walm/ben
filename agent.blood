@@ -8,7 +8,22 @@ pub fn available(o: Options) -> Vec<Tool> {
     if can_delegate(o) {
         let mode = if writable_worker(o) { "a file editor in a fresh detached Git worktree at HEAD. Review the returned path before integrating changes" }
             else { "a fresh read-only researcher" }
-        tools.push(spec("subagent", "Send {task} to $mode. Include all relevant context. Up to four workers per task. Independent requests may run in parallel.", ["task"], ["task"]))
+        let about = "Send {task} to $mode. Include all relevant context. Up to ${if o.supervise_agents { AGENT_STARTS } else { 4 }} workers per task. Independent requests may run in parallel."
+        let fields: Vec<str> = ["task"]
+        let agents = offered_agents(o)
+        if !agents.is_empty() {
+            fields.push("agent")
+            about.push(" Choose {agent} to use another model, or omit it for this chat's model. Agents: $agents.")
+        }
+        if !writable_worker(o) {
+            fields.push("diff")
+            about.push(" {diff: true} attaches the uncommitted changes, for a review.")
+        }
+        if o.supervise_agents {
+            fields.push("wait")
+            about.push(" It runs in the background and its report arrives in a later notification. Continue with other work or end your turn. Set {wait: true} only if you cannot continue without the result.")
+        }
+        tools.push(spec("subagent", about, fields, ["task"]))
     }
     tools
 }
@@ -40,7 +55,7 @@ priv fn record_tool(call: Call, result: Outcome, mut session: Session) {
 priv struct ScriptInput { code: str }
 
 priv fn independent(o: Options, f: Invocation, remaining: u64) -> bool {
-    (inspection(f.name) && (o.files || o.read_only)) || (can_delegate(o) && f.name == "subagent" && remaining > 0)
+    (inspection(f.name) && (o.files || o.read_only)) || (can_delegate(o) && f.name == "subagent" && remaining > 0 && !delegates_later(o, f))
 }
 
 priv fn announce(o: Options, f: Invocation) needs { std.sys.Env, std.sys.Stdio } {
@@ -49,7 +64,9 @@ priv fn announce(o: Options, f: Invocation) needs { std.sys.Env, std.sys.Stdio }
 
 priv fn job_title(f: Invocation) -> str {
     if f.name == "subagent" {
-        if (try std.json.decode<Assignment>(f.arguments)) is .Ok(job) { return clipped(job.task, 4096) }
+        if (try std.json.decode<Assignment>(f.arguments)) is .Ok(job) {
+            return clipped(if job.agent.is_empty() { job.task } else { "${job.agent} · ${job.task}" }, 4096)
+        }
     } else if (try std.json.decode<FileArgs>(f.arguments)) is .Ok(args) {
         if f.name == "search" { return clipped("${args.path} · ${args.query}", 4096) }
         return clipped(args.path, 4096)
@@ -110,8 +127,12 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
             }
             continue
         } else {
-            announce(o, a)
-            let result = if a.name == "codemode" && o.code {
+            let later = delegates_later(o, a) && remaining > 0
+            if !later { announce(o, a) }
+            let result = if later {
+                remaining -= 1
+                delegate(o, a)
+            } else if a.name == "codemode" && o.code {
                 match try std.json.decode<ScriptInput>(a.arguments) {
                     .Ok(script) => code_mode(o, script.code, mut session.store, mut session.changes),
                     .Err(_) => problem("Expected {code: string}."),
@@ -119,7 +140,9 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
             } else if a.name == "subagent" && o.workers {
                 if o.max_cost > 0 { problem("Workers disabled under --max-cost.") } else { problem("Worker limit reached.") }
             } else { local_call(o, a, mut session.changes) }
-            report(o, calls[i], result, mut session)
+            // The terminal already showed a started or refused agent.
+            if later { record_tool(calls[i], result, mut session) }
+            else { report(o, calls[i], result, mut session) }
         }
         i += 1
     }
@@ -143,7 +166,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     if !stopped.is_empty() { return problem(stopped) }
     let tools = available(o)
     let before = session.totals
-    let remaining: u64 = 4
+    let remaining: u64 = if o.supervise_agents { AGENT_STARTS } else { 4 }
     let started = std.time.Timer.start()
     let compacted = false
     let begun = false

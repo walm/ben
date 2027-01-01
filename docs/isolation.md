@@ -40,6 +40,39 @@ ben --worker-writes --sandbox
 - `--worker-writes` opts into **automatic file edits in a separate Git worktree per first-level worker**. Workers can read, list, search, write and edit there. They get no Bash, code mode, project trust or saved plugins. Ben reports each path for review. Changes remain separate until you integrate them. Explicit read-only tasks such as `/review` retain read-only workers.
 - `--parallelism` ranges from 1 to 4, with a default of 2. Ben batches adjacent file inspections and worker requests in call order. Coordinator writes and scripts run separately. Each agent can delegate up to four assignments per task.
 - `--worker-depth` ranges from 1 to 3, with a default of 1. At depth 1 workers cannot delegate. At greater depths descendants can inspect their parent's files. Parallelism applies per agent, so increasing depth can multiply model calls and costs.
+- In fullscreen chat, workers run in the background by default. See [Ask other models](#ask-other-models). Background workers cannot delegate further.
 - Usage from completed workers counts toward session totals. `--max-cost` disables delegation because independent requests could exceed a shared limit. Interrupting a supervised turn also signals its workers. Completed edits stay on disk.
+
+## Ask other models
+
+Name a subagent to give it its own model. Any provider you have set up works, including [your own server](getting-started.md).
+
+```text
+/agents add scout omlx:qwen Search code and summarize it
+/agents add reviewer grok:grok-4.7 --effort high Second opinion on changes
+/agents add expert anthropic:claude-opus-5-6 --only-when-asked Hard design questions
+```
+
+Use `ben agents` for the same commands from a shell. `/agents` lists your agents and shows which ones still need a login. `/agents remove NAME` forgets one. Options go before the description.
+
+Ask one or more agents directly in fullscreen chat.
+
+```text
+/ask reviewer Is this plan safe to roll out?
+/ask scout,reviewer Where should retries live?
+/ask all --diff Check my changes before I commit
+```
+
+The agents work in the background while you keep chatting. Their answers appear together once all of them finish, and Ben then compares them. Each agent gets your question and the latest exchange in the chat. `--diff` adds your uncommitted changes from Git. Follow an agent in **Tasks** (**Ctrl+T**) and press **Ctrl+X** to stop it.
+
+Ben can also start agents during a task and pick one by its description. Adding an agent turns this on. `/tools disable subagent` turns it off and leaves `/ask` working. Use `--only-when-asked` for a model that only you should start.
+
+- Agents follow the same rules as other workers. They can only read files, unless you start Ben with `--worker-writes`. Agents you start with `/ask` never edit.
+- **An agent's provider receives the task, the files it reads and any attached changes.** Ben starts agents without asking, so only add providers you trust with your code. Only your own `~/.ben/settings.json` can define agents. A project cannot.
+- Each agent can make up to 100 model calls in one hour. Change the call limit with `--max-turns` (1–200). Ben can start up to 16 agents per task, and up to 24 background tasks can run at once.
+- Agents started together send one notification, which starts a model turn. That turn can wait for a running agent but cannot start more in the background.
+- Quitting Ben, `/new` and `/resume` stop running agents and cancel their requests.
+
+Try `/ask all Is the parser safe?` in `ben --demo` to see it without using tokens.
 
 [Tools and approvals](tools.md) · [All guides](README.md)
