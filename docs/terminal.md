@@ -110,6 +110,8 @@ After you move the selection, **Enter** fills the draft so you can review it. Pr
 
 Append `--save` to `/model`, `/effort`, `/tools`, `/sandbox`, `/verbose` or `/prompt` to update your defaults. For example, `/effort medium --save`.
 
+Use `/hooks` to manage [hooks](hooks.md), `/trust` to trust the current project and choose whether its hooks may run, and `/agents` and `/ask` to work with [other models](isolation.md#ask-other-models).
+
 ## Settings and themes
 
 Click **Settings** beside Help at the prompt or open `/settings` in fullscreen chat to edit the theme, reasoning effort, verbose tool output, automatic compaction, animation, the maximum model calls per task and the message timeline. **Classic** keeps the original colors. **Blood** previews rose accents and dark red message backgrounds. `NO_COLOR` disables styling in either theme. Set `BEN_NO_ICONS=1` to display **Copy** instead of the copy icon.

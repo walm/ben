@@ -1,6 +1,6 @@
 namespace ben
 
-priv const HOOK_USAGE: str = "Use hooks add EVENT FILE [--provider P] [--model M] [--tool T] [--files F] [--agent A] [--project DIR | --here] [--timeout SECONDS] [--env NAME] [--name NAME], hooks remove NAME, hooks enable NAME [--here], hooks disable NAME [--here], hooks test NAME [EVENT] or hooks list."
+priv const HOOK_USAGE: str = "Use hooks add EVENT FILE, hooks test NAME, hooks enable, disable or remove NAME, or hooks list. See hooks --help for every option."
 
 priv fn hooks_command(mut o: Options, args: str) -> Outcome
     needs { HookSystem } fails { std.sys.IoError } {

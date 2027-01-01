@@ -120,9 +120,74 @@ priv fn cli_help(width: u64, color: bool) -> str {
     out
 }
 
-priv fn print_help() needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } fails { std.sys.IoError } {
+priv fn hook_help_sections(command: str) -> Vec<(str, Vec<(str, str, str)>)> {
+    [
+        ("Commands", [
+            ("$command", "", "List your hooks and this project's"),
+            ("$command add", "EVENT FILE [OPTIONS]", "Add a hook and create its file if needed"),
+            ("$command test", "NAME [EVENT]", "Run a hook on a sample event and show its answer"),
+            ("$command disable", "NAME [--here]", "Turn a hook off, everywhere or only in this project"),
+            ("$command enable", "NAME [--here]", "Turn it on again"),
+            ("$command remove", "NAME", "Forget a hook and keep its file"),
+        ]),
+        ("Only run for", [
+            ("--provider", "LIST", "Providers, such as grok,xai"),
+            ("--model", "LIST", "Models, such as claude-*"),
+            ("--tool", "LIST", "Tools, such as bash or write,edit"),
+            ("--files", "LIST", "Files the tool works on, such as *.ts"),
+            ("--agent", "LIST", "main for the chat itself, or named agents"),
+            ("--project", "DIR", "One project"),
+            ("--here", "", "The current project"),
+        ]),
+        ("Settings", [
+            ("--name", "NAME", "Name to show. Defaults to the file name"),
+            ("--timeout", "SECONDS", "Stop the hook after this long (1–600, default 10)"),
+            ("--env", "NAME", "Environment variable the hook may read. Repeat for more"),
+        ]),
+        ("Events", [
+            ("session_start", "", "A chat or task starts"),
+            ("prompt_submit", "", "Before your prompt is sent. Can stop or change it"),
+            ("before_model", "", "Before each model request. Can stop it"),
+            ("before_tool", "", "Before a tool runs. Can stop, change or ask first"),
+            ("after_tool", "", "A tool finished. Can change what the model sees"),
+            ("after_edit", "", "A file was written or edited"),
+            ("turn_end", "", "Ben finished answering. Can send Ben back to work"),
+            ("agent_start", "", "Before a subagent starts. Can stop or change its task"),
+            ("agent_end", "", "A subagent finished. Can send it back to work"),
+            ("approval_needed", "", "Ben asks for your approval"),
+            ("session_end", "", "A chat or task ends"),
+        ]),
+        ("Examples", [
+            ("$command add before_tool", "guard.js --tool bash", "Check every shell command"),
+            ("$command add after_edit", "format.sh --files '*.ts' --here", "Format files in this project"),
+            ("$command add before_model", "local.js --provider omlx", "Add notes for one provider"),
+        ]),
+    ]
+}
+
+priv fn hook_help(width: u64, color: bool, command: str = "ben hooks") -> str {
+    let title = "${tint(" Ben ", "1;30;46", color)} ·  hooks run your own code when something happens"
+    let usage = "${tint("Usage", "1", color)}  ${tint(command, "1;36", color)} ${tint("[command] [options]", "2", color)}"
+    let out = "  ${md_wrap(title, width, 2)}\n  ${md_wrap(usage, width, 2)}\n"
+    for (heading, entries) in move hook_help_sections(command) {
+        let items: Vec<Suggestion> = []
+        for (value, args, hint) in move entries { items.push(Suggestion { value, args, hint }) }
+        help_group(mut out, heading, items, width, color)
+    }
+    let files = "Write hooks in JavaScript, shell or Blood. They live in ${tint("~/.ben/hooks", "1;36", color)}."
+    let lists = "A LIST takes commas, ${tint("*", "1;36", color)} for any text and ${tint("!", "1;36", color)} to exclude, such as '!omlx'."
+    out.push("\n  ${md_wrap(files, width, 2)}\n  ${md_wrap(lists, width, 2)}")
+    out
+}
+
+priv fn hook_help_asked(args: str) -> bool {
+    let (verb, rest) = split_command(args)
+    verb == "help" || verb == "--help" || verb == "-h" || rest == "--help" || rest == "-h"
+}
+
+priv fn print_help(hooks: bool = false) needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } fails { std.sys.IoError } {
     let tty = std.sys.Stdio.is_tty(1)
     let color = tty && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
     let width = if tty { std.num.clamp(terminal_width(1), 8, 100) } else { 120 }
-    std.sys.Stdio.write_out("${cli_help(width, color)}\n")?
+    std.sys.Stdio.write_out("${if hooks { hook_help(width, color) } else { cli_help(width, color) }}\n")?
 }

@@ -145,6 +145,10 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             return respond(o, mut pending.screen, outcome)
         }
         "/hooks" => {
+            if hook_help_asked(rest) {
+                let width = terminal_width(2).saturating_sub(if o.fullscreen { 8 } else { 0 })
+                return chat_print(mut pending.screen, hook_help(width, terminal_color(), "/hooks"))
+            }
             let (verb, _) = split_command(rest)
             if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {
                 return chat_error(o, mut pending.screen, "Piped hook changes require --yes.")

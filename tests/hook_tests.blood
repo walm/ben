@@ -73,7 +73,7 @@ test "a hook changes a command and asks, even in Full mode" {
         c.send("run touch one\r", ["Allow?"])?
         c.send("\r", ["Permission denied", IDLE])?
         // Your own command is changed too, without a question.
-        c.send("!echo one\r", ["two", IDLE], ["Allow?"])?
+        c.send("!echo one\r", ["│ two", IDLE], ["Allow?"])?
         c.quit()?
     }
 }

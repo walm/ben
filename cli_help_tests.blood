@@ -24,5 +24,18 @@ test "command line help keeps long syntax and descriptions inside narrow windows
         let out = cli_help(width, false)
         for line in out.split("\n") { assert std.text.str_width(line) <= width }
         if width >= 28 { assert out.contains("--append-system-prompt") }
+        for line in hook_help(width, false).split("\n") { assert std.text.str_width(line) <= width }
     }
+}
+
+test "hooks help matches the normal help and names every event and option" {
+    let plain = hook_help(120, false)
+    let styled = hook_help(120, true)
+    assert !plain.contains("\x1b") && plain.contains("ben hooks add EVENT FILE [OPTIONS]")
+    assert styled.contains("\x1b[1;36m--tool\x1b[0m \x1b[2mLIST\x1b[0m")
+    for name in hook_events() { assert styled.contains("\x1b[1;36m$name\x1b[0m") }
+    for flag in ["provider", "model", "tool", "files", "agent", "project", "here", "timeout", "env", "name"] { assert plain.contains("--$flag ") }
+    assert hook_help(80, false, "/hooks").contains("/hooks test NAME")
+    for args in ["--help", "-h", "help", "add --help"] { assert hook_help_asked(args) }
+    for args in ["", "list", "add turn_end help.sh"] { assert !hook_help_asked(args) }
 }

@@ -71,6 +71,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             if !result.ok { return fatal(result.content) }
             event(o, "answer", result.content)
         }
+        "hooks" if hook_help_asked(o.prompt) => print_help(true)?
         "hooks" => {
             let result = hooks_command(mut o, o.prompt.clone())?
             if !result.ok { return fatal(result.content) }

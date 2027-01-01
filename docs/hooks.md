@@ -68,7 +68,7 @@ Each hook in `~/.ben/hooks.json` names one or more events and the file to run. E
 
 Filters accept several values separated by commas. `*` matches any text, and `!` excludes, so `"provider": "!omlx"` means every provider except `omlx`. All filters of a hook must match. Ben does not start the hook otherwise. An empty filter matches everything.
 
-`ben hooks add` takes the same fields as options, and `--here` limits the hook to the current project. In chat, use `/hooks` instead of `ben hooks`.
+`ben hooks add` takes the same fields as options, and `--here` limits the hook to the current project. In chat, use `/hooks` instead of `ben hooks`. `ben hooks --help` lists every command, option and event.
 
 ```sh
 ben hooks add after_edit format.sh --files "*.ts" --here
