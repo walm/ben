@@ -19,13 +19,13 @@ jobs:
         include:
           - runner: macos-15
             platform: macos-arm64
-            sha256: 092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
+            sha256: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
           - runner: ubuntu-24.04
             platform: linux-x86_64
-            sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+            sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
-            sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
+            sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
     env:
       BLOOD_TOOLCHAIN: local
     steps:

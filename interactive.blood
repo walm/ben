@@ -95,7 +95,7 @@ priv fn modal(mut s: Screen, opening: bool) needs { std.sys.Stdio } {
 
 priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Followups, mut edits: EditHistory, bg: Background,
     submission: Submission)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let (command, rest) = split_command(text)
     if command.starts_with("/") && shared_topics().contains(command[1..]) {
@@ -364,7 +364,7 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
     chat_print(mut pending.screen, visible(reply))
 }
 
-priv fn terminal_width(fd: i32) -> u64 needs { std.sys.Tty } {
+priv fn terminal_width(fd: i32) -> u64 needs { std.os.Libc, std.sys.Tty } {
     let output = std.os.from_raw(fd)
     defer { let _ = std.os.into_raw(move output) }
     let size = std.sys.Tty.winsize(output) ?? return 79
@@ -374,7 +374,7 @@ priv fn terminal_width(fd: i32) -> u64 needs { std.sys.Tty } {
 priv enum ChatExit { Done(u8), Restart(str) }
 
 pub fn chat(mut o: Options, exe: str = "") -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     // Let the terminal restore itself and the supervisor reap its process
     // groups before replacing Ben. A cancelled restart never leaves the loop.
@@ -385,7 +385,7 @@ pub fn chat(mut o: Options, exe: str = "") -> u8
 }
 
 priv fn run_chat(mut o: Options, exe: str) -> ChatExit
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     if std.sys.Stdio.is_tty(2) { refresh_prices(o) }
     let bg = open_background()
@@ -405,7 +405,7 @@ priv fn run_chat(mut o: Options, exe: str) -> ChatExit
 }
 
 priv fn chat_loop(mut o: Options, rich: bool, bg: Background, exe: str) -> ChatExit
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll }
     fails { std.sys.IoError } {
     let session = open_session(o)?
     let error = refresh(mut session)?

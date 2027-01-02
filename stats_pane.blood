@@ -108,7 +108,7 @@ priv fn open_stats(o: Options, session: Session, mut s: Screen, runs: Vec<Ledger
     s.previous.clear()
 }
 
-priv fn chat_stats(o: Options, mut session: Session, mut s: Screen, args: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn chat_stats(o: Options, mut session: Session, mut s: Screen, args: str) -> Outcome needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
     let (verb, rest) = split_command(args)
     match verb {
         "name" => {

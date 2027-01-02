@@ -1,7 +1,7 @@
 namespace ben
 
 priv fn edit_line(prompt: str, mut history: Vec<str>, mut ui: EditorUi) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
     let bg = open_background()
     defer close_background(move bg)
     let initial = Followups {}
@@ -23,7 +23,7 @@ priv layer EditorTty: std.sys.Tty needs { std.sys.Stdio } {
 }
 
 priv bundle EditorTest = {
-    std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test,
+    std.os.Libc, std.sys.Stdio.Capture, EditorTty, std.sys.Poll.Test,
     std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test
 }
 

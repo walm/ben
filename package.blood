@@ -1,8 +1,8 @@
 Package {
     name: "ben"
     version: "0.10.0"
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
     entry: "ben.main"
     ffi: Ffi { symbols: ["chdir"] }
-    deps: [Dep { name: "bloodjs", source: .Git { url: "https://github.com/bona-sh/bloodjs.git", tag: "v0.5.1" }, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }]
+    deps: [Dep { name: "bloodjs", source: .Git { url: "https://github.com/bona-sh/bloodjs.git", rev: "6e53fb6a6e5cb6ad74d9a9f33aefa073577f31b6" }, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }]
 }

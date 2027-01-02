@@ -3,7 +3,7 @@ namespace ben
 pub const VERSION: str = "0.10.0"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, Workspace } {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, Workspace } {
         try {
             start()?
         } catch {
@@ -18,7 +18,7 @@ priv fn fatal(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll, Workspace }
+priv fn start() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks, std.sys.Tty, std.sys.Net, std.sys.Random, std.sys.Poll, Workspace }
     fails { std.sys.IoError, std.Malformed } {
     if std.os.args() == ["--code-worker"] { return code_worker()? }
     if std.os.args() == ["--turn-pipe"] { return supervised_turn()? }

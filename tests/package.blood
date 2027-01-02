@@ -3,7 +3,7 @@
 // Run scripts/test-terminal.sh from the repository root.
 Package {
     name: "ben_tests"
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
     entry: "ben_tests.main"
     ffi: Ffi { symbols: [] }
     deps: [Dep { name: "pty", source: .Blood, allow_ffi: true }, Dep { name: "vt", source: .Blood }, Dep { name: "regex", source: .Blood }]

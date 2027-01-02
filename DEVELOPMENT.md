@@ -13,7 +13,7 @@ blood test --release
 blood build -o ben
 ```
 
-The package pins Blood 0.0.24 and embeds [BloodJS](https://github.com/bona-sh/bloodjs) for [code mode](docs/code-mode.md). `blood guide` covers syntax and ownership, `blood guide std` shows standard library signatures and `blood guide list` lists available topics.
+The package pins Blood 0.0.30 and embeds [BloodJS](https://github.com/bona-sh/bloodjs) for [code mode](docs/code-mode.md). `blood guide` covers syntax and ownership, `blood guide std` shows standard library signatures and `blood guide list` lists available topics.
 
 ## Exercise the compiled binary
 

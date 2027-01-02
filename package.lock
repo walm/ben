@@ -3,10 +3,9 @@ Lock {
     LockedDep {
       name: "bloodjs"
       url: "https://github.com/bona-sh/bloodjs.git"
-      version: "0.5.1"
-      ref: "refs/tags/v0.5.1"
-      commit: "ea1c5589c39ca56785f7afa4aa7827c7ed6d210b"
-      hash: "blake3:c40999fca031518cccc360e52841a0c0e8134e33a9b6d0f98e7f38dbb0001cfb"
+      version: "0.7.1"
+      commit: "6e53fb6a6e5cb6ad74d9a9f33aefa073577f31b6"
+      hash: "blake3:4a1fa6b5b6574f598602ca0cf9ce33f6ef2f284ee896d88217f35325b2ad2b0f"
       caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     }
   ]

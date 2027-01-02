@@ -322,7 +322,7 @@ priv fn layout_note(mut p: LivePane, width: u64) {
 
 // Leave each finished panel in the transcript once, in request order.
 // A fast job stays visible while its neighbors are still working.
-priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopped: bool = false) needs { std.sys.Stdio, std.sys.Tty } {
+priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopped: bool = false) needs { std.os.Libc, std.sys.Stdio, std.sys.Tty } {
     if p.jobs.is_empty() { return }
     let done: u64 = 0
     for i in 0..p.jobs.len() {
@@ -353,7 +353,7 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
     p.tool = ""
 }
 
-priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs { std.sys.Stdio, std.sys.Tty } {
+priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs { std.os.Libc, std.sys.Stdio, std.sys.Tty } {
     if p.note.is_empty() { return }
     remember_output(mut p, "\n")
     complete_panel(mut p.jobs[0], ms, "")
@@ -362,7 +362,7 @@ priv fn finish_note(mut p: LivePane, mut history: PanelHistory, ms: u64) needs {
 }
 
 priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms: u64)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Clock } {
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Clock } {
     if msg.kind == "compacted" { screen_add(mut p.screen, "compact", visible(msg.content)); return }
     if msg.kind == "turn-count" { p.turn_count = visible(msg.content); return }
     if msg.kind == "summary" {
@@ -529,7 +529,7 @@ priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std
 }
 
 priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut child: std.sys.PipeChild, stdin: std.os.Fd, saved: std.sys.TtyMode, mode: ApprovalMode, kind: TurnKind, bg: Background)
-    -> Outcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
+    -> Outcome needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let p = LivePane { model: display_model(o), effort: display_effort(o), state: StreamState { markdown: markdown_for(o) }, mode,
         screen: std.mem.replace(mut f.screen, Screen {}),
@@ -753,7 +753,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
 
 priv fn run_live(mut o: Options, text: str, mut session: Session, mut f: Followups, bg: Background, kind: TurnKind = .Prompt,
     submission: Submission = Submission {}) -> Outcome
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Fs, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }

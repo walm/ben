@@ -74,7 +74,7 @@ priv fn BatchOutput.publish(mut out: BatchOutput, result: BatchResult, json: boo
 }
 
 priv fn run_each(o: Options) -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError, std.Malformed } {
     if std.sys.Stdio.is_tty(0) { return fatal("Pipe one or more items to ben each.") }
     let bytes = std.sys.Stdio.read_all_bytes(1_048_576) catch {

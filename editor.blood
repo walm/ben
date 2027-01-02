@@ -11,7 +11,7 @@ priv struct Composer {
 
 /// The prompt occupies two terminal cells, excluding color escapes.
 priv fn edit_prompt(prompt: str, mut history: Vec<str>, mut ui: EditorUi, mut initial: Followups, panels: PanelHistory, bg: Background) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if ui.plain || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return line(prompt) }
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
@@ -547,7 +547,7 @@ priv struct Followups {
 }
 
 // Anything other than the next prompt or turn needs the original terminal.
-priv fn release_keys(mut f: Followups) needs { std.sys.Stdio, std.sys.Tty } {
+priv fn release_keys(mut f: Followups) needs { std.os.Libc, std.sys.Stdio, std.sys.Tty } {
     if std.mem.replace(mut f.held, .None) is .Some(saved) {
         let stdin = std.os.from_raw(0)
         defer { let _ = std.os.into_raw(move stdin) }

@@ -38,7 +38,7 @@ priv fn restart_error(exe: str, session: Session, text: str) -> str needs { std.
 // Keep the current chat and every process alive until explicit confirmation.
 // Pasted text, mouse events and auto-approval never grant permission here.
 priv fn confirm_restart(mut s: Screen, panels: PanelHistory, count: u64) -> bool
-    needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
     let stdin = std.os.from_raw(0)
     defer { let _ = std.os.into_raw(move stdin) }
     let saved = std.sys.Tty.raw_mode(stdin)?

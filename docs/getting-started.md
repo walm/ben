@@ -20,7 +20,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Build from source
 
-If you prefer to compile Ben, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Clang 16+, Git, Bash and curl.
+If you prefer to compile Ben, install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 18+ (Apple Clang 17+ on macOS), Git, Bash and curl.
 
 ```sh
 git clone https://github.com/walm/ben.git

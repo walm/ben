@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/../tests"
 if ! command -v blood >/dev/null 2>&1; then
-  printf "Blood is not on your PATH. Install Blood 0.0.24 or add its bin directory to PATH.\n" >&2
+  printf "Blood is not on your PATH. Install Blood 0.0.30 or add its bin directory to PATH.\n" >&2
   exit 1
 fi
 BEN_TEST_BINARY=${BEN_TEST_BINARY:-$PWD/../ben}
