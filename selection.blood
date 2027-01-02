@@ -12,7 +12,7 @@ priv struct Drag {
     transcript: bool,
     panel: u64,
     frame: Vec<str>,
-    wraps: Vec<bool>,
+    wraps: Vec<SoftWrap>,
 }
 
 priv fn plain_cells(row: str, left: u64, right: u64) -> str {
@@ -45,17 +45,19 @@ priv fn selected_text(d: Drag) -> str {
     let last = std.num.max(d.start_y, d.y)
     for y in first..last + 1 {
         let (left, right) = drag_bounds(d, y)
-        let soft = d.transcript && y - 2 < d.wraps.len() && d.wraps[y - 2]
+        let wrap = if d.transcript && y - 2 < d.wraps.len() { d.wraps[y - 2] } else { SoftWrap {} }
+        let soft = wrap.soft
         if y != first && !soft { out.push("\n") }
         let from = left
         if d.transcript && left == d.left {
             let prefix = plain_cells(d.frame[y - 1], left, left + 3)
             if !soft && prefix == "  │ " { from += 4 }
-            else if prefix.starts_with("  ") { from += 2 }
+            else if prefix.starts_with("  ") { from += 2 + wrap.hang }
         }
         let line = plain_cells(d.frame[y - 1], from, right)
-        let continues = d.transcript && y < last && y - 1 < d.wraps.len() && d.wraps[y - 1]
-        if right == d.right && !continues { out.push(line.trim_end()) } else { out.push(line) }
+        if right == d.right { out.push(line.trim_end()) } else { out.push(line) }
+        // Put back the spaces that the break to the next row replaced.
+        if d.transcript && y < last && y - 1 < d.wraps.len() { out.push(std.text.repeat(" ", d.wraps[y - 1].gap)) }
     }
     out
 }

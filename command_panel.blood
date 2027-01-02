@@ -9,6 +9,8 @@ priv const DONE_STYLE: str = "2;35"
 priv struct CommandPanel {
     name: str = "bash",
     prose: bool = false,
+    // The original text of a thinking summary, to wrap it again.
+    note: str = "",
     title: str = "",
     started: u64 = 0,
     status: str = "",

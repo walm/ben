@@ -24,6 +24,17 @@ priv struct ScreenBlock {
     lines: Vec<u64> = [],
     snippets: Vec<CodeSnippet> = [],
     styles: Vec<u64> = [],
+    // Spaces hidden at the break above each row, and the indent added to it.
+    gaps: Vec<u64> = [],
+    hangs: Vec<u64> = [],
+}
+
+// How a row continues the one above it. Copying a selection undoes this.
+@derive(Copy)
+priv struct SoftWrap {
+    soft: bool = false,
+    gap: u64 = 0,
+    hang: u64 = 0,
 }
 
 priv struct Screen {
@@ -61,7 +72,7 @@ priv struct Screen {
     copy: str = "",
     feedback: str = "",
     drag: Option<Drag> = .None,
-    wraps: Vec<bool> = [],
+    wraps: Vec<SoftWrap> = [],
 }
 
 priv fn clear_screen_history(mut s: Screen) {
@@ -101,55 +112,94 @@ priv fn index_block(mut b: ScreenBlock, width: u64) {
     let style: u64 = 0
     if b.width == width && !b.lines.is_empty() {
         if !b.appended { return }
-        // Only the last row can change when more Markdown arrives.
+        // Only the last line can change when more Markdown arrives. A longer
+        // word can move an earlier break, so start over from its first row.
+        while b.lines.len() > 1 && b.body.byte(b.lines[b.lines.len() - 1] - 1) != 10 { drop_row(mut b) }
         i = b.lines[b.lines.len() - 1]
         style = b.styles[b.styles.len() - 1]
+        drop_row(mut b)
     } else {
         b.width = width
         b.lines.clear()
-        b.lines.push(0)
         b.styles.clear()
-        b.styles.push(0)
+        b.gaps.clear()
+        b.hangs.clear()
     }
     b.appended = false
-    let cells: u64 = 0
+    let prose = b.kind == "ben" || b.kind == "user" || b.kind == "note"
+    add_row(mut b, i, style, 0, 0)
     while i < b.body.len() {
-        let c = b.body.byte(i)
-        if c == 27 {
-            let end = after_sgr(b.body, i)
-            style = if b.body[i..end] == "\x1b[0m" { 0 } else { i + 1 }
-            i = end
-            continue
+        // Each pass lays out one line of the body.
+        let (lead, hang) = if prose { line_lead(b.body, i) } else { (i, 0u64) }
+        if hang * 2 > width { hang = 0 }
+        let room = width
+        loop {
+            let (end, next) = row_break(b.body, i, room, width - hang, lead)
+            while i < next {
+                if b.body.byte(i) != 27 { i += 1; continue }
+                let at = after_sgr(b.body, i)
+                style = if b.body[i..at] == "\x1b[0m" { 0 } else { i + 1 }
+                i = at
+            }
+            i = next
+            if i == b.body.len() { break }
+            if b.body.byte(i) == 10 {
+                i += 1
+                if i < b.body.len() { add_row(mut b, i, style, 0, 0) }
+                break
+            }
+            add_row(mut b, i, style, next - end, hang)
+            room = width - hang
         }
-        if c == 10 {
-            i += 1
-            if i < b.body.len() { b.lines.push(i); b.styles.push(style) }
-            cells = 0
-            continue
-        }
-        let next = b.body.next_grapheme(i)
-        let size = std.text.grapheme_width(b.body[i..next])
-        if cells > 0 && cells + size > width {
-            b.lines.push(i)
-            b.styles.push(style)
-            cells = 0
-        }
-        cells += size
-        i = next
+    }
+}
+
+priv fn add_row(mut b: ScreenBlock, start: u64, style: u64, gap: u64, hang: u64) {
+    b.lines.push(start)
+    b.styles.push(style)
+    b.gaps.push(gap)
+    b.hangs.push(hang)
+}
+
+priv fn drop_row(mut b: ScreenBlock) {
+    b.lines.truncate(b.lines.len() - 1)
+    b.styles.truncate(b.styles.len() - 1)
+    b.gaps.truncate(b.gaps.len() - 1)
+    b.hangs.truncate(b.hangs.len() - 1)
+}
+
+// Tables and rules are drawn for one width. Draw them again from the original
+// text when the window, Tasks or the timeline changes it.
+priv fn reflow_block(mut b: ScreenBlock, width: u64, color: bool) {
+    if b.width == width || b.source.is_empty() || (b.kind != "ben" && b.kind != "user") || !b.body.contains("─") { return }
+    let head = (b.body.find("\n") ?? return) + 1
+    let md = Markdown { width, color, collect: true }
+    let text = if b.kind == "user" { prompt_body(mut md, b.source) } else {
+        let out = md_feed(mut md, b.source)
+        out.push(md_finish(mut md))
+        out
+    }
+    b.body = "${b.body[..head]}$text"
+    b.width = 0
+    b.snippets.clear()
+    for code in move std.mem.replace(mut md.snippets, []) {
+        code.offset += head
+        b.snippets.push(move code)
     }
 }
 
 priv fn block_line(b: ScreenBlock, row: u64) -> str {
     let start = b.lines[row]
-    let end = if row + 1 == b.lines.len() { b.body.len() } else { b.lines[row + 1] }
+    let end = if row + 1 == b.lines.len() { b.body.len() } else { b.lines[row + 1] - b.gaps[row + 1] }
     if end > start && b.body.byte(end - 1) == 10 { end -= 1 }
+    let margin = std.text.repeat(" ", b.hangs[row])
     // Each screen row resets SGR. Restore a token's style on wrapped rows
     // without scanning back through the rest of the block on every paint.
     if b.styles[row] > 0 {
         let at = b.styles[row] - 1
-        return "${b.body[at..after_sgr(b.body, at)]}${b.body[start..end]}"
+        return "$margin${b.body[at..after_sgr(b.body, at)]}${b.body[start..end]}"
     }
-    b.body[start..end].clone()
+    "$margin${b.body[start..end]}"
 }
 
 // A copyable message reserves a footer outside the rendered body.
@@ -286,13 +336,15 @@ priv fn index_screen(mut s: Screen, panels: PanelHistory, width: u64) -> u64 {
             } else if s.blocks[i].width != width {
                 for job in panels.items {
                     if job.number == number {
-                        s.blocks[i].body = panel_body(job, s.blocks[i].expanded, width, s.color)
+                        s.blocks[i].body = if job.note.is_empty() { panel_body(job, s.blocks[i].expanded, width, s.color) }
+                            else { panel_body(note_panel(job, job.note, width), s.blocks[i].expanded, width, s.color) }
                         break
                     }
                 }
             }
         }
         if s.blocks[i].hidden { continue }
+        if !(s.writing && i + 1 == s.blocks.len()) { reflow_block(mut s.blocks[i], width, s.color) }
         index_block(mut s.blocks[i], width)
         pos += block_rows(s.blocks[i]) + 1
     }

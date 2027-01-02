@@ -92,18 +92,19 @@ priv fn save_snippets(mut s: Screen, mut md: Markdown) {
     }
 }
 
+priv fn prompt_body(mut md: Markdown, source: str) -> str {
+    // Backticks and other Markdown punctuation are literal in local commands.
+    let input = source.trim_start_view()
+    if input.starts_with("!") || input.starts_with("/code ") || input.starts_with("/bg ") { return visible(source) }
+    let out = md_feed(mut md, source)
+    out.push(md_finish(mut md))
+    out
+}
+
 priv fn screen_prompt(mut s: Screen, source: str, seconds: u64, width: u64 = 80, images: Vec<Attachment> = []) needs { std.sys.Clock } {
     if source.is_empty() { return }
     let md = Markdown { width, color: s.color, collect: true }
-    // Backticks and other Markdown punctuation are literal in local commands.
-    let input = source.trim_start_view()
-    let text = if input.starts_with("!") || input.starts_with("/code ") || input.starts_with("/bg ") {
-        visible(source)
-    } else {
-        let rendered = md_feed(mut md, source)
-        rendered.push(md_finish(mut md))
-        rendered
-    }
+    let text = prompt_body(mut md, source)
     screen_add(mut s, "user", "❯ You\n$text")
     let i = s.blocks.len() - 1
     s.blocks[i].source = source.clone()

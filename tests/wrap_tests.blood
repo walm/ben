@@ -1,0 +1,46 @@
+namespace ben_tests
+
+// Long text in the real terminal. The message timeline and Tasks take columns
+// from the chat, which used to cut a few characters off every full row.
+
+const LONG: str = "The parser keeps every offset in bytes so later steps can point back at the exact place in the original file without counting characters again and again"
+
+// Rows that hold part of the long text, without markers.
+fn prose(frame: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in frame.lines() {
+        let row = raw.trim()
+        for mark in ["• ", "❯ ", "│ ", "─ "] { if row.starts_with(mark) { row = row[mark.len()..].trim() } }
+        if row.len() > 1 && LONG.contains(row) { out.push(row) }
+    }
+    out
+}
+
+fn whole(frame: str, copies: u64, room: u64) fails { Miss } {
+    let rows = prose(frame)
+    if std.text.join(rows, " ") != std.text.join(Vec.filled<str>(copies, LONG.clone()), " ") { fail miss("broken words in\n$frame") }
+    for row in rows { if !LONG.ends_with(row) && row.len() + 12 < room { fail miss("short row \"$row\" in\n$frame") } }
+}
+
+test "long prompts, replies and drafts wrap once between words beside the timeline" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = fixture(["--no-session"])?
+        f.script("hooks")?
+        let c = open(f, 34, 82)?
+        defer stop(move c)
+        c.wait([IDLE])?
+        for word in ["one", "two", "three"] { c.send("$word\r", ["Heard: $word", IDLE])? }
+        // The draft first, then the same text as a prompt and in the reply.
+        let draft = c.send(LONG, ["again and again"])?
+        whole(draft, 1, 77)?
+        let sent = c.send("\r", ["Heard: The parser", IDLE])?
+        whole(sent.replace("Heard: ", ""), 2, 66)?
+        // Tasks narrows the chat further. Text already on screen wraps again.
+        let side = c.send("\x14", ["No tasks"])?
+        let chat: Vec<str> = []
+        for row in side.lines() { chat.push(before(row, " │")) }
+        whole(std.text.join(chat, "\n").replace("Heard: ", ""), 2, 48)?
+        c.send("\x14", ["Tasks - Settings"], ["No tasks"])?
+        c.quit()?
+    }
+}

@@ -1,0 +1,99 @@
+namespace ben
+
+fn wrapped(b: ScreenBlock) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..b.lines.len() { out.push(block_line(b, i)) }
+    out
+}
+
+test "rows break between words and long words never leave a stub behind" {
+    assert md_wrap("one two three", 8, 0) == "one two\nthree"
+    assert md_wrap("one  two", 5, 0) == "one\ntwo"
+    assert md_wrap("abcdefghij", 4, 0) == "abcd\nefgh\nij"
+    // Too wide for any row, so it starts next to the short word.
+    assert md_wrap("a bcdefghijklmn", 8, 0) == "a bcdefg\nhijklmn"
+    assert md_wrap("${tint("one", "1", true)} ${tint("two", "1", true)}", 5, 0) == "\x1b[1mone\x1b[0m\n\x1b[1mtwo\x1b[0m"
+    assert std.text.join(table_wrap("one two three", 8), "|") == "one two|three"
+}
+
+test "replies wrap once at the width of the chat and keep text under its marker" {
+    let source = "- one two three four\n\n12. five six seven\n\n> quoted words here\n"
+    let s = Screen { enabled: true }
+    let md = Markdown { width: 80, collect: true }
+    let text = md_feed(mut md, source)
+    text.push(md_finish(mut md))
+    screen_delta(mut s, text, source)
+    let _ = index_screen(mut s, PanelHistory {}, 12)
+    let rows = wrapped(s.blocks[0])
+    assert rows[1] == "• one two" && rows[2] == "  three four" && rows[3].is_empty()
+    assert rows[4] == "12. five six" && rows[5] == "    seven"
+    assert rows[7] == "│ quoted" && rows[8] == "  words here"
+    // A wider chat gives every line back, with nothing left over.
+    let _ = index_screen(mut s, PanelHistory {}, 40)
+    assert wrapped(s.blocks[0])[1] == "• one two three four"
+}
+
+test "text arriving in pieces wraps like the finished text" {
+    let text = "Some words and\na verylongwordindeed then more words\n• item one two three\nend"
+    for width in 4..24u64 {
+        let whole = ScreenBlock { kind: "ben", body: text.clone() }
+        index_block(mut whole, width)
+        let parts = ScreenBlock { kind: "ben", body: "" }
+        for i in 0..text.len() {
+            if !text.is_char_boundary(i + 1) { continue }
+            let from = parts.body.len()
+            parts.body.push(text[from..i + 1])
+            parts.appended = true
+            index_block(mut parts, width)
+        }
+        assert wrapped(whole) == wrapped(parts)
+        for row in wrapped(whole) { assert std.text.str_width(row) <= width }
+    }
+}
+
+test "a table is drawn again when the timeline or Tasks narrows the chat" {
+    let source = "| Name | Text |\n| --- | --- |\n| one | some longer words in a cell |\n"
+    let s = Screen { enabled: true }
+    let md = Markdown { width: 60, collect: true }
+    let text = md_feed(mut md, source)
+    text.push(md_finish(mut md))
+    screen_delta(mut s, text, source)
+    s.writing = false
+    for width in [60u64, 24u64, 60u64] {
+        let _ = index_screen(mut s, PanelHistory {}, width)
+        for i in 0..s.blocks[0].gaps.len() { assert s.blocks[0].hangs[i] == 0 && s.blocks[0].gaps[i] == 0 }
+        for row in wrapped(s.blocks[0]) { assert std.text.str_width(row) <= width }
+    }
+    assert s.blocks[0].body.contains("some longer words in a cell")
+}
+
+test "copying a wrapped paragraph gives the original line" {
+    let s = Screen { enabled: true, mouse: true, cols: 19, rows: 12, width: 18, page: 8 }
+    screen_add(mut s, "ben", "• one two three four  five\nnext")
+    let rows = screen_transcript(mut s, PanelHistory {}, [], 0, false, false)
+    s.previous = ["Ben"]
+    for row in rows { s.previous.push(row.clone()) }
+    assert s.previous[3].starts_with("    ")
+    screen_mouse(mut s, "<0;3;3M", false)
+    screen_mouse(mut s, "<0;18;5m", false)
+    assert s.copy == "• one two three four  five\nnext"
+}
+
+test "the composer moves whole words and keeps the cursor inside" {
+    let text = "hello brave new world"
+    let c = Composer { index: 0, at: text.len(), text: text.clone() }
+    let view = draft_window(c, "❯ ", 15, 5)
+    assert view.body == "❯ hello brave \r\n│ new world" && view.cursor == 11
+    // Right after a break, the cursor belongs to the next row.
+    c.at = 12
+    assert draft_window(c, "❯ ", 15, 5).cursor == 2
+    c.at = 11
+    assert draft_window(c, "❯ ", 15, 5).cursor == 13
+    assert draft_vertical(mut c, false, 15) && c.at == text.len()
+    assert draft_vertical(mut c, true, 15) && c.at == 9
+    // Typed spaces never push the cursor past the edge.
+    let spaces = "hello brave        "
+    let d = Composer { index: 0, at: spaces.len(), text: spaces.clone() }
+    let wide = draft_window(d, "❯ ", 15, 5)
+    assert wide.cursor == 14 && std.text.str_width(wide.body) == 14 && d.text == spaces
+}

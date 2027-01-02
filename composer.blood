@@ -34,15 +34,17 @@ priv fn draft_layout(c: Composer, cols: u64) -> DraftLayout {
     }
     let found = false
     loop {
-        let end = start
-        let used: u64 = 0
-        while end < c.text.len() && c.text.byte(end) != 10 {
-            let next = c.text.next_grapheme(end)
-            let cells = draft_cells(c.text[end..next])
-            if used > 0 && used + cells > width { break }
-            if end < c.at { layout.column = used + cells }
-            used += cells
-            end = next
+        let (_, end) = row_break(c.text, start, width, width, 0, true)
+        if start <= c.at && c.at <= end {
+            // Spaces past the edge keep the cursor there until a word follows.
+            let used: u64 = 0
+            let at = start
+            while at < c.at && used < width {
+                let next = c.text.next_grapheme(at)
+                used += draft_cells(c.text[at..next])
+                at = next
+            }
+            layout.column = std.num.min(used, width)
         }
         let soft = end < c.text.len() && c.text.byte(end) != 10
         if !found && layout.lines.len() == DRAFT_ROWS { let _ = layout.lines.try_remove(0) }
@@ -92,7 +94,7 @@ priv fn draft_window(c: Composer, prompt: str, cols: u64, room: u64) -> DraftVie
         let row = layout.lines[i]
         if i != first { body.push("\r\n") }
         if row.start == 0 { body.push(prompt) } else { body.push("│ ") }
-        body.push(visible(c.text[row.start..row.end]).replace("\t", "→"))
+        body.push(screen_fit(visible(c.text[row.start..row.end]).replace("\t", "→"), cols - 3, false, false))
     }
     DraftView { body, cursor: layout.column + 2, above: layout.active - first,
         below: first + height - layout.active - 1 }

@@ -1,0 +1,85 @@
+namespace ben
+
+// One rule for every place that wraps text. Break between words, and only
+// split a word that is wider than a whole row. Spaces at a break stay with
+// the row above, so the offsets of two rows always meet.
+// Returns the end of the visible text and the start of the next row.
+// `room` is this row's width and `next_room` the width of the rows below it.
+// Never break before `lead`, which ends an indent or a list marker.
+// `plain` text has no styling. Every character in it takes at least one cell.
+priv fn row_break(text: str, start: u64, room: u64, next_room: u64, lead: u64 = 0, plain: bool = false) -> (u64, u64) {
+    let i = start
+    let cells: u64 = 0
+    let cut = start
+    let resume = start
+    let cut_cells: u64 = 0
+    while i < text.len() && text.byte(i) != 10 {
+        if !plain && text.byte(i) == 27 { i = after_sgr(text, i); continue }
+        if text.byte(i) == 32 {
+            let from = i
+            while i < text.len() && text.byte(i) == 32 { i += 1 }
+            if from > start && from >= lead { cut = from; resume = i; cut_cells = cells }
+            cells += i - from
+            continue
+        }
+        let next = text.next_grapheme(i)
+        let size = if plain { draft_cells(text[i..next]) } else { std.text.grapheme_width(text[i..next]) }
+        if cells > 0 && cells + size > room {
+            if resume == start { return (i, i) }
+            // A word too wide for any row fills this one instead of leaving
+            // it nearly empty, such as a long link after a list marker.
+            if cut_cells * 2 >= room || word_fits(text, resume, next_room, plain) { return (cut, resume) }
+            return (i, i)
+        }
+        cells += size
+        i = next
+    }
+    (i, i)
+}
+
+priv fn word_fits(text: str, from: u64, room: u64, plain: bool) -> bool {
+    let i = from
+    let cells: u64 = 0
+    while i < text.len() && text.byte(i) != 10 && text.byte(i) != 32 {
+        if !plain && text.byte(i) == 27 { i = after_sgr(text, i); continue }
+        let next = text.next_grapheme(i)
+        cells += if plain { draft_cells(text[i..next]) } else { std.text.grapheme_width(text[i..next]) }
+        if cells > room { return false }
+        i = next
+    }
+    true
+}
+
+// Where the text of a rendered Markdown line begins, and its column. Rows
+// below the first one start there, under the text instead of the marker.
+priv fn line_lead(text: str, start: u64) -> (u64, u64) {
+    let i = start
+    let cells: u64 = 0
+    let marks: u64 = 0
+    while i < text.len() && text.byte(i) != 10 {
+        if text.byte(i) == 27 { i = after_sgr(text, i); continue }
+        if text.byte(i) == 32 && marks == 0 { i += 1; cells += 1; continue }
+        let end = i
+        let size: u64 = 1
+        if text.byte(i) >= '0' && text.byte(i) <= '9' {
+            while end < text.len() && end - i < 9 && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+            if end == text.len() || (text.byte(end) != '.' && text.byte(end) != ')') { break }
+            end += 1
+            size = end - i
+            marks = 2
+        } else {
+            end = text.next_grapheme(i)
+            match text[i..end] {
+                "│" | "▌" if marks == 0 => marks = 1
+                "•" | "☐" | "☑" => marks = 2
+                _ => break
+            }
+        }
+        while end < text.len() && text.byte(end) == 27 { end = after_sgr(text, end) }
+        if end == text.len() || text.byte(end) != 32 { break }
+        i = end + 1
+        cells += size + 1
+        if marks == 2 { break }
+    }
+    (i, cells)
+}

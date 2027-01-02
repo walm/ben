@@ -19,7 +19,7 @@ test "incremental Markdown reindexes the tail and can retract a preview" {
     let _ = index_screen(mut s, PanelHistory {}, 5)
     screen_delta(mut s, " line\nEnglish")
     let _ = index_screen(mut s, PanelHistory {}, 5)
-    assert block_line(s.blocks[0], 3) == "d lin"
+    assert block_line(s.blocks[0], 4) == "line"
     screen_delta(mut s, "\r\x1b[2KTable\n")
     let _ = index_screen(mut s, PanelHistory {}, 5)
     assert !s.blocks[0].body.contains("English")

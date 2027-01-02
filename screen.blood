@@ -143,6 +143,12 @@ priv fn screen_message_row(b: ScreenBlock, index: u64, color: bool, width: u64 =
     "  $content"
 }
 
+// The text width of the chat, next to the timeline and Tasks. Before the
+// first paint only the terminal's width is known.
+priv fn chat_width(s: Screen, width: u64) -> u64 {
+    std.num.max(8, (if s.width > 0 { s.width } else { width }).saturating_sub(3))
+}
+
 priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<CommandPanel>, ms: u64, animate: bool, asking: bool) -> Vec<str> {
     let out: Vec<str> = []
     let width = std.num.max(4, s.width.saturating_sub(3))
@@ -186,7 +192,8 @@ priv fn screen_transcript(mut s: Screen, history: PanelHistory, jobs: Vec<Comman
                 else if writing && at == 0 && animate && s.color { "  ${shimmer("✦ Ben", ms, true)}" }
                 else { screen_message_row(b, at, s.color, s.width) }
             let offset = if y < body_end { b.lines[at] } else { 0 }
-            s.wraps.push(offset > 0 && b.body.byte(offset - 1) != 10)
+            s.wraps.push(if offset > 0 && b.body.byte(offset - 1) != 10 { SoftWrap { soft: true, gap: b.gaps[at], hang: b.hangs[at] } }
+                else { SoftWrap {} })
             if (b.kind == "ben" || b.kind == "user") && y < bottom {
                 let footer = y == body_end && !writing
                 let code: Option<u64> = if y < body_end { snippet_at(b.snippets, offset) } else { .None }

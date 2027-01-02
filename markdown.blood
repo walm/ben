@@ -25,25 +25,11 @@ priv fn md_wrap(body: str, width: u64, indent: u64) -> str {
     let out = ""
     let start: u64 = 0
     while start < body.len() {
-        let i = start
-        let space = start
-        let cells: u64 = 0
-        while i < body.len() {
-            if body.byte(i) == 27 {
-                while i < body.len() && body.byte(i) != 'm' { i += 1 }
-                if i < body.len() { i += 1 }
-                continue
-            }
-            if body.byte(i) == 32 { space = i }
-            let next = body.next_grapheme(i)
-            cells += std.text.grapheme_width(body[i..next])
-            if cells > room && i > start { break }
-            i = next
-        }
-        if i < body.len() && space > start { i = space }
-        out.push(body[start..i])
-        start = i
-        while start < body.len() && body.byte(start) == 32 { start += 1 }
+        let (end, next) = row_break(body, start, room, room)
+        out.push(body[start..end])
+        // Callers can pass text that already has lines of its own.
+        if next < body.len() && body.byte(next) == 10 { out.push("\n"); start = next + 1; continue }
+        start = next
         if start < body.len() { out.push("\n"); out.push(std.text.repeat(" ", indent)) }
     }
     out
@@ -111,6 +97,8 @@ priv fn md_prose(m: Markdown, line: str) -> str {
         indent += std.text.str_width(marker) + 1
     }
     let styled = md_inline(body.replace("\t", "    "), m.color, style)
+    // The fullscreen transcript wraps when it paints, at the width it has then.
+    if m.collect { return "$prefix$styled" }
     "$prefix${md_wrap(styled, m.width, indent)}"
 }
 

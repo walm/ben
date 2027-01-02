@@ -229,7 +229,8 @@ priv fn draw_panel(mut p: LivePane, mut f: Followups, stdin: std.os.Fd, ms: u64,
     let draft = draft_window(f.draft, "› ", width + 1, height.saturating_sub(reserve + extra_status))
     let extra = draft.above + draft.below + extra_status
     if p.screen.enabled {
-        layout_note(mut p, std.num.max(8, width.saturating_sub(3)))
+        let inner = chat_width(p.screen, width)
+        layout_note(mut p, inner)
         let footer = ""
         if f.view.open {
             let lines = queue_rows(mut f, width, height.saturating_sub(6 + extra), p.screen.color)
@@ -300,6 +301,7 @@ priv fn finish_delta(mut p: LivePane, o: Options, timing: Option<ReplyTiming> = 
     if p.screen.writing {
         save_snippets(mut p.screen, mut p.state.markdown)
         let last = p.screen.blocks.len() - 1
+        p.screen.blocks[last].width = 0
         stamp_reply(mut p.screen.blocks[last], timing ?? ReplyTiming { seconds: now_seconds() })
     }
     p.screen.writing = false
@@ -312,14 +314,18 @@ priv fn finish_delta(mut p: LivePane, o: Options, timing: Option<ReplyTiming> = 
 // Reflow on a paint or resize, never on every streamed token.
 priv fn layout_note(mut p: LivePane, width: u64) {
     if p.note.is_empty() || p.note_width == width || p.jobs.is_empty() { return }
-    let md = Markdown { width: width.saturating_sub(2) }
-    let text = md_feed(mut md, p.note)
-    text.push(md_finish(mut md))
-    let next = CommandPanel { name: p.jobs[0].name.clone(), prose: true, started: p.jobs[0].started,
-        status: p.jobs[0].status.clone(), failed: p.jobs[0].failed }
-    command_output(mut next, text)
-    p.jobs[0] = move next
+    p.jobs[0] = note_panel(p.jobs[0], p.note, width)
     p.note_width = width
+}
+
+priv fn note_panel(job: CommandPanel, note: str, width: u64) -> CommandPanel {
+    let md = Markdown { width: width.saturating_sub(2) }
+    let text = md_feed(mut md, note)
+    text.push(md_finish(mut md))
+    let next = CommandPanel { name: job.name.clone(), prose: true, started: job.started, number: job.number,
+        status: job.status.clone(), failed: job.failed, note: note.clone() }
+    command_output(mut next, text)
+    next
 }
 
 // Leave each finished panel in the transcript once, in request order.
@@ -335,7 +341,7 @@ priv fn finish_panels(mut p: LivePane, mut history: PanelHistory, ms: u64, stopp
         p.tool = "$done/${p.jobs.len()} done"
         return
     }
-    let width = if p.screen.enabled { std.num.max(8, terminal_width(1).saturating_sub(3)) } else { terminal_width(1) }
+    let width = if p.screen.enabled { chat_width(p.screen, terminal_width(1)) } else { terminal_width(1) }
     layout_note(mut p, width)
     p.note = ""
     p.note_width = 0
@@ -440,6 +446,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
         p.streamed = true
         p.answer_seen = true
         clear_panel(mut p)
+        if p.screen.enabled { p.state.markdown.width = chat_width(p.screen, terminal_width(1)) }
         let text = live_markdown(mut p.state, msg.content)
         render_live(mut p, text, msg.content)
         return

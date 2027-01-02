@@ -3,7 +3,7 @@ namespace ben
 test "reversed drag uses the original frame and joins wrapped cells without the sidebar" {
     let s = Screen { enabled: true, mouse: true, cols: 28, rows: 8, width: 9, page: 3,
         previous: ["Ben", "  \x1b[32mone猫ab\x1b[0m │ Tasks", "  cd     │ test", "  │ next │ ok"],
-        wraps: [false, true, false], sidebar: Sidebar { open: true } }
+        wraps: [SoftWrap {}, SoftWrap { soft: true }, SoftWrap {}], sidebar: Sidebar { open: true } }
     screen_mouse(mut s, "<0;8;4M", false)
     screen_mouse(mut s, "<32;7;2M", false)
     assert s.copy.is_empty()

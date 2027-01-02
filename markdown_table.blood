@@ -46,20 +46,9 @@ priv fn table_wrap(text: str, width: u64) -> Vec<str> {
     let lines: Vec<str> = []
     let start: u64 = 0
     while start < text.len() {
-        let at = start
-        let space = start
-        let used: u64 = 0
-        while at < text.len() {
-            if text.byte(at) == ' ' { space = at }
-            let next = text.next_grapheme(at)
-            used += std.text.grapheme_width(text[at..next])
-            if used > width && at > start { break }
-            at = next
-        }
-        if at < text.len() && space > start { at = space }
-        lines.push(text[start..at].clone())
-        start = at
-        while start < text.len() && text.byte(start) == ' ' { start += 1 }
+        let (end, next) = row_break(text, start, width, width)
+        lines.push(text[start..end].clone())
+        start = next
     }
     lines
 }
