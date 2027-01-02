@@ -80,6 +80,21 @@ priv fn announce(o: Options, f: Invocation) needs { std.sys.Env, std.sys.Stdio }
     event(o, "tool", clipped(f.arguments.replace("\n", " "), 160), f.name)
 }
 
+// Structured events for an ACP client. A call inside a script has no id of
+// its own, so the client names it after the call that is running.
+@derive(std.Json)
+priv struct EditorCall { id: str, name: str = "", arguments: str = "", ok: bool = false, content: str = "" }
+
+priv fn call_start(o: Options, id: str, f: Invocation) needs { std.sys.Stdio } {
+    if !o.editor { return }
+    send_event(Event { kind: "call", content: std.json.encode(EditorCall { id: id.clone(), name: f.name.clone(), arguments: f.arguments.clone() }) })
+}
+
+priv fn call_end(o: Options, id: str, result: Outcome) needs { std.sys.Stdio } {
+    if !o.editor { return }
+    send_event(Event { kind: "done", content: std.json.encode(EditorCall { id: id.clone(), ok: result.ok, content: result.content.clone() }) })
+}
+
 priv fn job_title(f: Invocation) -> str {
     if f.name == "subagent" {
         if (try std.json.decode<Assignment>(f.arguments)) is .Ok(job) {
@@ -98,6 +113,7 @@ priv fn job_title(f: Invocation) -> str {
 priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remaining: u64)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Poll, std.sys.Clock } {
     let i: u64 = 0
+    let parent = if session.messages.is_empty() { "" } else { session.messages[session.messages.len() - 1].id.clone() }
     while i < calls.len() {
         if interrupted(o) {
             for j in i..calls.len() { report(o, calls[j], problem("Interrupted."), mut session) }
@@ -120,6 +136,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
             // event indices. Show the whole group if it contains a worker.
             for index in batch {
                 let f = calls[index].function
+                call_start(o, "$parent.$index", f)
                 if panels { event(o, "job-start", job_title(f), f.name) }
                 else { announce(o, f) }
             }
@@ -141,6 +158,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
             for raw in results {
                 let result = raw.clone()
                 result.content = masked(raw.content)
+                call_end(o, "$parent.$i", result)
                 if panels { record_tool(calls[i], result, mut session) }
                 else { report(o, calls[i], result, mut session) }
                 i += 1
@@ -149,6 +167,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
         } else {
             let later = delegates_later(o, a) && remaining > 0
             if !later { announce(o, a) }
+            call_start(o, "$parent.$i", a)
             let result = if later {
                 remaining -= 1
                 delegate(o, a)
@@ -157,6 +176,7 @@ priv fn execute(o: Options, calls: Vec<Call>, mut session: Session, mut remainin
             } else if a.name == "subagent" && o.workers {
                 if o.max_cost > 0 { problem("Workers disabled under --max-cost.") } else { problem("Worker limit reached.") }
             } else { local_call(o, a, mut session.changes) }
+            call_end(o, "$parent.$i", result)
             // The terminal already showed a started or refused agent.
             if later { record_tool(calls[i], result, mut session) }
             else { report(o, calls[i], result, mut session) }
@@ -208,7 +228,9 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         }
         if !begun {
             session.messages.push(Message { role: "user", content: prompt.clone(), images: o.images.clone(),
-                timestamp: submission.timestamp, original_prompt: submission.original.clone() })
+                timestamp: submission.timestamp, original_prompt: submission.original.clone(),
+                id: submission.id.clone(), key: submission.key.clone() })
+            if o.editor { send_event(Event { kind: "inserted", content: "" }) }
         } else if live_chat(o) && o.supervise_steering && !o.worker_job {
             receive_steering(live, mut session)?
         }
@@ -220,6 +242,8 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
             if !begun { let _ = session.messages.pop() ?? return problem(refused) }
             return problem(refused)
         }
+        let reply_id = if submission.id.is_empty() { "" } else { "${submission.id}-${step + 1}" }
+        if o.editor { send_event(Event { kind: "reply-start", content: reply_id.clone() }) }
         let reply = if session.memory.through == 0 { request(o, instructions, session.messages, tools, conversation_id(session)) }
             else { request(o, instructions, projected_history(session, session.messages.len()), tools, conversation_id(session)) }
         if !reply.error.is_empty() {
@@ -255,6 +279,11 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
         }
         if !warning.is_empty() { event(o, "progress", warning) }
         if !limit.is_empty() { event(o, "progress", limit) }
+        reply.message.id = move reply_id
+        if o.editor {
+            send_event(Event { kind: "reply", content: if reply.streamed { "" } else { reply.message.content.clone() } })
+            send_event(Event { kind: "meter", content: std.json.encode(SessionMeter { used: session.metrics.context, size: active_window(o), cost: session.totals.cost }) })
+        }
         session.messages.push(reply.message.clone())
         if reply.message.tool_calls.is_empty() {
             checkpoint(mut session)?

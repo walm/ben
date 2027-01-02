@@ -1,0 +1,174 @@
+namespace ben
+
+priv struct OptionChoice { value: str, name: str, about: str = "" }
+
+priv fn mode_id(o: Options) -> str { hook_mode(o) }
+
+priv fn mode_choices(locked: bool) -> Vec<OptionChoice> {
+    let all: Vec<OptionChoice> = [OptionChoice { value: "read-only", name: "Read only", about: "Inspect files. No edits or commands." }]
+    if locked { return all }
+    all.push(OptionChoice { value: "ask", name: "Ask", about: "Ask before each edit and command." })
+    all.push(OptionChoice { value: "auto", name: "Auto edits", about: "Edit workspace files without asking. Commands still ask." })
+    all.push(OptionChoice { value: "full", name: "Full access", about: "Edit files and run commands without asking." })
+    all
+}
+
+priv fn model_id(o: Options) -> str { "${o.provider}:${o.model}" }
+
+priv fn model_offers(o: Options, link: EditorLink) -> Vec<OptionChoice> {
+    let ids: Vec<str> = link.models.clone()
+    if !ids.contains(model_id(o)) { ids.push(model_id(o)) }
+    let out: Vec<OptionChoice> = []
+    for id in ids {
+        let (provider, model) = agent_target(Agent { name: "", model: id.clone() })
+        out.push(OptionChoice { value: id.clone(), name: visible(model), about: provider_label(provider) })
+    }
+    out
+}
+
+priv fn effort_choices() -> Vec<OptionChoice> {
+    [OptionChoice { value: "default", name: "Default", about: "The provider decides." },
+        OptionChoice { value: "low", name: "Low" }, OptionChoice { value: "medium", name: "Medium" }, OptionChoice { value: "high", name: "High" }]
+}
+
+priv struct OptionHead { id: str, name: str, category: str }
+
+priv fn option_json(link: EditorLink, head: OptionHead, current: str, choices: Vec<OptionChoice>) -> str {
+    let rows: Vec<str> = []
+    for c in choices {
+        rows.push(obj([("value", js(c.value)), ("name", js(c.name)), ("description", if c.about.is_empty() { "" } else { js(c.about) })]))
+    }
+    obj([(if link.v2 { "configId" } else { "id" }, js(head.id)), ("name", js(head.name)), ("category", js(head.category)), ("type", js("select")),
+        ("currentValue", js(current)), ("options", list_of(rows))])
+}
+
+priv fn options_json(o: Options, link: EditorLink, locked: bool) -> str {
+    list_of([option_json(link, OptionHead { id: "mode", name: "Approvals", category: "mode" }, mode_id(o), mode_choices(locked)),
+        option_json(link, OptionHead { id: "model", name: "Model", category: "model" }, model_id(o), model_offers(o, link)),
+        option_json(link, OptionHead { id: "effort", name: "Reasoning effort", category: "thought_level" }, if o.effort.is_empty() { "default" } else { o.effort }, effort_choices())])
+}
+
+// The older v1 form of the mode option.
+priv fn modes_json(o: Options, locked: bool) -> str {
+    let rows: Vec<str> = []
+    for c in mode_choices(locked) { rows.push(obj([("id", js(c.value)), ("name", js(c.name)), ("description", js(c.about))])) }
+    obj([("currentModeId", js(mode_id(o))), ("availableModes", list_of(rows))])
+}
+
+priv fn offers(choices: Vec<OptionChoice>, value: str) -> bool {
+    for c in choices { if c.value == value { return true } }
+    false
+}
+
+// Returns why the value was refused, or an empty string.
+priv fn apply_option(mut o: Options, link: EditorLink, locked: bool, id: str, value: str) -> str
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match id {
+        "mode" => {
+            if !offers(mode_choices(locked), value) { return "Unavailable mode" }
+            if locked { return "" }
+            o.read_only = value == "read-only"
+            set_mode(mut o, match value { "auto" => .Auto, "full" => .Full, _ => .Ask })
+        }
+        "model" => {
+            if !offers(model_offers(o, link), value) {
+                // The lists may still be loading. Trust a known provider then.
+                let (provider, _) = agent_target(Agent { name: "", model: value.clone() })
+                if link.models_known || !known_providers(o).contains(provider) { return "Unavailable model" }
+            }
+            if value != model_id(o) { return choose_model(mut o, value)? }
+        }
+        "effort" => {
+            if !offers(effort_choices(), value) { return "Unavailable effort" }
+            o.effort = if value == "default" { "" } else { value.clone() }
+        }
+        _ => return "Unknown configuration option"
+    }
+    ""
+}
+
+// Options a client restores on a new or reopened chat. A value that no longer
+// exists must not stop the chat from opening. A malformed list does.
+priv fn initial_options(mut o: Options, link: EditorLink, locked: bool, params: std.json.Value) -> str
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let list = given(params, "configOptions") ?? return ""
+    if !list.is_array() { return "Expected a list of configuration options" }
+    let seen: Vec<str> = []
+    let wanted: Vec<(str, str)> = []
+    for item in items_of(list) {
+        let id = text_or(item, "configId")
+        if id.is_empty() || seen.contains(id) { return "Expected each configuration option once" }
+        seen.push(id.clone())
+        let kind = text_or(item, "type")
+        let value = given(item, "value") ?? return "Missing value for $id"
+        // None of Ben's options is a switch.
+        if kind == "boolean" && value.is_bool() { continue }
+        if (kind != "id" && !(kind.is_empty() && !link.v2)) || !value.is_str() { return "Unsupported value for $id" }
+        wanted.push((id, value.as_str() ?? ""))
+    }
+    for (id, value) in wanted { let _ = apply_option(mut o, link, locked, id, value)? }
+    ""
+}
+
+priv fn system_prompt(mut o: Options, params: std.json.Value) -> str {
+    let value = given(params, "systemPrompt") ?? return ""
+    let parts: Vec<str> = []
+    for block in items_of(given(value, "content") ?? return "Missing system prompt content") {
+        if text_or(block, "type") != "text" { return "A system prompt can only contain text" }
+        parts.push(text_or(block, "text"))
+    }
+    let text = std.text.join(parts, "\n")
+    if text.trim().is_empty() || text.len() > 131_072 { return "Expected a system prompt up to 128 KiB" }
+    match text_or(value, "mode") {
+        "append" => o.append = move text
+        "override" => { o.system = move text; o.prompt_file = "" }
+        _ => return "Unsupported system prompt mode"
+    }
+    ""
+}
+
+// Every model of every provider that is set up. This asks their servers, so
+// it runs in a process of its own and clients get the result as an update.
+priv fn editor_models(o: Options) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let ids: Vec<str> = []
+    if !o.base.is_empty() { return Outcome { ok: true, content: std.json.encode(ids) } }
+    for name in known_providers(o) {
+        if !agent_setup(o, Agent { name: "", model: "$name:" })?.is_empty() { continue }
+        let probe = Options { provider: name.clone(), providers: o.providers.clone(), account: if name == o.provider { o.account } else { 0 } }
+        if !parse_options(mut probe, []).is_empty() { continue }
+        if (try resolve_model(mut probe)).is_err() || (try refresh_model_menu(mut probe)).is_err() { continue }
+        for id in probe.menu_models { if id.starts_with("$name:") && !ids.contains(id) && !id.ends_with(":") { ids.push(id.clone()) } }
+    }
+    Outcome { ok: true, content: std.json.encode(ids) }
+}
+
+priv fn command_json(link: EditorLink, name: str, about: str, hint: str) -> str {
+    let input = if hint.is_empty() { "" } else { obj([("type", if link.v2 { js("text") } else { "" }), ("hint", js(hint))]) }
+    obj([("type", if link.v2 { js("command") } else { "" }), ("name", js(name)), ("description", js(about)), ("input", input)])
+}
+
+priv fn commands_json(o: Options, link: EditorLink) -> str needs { std.sys.Env, std.sys.Fs } {
+    let rows: Vec<str> = []
+    for word in skills(o.trust, o.clean).split("  ") {
+        if word.len() < 2 { continue }
+        let name = word[1..].clone()
+        let about = match name {
+            "design" => "Compare designs and recommend one", "plan" => "Plan a change without making it"
+            "build" => "Implement a change and check it", "review" => "Review for bugs and missing tests"
+            _ => "Run the $name skill"
+        }
+        rows.push(command_json(link, name, about, "what to work on"))
+    }
+    if !o.demo {
+        rows.push(command_json(link, "compact", "Summarize older messages to free context", ""))
+        if !o.agents.is_empty() && (link.v2 || link.subagents) {
+            rows.push(command_json(link, "ask", "Ask named agents: ${std.text.join(agent_names(o), ", ")}", "agent,agent | all, then a question"))
+        }
+    }
+    rows.push(command_json(link, "undo", "Reverse the last prompt's file edits", ""))
+    rows.push(command_json(link, "redo", "Reapply the last undone file edits", ""))
+    rows.push(command_json(link, "stats", "Show tokens, speed and cost", ""))
+    rows.push(command_json(link, "context", "Show how full the context is", ""))
+    list_of(rows)
+}

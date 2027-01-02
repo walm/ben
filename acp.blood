@@ -1,110 +1,353 @@
 namespace ben
 
-// ACP v1, newline-delimited JSON-RPC on stdio. Session state stays local to
-// this editor connection. Each prompt runs in the same supervised process
-// as an interactive turn, with the editor answering permission requests.
-priv struct EditorSession {
+// ACP v1 and v2 over newline-delimited JSON-RPC on standard input and output.
+// This process owns the connection: versions, sign-in and the list of saved
+// chats. Every open chat is a process of its own in that chat's directory, so
+// chats run side by side and a slow one never holds up another.
+priv struct EditorChat {
     id: str,
     cwd: str,
-    chat: Session = Session {},
+    child: std.sys.PipeChild,
+    lines: RpcLines = RpcLines {},
+    // Requests it has not answered yet.
+    waiting: Vec<str> = [],
+    // A request to delete this chat once it has closed.
+    remove: str = "",
+    gone: bool = false,
 }
 
-priv struct EditorConnection {
-    initialized: bool = false,
+priv struct EditorHub {
+    o: Options,
+    ready: bool = false,
+    // A client may repeat initialize until it sends anything else.
+    used: bool = false,
+    link: EditorLink = EditorLink {},
+    terminal: bool = false,
     input: RpcLines = RpcLines {},
-    sessions: Vec<EditorSession> = [],
     eof: bool = false,
+    serial: u64 = 0,
+    // A browser sign-in in progress, by request and provider.
+    login: str = "",
+    signing: str = "",
 }
 
-priv fn editor_send(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("$text\n")?
+priv const EDITOR_CHATS: u64 = 32
+
+bundle HubSystem = {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Tty
 }
 
-priv fn editor_read(mut client: EditorConnection, wait: bool) -> Option<str>
-    needs { std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
-    loop {
-        if rpc_line(mut client.input, 1_048_576)? is .Some(raw) { return .Some(raw.clone()) }
-        if client.eof || (!wait && !input_ready(0)?) { return .None }
-        if std.sys.Stdio.read_in_max(mut client.input.data, 65_536)? == 0 { client.eof = true }
-    }
-}
+priv fn rpc_id_ok(id: std.json.Value) -> bool { id is .Str { .. } || (id.is_number() && id.as_i64().is_some()) }
 
-priv fn editor_message(raw: str) -> Option<RpcMessage> needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let msg = std.json.decode<RpcMessage>(raw) ?? {
-        let code: i64 = if (try std.json.Value.parse(raw)).is_err() { -32700 } else { -32600 }
-        editor_send(rpc_error("null", code, "Invalid JSON-RPC request"))?
-        return .None
+pub fn acp(o: Options) -> u8 needs { HubSystem } fails { std.sys.IoError } {
+    let h = EditorHub { o: o.clone() }
+    h.link.launch = std.sys.Fs.resolve(".")?
+    let chats = Vec.new_linear<EditorChat>()
+    // At most one child each. They never touch a chat.
+    let models = Vec.new_linear<std.sys.PipeChild>()
+    let logins = Vec.new_linear<std.sys.PipeChild>()
+    defer {
+        for c in move models { std.sys.PipeChild.abort(move c) }
+        for c in move logins { std.sys.PipeChild.abort(move c) }
+        close_chats(move chats)
     }
-    if msg.jsonrpc != "2.0" || !(msg.id == .Null || msg.id is .Number { .. } || msg.id is .Str { .. }) {
-        editor_send(rpc_error("null", -32600, "Invalid JSON-RPC request"))?
-        return .None
-    }
-    .Some(move msg)
-}
-
-priv fn editor_prompt(params: std.json.Cursor) -> str fails { std.json.Bad } {
-    let blocks = params.field("prompt")?
-    let text: Vec<str> = []
-    while blocks.next_elem()? is .Some(block) {
-        if block.str_or("type", "")? != "text" { return "" }
-        text.push(block.field("text")?.as_str()?)
-    }
-    std.text.join(text, "\n")
-}
-
-priv fn editor_dispatch(o: Options, mut client: EditorConnection, msg: RpcMessage) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Random }
-    fails { std.sys.IoError } {
-    let id = std.json.encode(msg.id)
-    let raw = std.json.encode(msg.params)
-    let params = std.json.Cursor.new(raw)
-    if msg.method == "initialize" {
-        if client.initialized { return rpc_error(id, -32600, "Already initialized") }
-        if (params.u64_or("protocolVersion", 0) ?? 0) == 0 { return rpc_error(id, -32602, "Missing protocolVersion") }
-        client.initialized = true
-        return rpc_result(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":false,\"promptCapabilities\":{}},\"agentInfo\":{\"name\":\"ben\",\"version\":\"$VERSION\"},\"authMethods\":[]}")
-    }
-    if !client.initialized { return rpc_error(id, -32002, "Initialize before opening a session") }
-    if msg.method == "session/new" {
-        if client.sessions.len() >= 32 { return rpc_error(id, -32000, "Editor session limit reached") }
-        let path = params.str_or("cwd", "") ?? ""
-        if !path.starts_with("/") || path.contains("\0") { return rpc_error(id, -32602, "Expected absolute cwd") }
-        let cwd = std.sys.Fs.resolve(path) ?? return rpc_error(id, -32602, "Unknown workspace")
-        if !plugin_dir(cwd) { return rpc_error(id, -32602, "Expected workspace directory") }
-        let privileged = o.trust || auto_allows(approval_mode(o), "write") || !o.pre_bash_hook.is_empty()
-        if cwd != std.sys.Fs.resolve(".")? && privileged {
-            return rpc_error(id, -32602, "Launch Ben in this workspace to apply workspace privileges")
+    let listing = RpcLines {}
+    let active: u64 = 0
+    while !h.eof {
+        let busy = chats.len() > 0 || models.len() > 0 || logins.len() > 0
+        // Answer quickly while something happens, and rest when nothing does.
+        let wait: u64 = if !busy { 1_000_000_000 } else if wall_ms() < active + 2000 { 5_000_000 } else { 40_000_000 }
+        if input_ready(wait)? {
+            active = wall_ms()
+            if std.sys.Stdio.read_in_max(mut h.input.data, 262_144)? == 0 { h.eof = true }
+            while rpc_line(mut h.input, EDITOR_LINE)? is .Some(raw) { hub_line(mut h, mut chats, mut models, mut logins, raw)? }
         }
-        let servers = params.opt_field("mcpServers") ?? return rpc_error(id, -32602, "Invalid mcpServers")
-        if servers is .Some(value) && !(value.decode<Vec<std.json.Value>>() ?? return rpc_error(id, -32602, "Invalid mcpServers")).is_empty() {
-            return rpc_error(id, -32602, "Configure MCP in Ben. Editor-supplied server commands are disabled.")
-        }
-        let key = random_text()?
-        client.sessions.push(EditorSession { id: key.clone(), cwd })
-        return rpc_result(id, "{\"sessionId\":${std.json.encode(key)}}")
-    }
-    if msg.method != "session/prompt" { return rpc_error(id, -32601, "Method not found") }
-    let key = params.str_or("sessionId", "") ?? ""
-    let text = editor_prompt(params) ?? ""
-    if text.trim().is_empty() { return rpc_error(id, -32602, "Expected a non-empty text prompt") }
-    for i in 0..client.sessions.len() {
-        if client.sessions[i].id != key { continue }
-        return editor_turn(o, mut client, i, id, key, text)?
-    }
-    rpc_error(id, -32602, "Unknown sessionId")
-}
-
-pub fn acp(o: Options) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Random }
-    fails { std.sys.IoError } {
-    let client = EditorConnection {}
-    while editor_read(mut client, true)? is .Some(raw) {
-        let .Some(msg) = editor_message(raw)? else { continue }
-        if msg.id == .Null || msg.method.is_empty() { continue }
-        let response = editor_dispatch(o, mut client, msg) catch {
-            std.sys.IoError { kind, .. } => rpc_error(std.json.encode(msg.id), -32603, "Editor request failed: ${kind.message()}")
-        }
-        editor_send(response)?
+        if hub_relay(mut h, mut chats)? { active = wall_ms() }
+        hub_models(mut h, mut chats, mut models, mut listing)?
+        hub_login(mut h, mut logins)?
     }
     0
+}
+
+// Let every chat stop its own commands and agents before we leave.
+priv fn close_chats(move chats: Vec<EditorChat>) needs { std.sys.Process, std.sys.Clock } {
+    for c in mut chats { c.child.close_stdin() }
+    let deadline = wall_ms() + 5000
+    for c in move chats {
+        loop {
+            let sink = std.bytes.Bytes.new()
+            let n = c.child.read_within(mut sink, 50_000_000) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => 1
+                std.sys.IoError { .. } => 0
+            }
+            if n == 0 || wall_ms() > deadline { break }
+        }
+        std.sys.PipeChild.abort(move c.child)
+    }
+}
+
+priv fn hub_line(mut h: EditorHub, mut chats: Vec<EditorChat>, mut models: Vec<std.sys.PipeChild>, mut logins: Vec<std.sys.PipeChild>, raw: str)
+    needs { HubSystem } fails { std.sys.IoError } {
+    let value = std.json.Value.parse(raw) ?? return editor_send(rpc_error("null", -32700, "Invalid JSON"))?
+    let id = given(value, "id")
+    let known = if id is .Some(v) { if rpc_id_ok(v) { std.json.encode(v) } else { "null" } } else { "null" }
+    let msg = std.json.decode<RpcMessage>(raw) ?? return editor_send(rpc_error(known, -32600, "Invalid JSON-RPC request"))?
+    if msg.jsonrpc != "2.0" || (id.is_some() && known == "null") || (id.is_none() && value.get_view("id").is_some() && !msg.method.is_empty()) {
+        return editor_send(rpc_error(known, -32600, "Invalid JSON-RPC request"))?
+    }
+    if msg.method.is_empty() {
+        if id.is_none() || (value.get_view("result").is_none() && value.get_view("error").is_none()) { return editor_send(rpc_error(known, -32600, "Invalid JSON-RPC request"))? }
+        // An answer goes to the chat that asked. Its number leads the id.
+        let text = msg.id.as_str() ?? return
+        for c in mut chats { if text.starts_with("${c.serial()}.") { tell(mut c, raw); return } }
+        return
+    }
+    if id.is_none() { return hub_notice(mut h, mut chats, mut logins, msg, raw)? }
+    let answer = hub_request(mut h, mut chats, mut models, mut logins, known, msg, raw) catch {
+        std.sys.IoError { kind, .. } => rpc_error(known, -32603, "Request failed: ${kind.message()}")
+    }
+    if !answer.is_empty() { editor_send(answer)? }
+}
+
+priv fn EditorChat.serial(c: EditorChat) -> u64 { c.lines.serial }
+
+priv fn tell(mut c: EditorChat, raw: str) needs { std.sys.Process } {
+    // A chat that stopped reading is reported once its output ends.
+    if !c.gone { c.child.write_all("$raw\n") ?? () }
+}
+
+priv fn hub_notice(mut h: EditorHub, mut chats: Vec<EditorChat>, mut logins: Vec<std.sys.PipeChild>, msg: RpcMessage, raw: str)
+    needs { HubSystem } fails { std.sys.IoError } {
+    if !h.ready { return }
+    if msg.method == "$$/cancel_request" {
+        let target = std.json.encode(given(msg.params, "requestId") ?? return)
+        if !h.login.is_empty() && target == h.login {
+            let old = std.mem.replace(mut logins, Vec.new_linear<std.sys.PipeChild>())
+            for c in move old { std.sys.PipeChild.abort(move c) }
+            editor_send(rpc_error(h.login, -32800, "Cancelled"))?
+            h.login = ""
+            return
+        }
+        for c in mut chats { if c.waiting.contains(target) { tell(mut c, raw) } }
+        return
+    }
+    if msg.method != "session/cancel" { return }
+    let key = text_or(msg.params, "sessionId")
+    for c in mut chats { if key == c.id || key.starts_with("${c.id}.agent-") { tell(mut c, raw) } }
+}
+
+priv fn hub_methods(v2: bool) -> Vec<str> {
+    let shared: Vec<str> = ["session/new", "session/resume", "session/list", "session/delete", "session/close", "session/options", "session/set_title",
+        "session/set_config_option", "session/prompt", "auth/status", "_ben/stats"]
+    let own: Vec<str> = if v2 { ["terminal/cancel", "tool_call/cancel", "auth/login", "auth/logout"] } else { ["session/load", "session/set_mode", "authenticate", "logout"] }
+    for name in own { shared.push(name.clone()) }
+    shared
+}
+
+// Returns the response, or nothing when a chat or a sign-in sends it later.
+priv fn hub_request(mut h: EditorHub, mut chats: Vec<EditorChat>, mut models: Vec<std.sys.PipeChild>, mut logins: Vec<std.sys.PipeChild>,
+    id: str, msg: RpcMessage, raw: str) -> str needs { HubSystem } fails { std.sys.IoError } {
+    let params = msg.params
+    if msg.method == "initialize" { return hub_initialize(mut h, mut models, id, params)? }
+    if !h.ready { return rpc_error(id, -32600, "Send initialize first") }
+    h.used = true
+    if !hub_methods(h.link.v2).contains(msg.method) { return rpc_error(id, -32601, "Method not found") }
+    if !params.is_object() && !params.is_null() { return rpc_error(id, -32602, "Expected an object of parameters") }
+    match msg.method {
+        "auth/status" => return rpc_result(id, auth_state(h.o)?)
+        "authenticate" | "auth/login" => return start_login(mut h, mut logins, id, text_or(params, "methodId"))?
+        "logout" | "auth/logout" => return hub_logout(h.o, id)?
+        "session/list" => return session_page(id, params, h.o.ephemeral)?
+        _ => ()
+    }
+    let key = text_or(params, "sessionId")
+    let opens = msg.method == "session/new" || msg.method == "session/load" || msg.method == "session/resume" || msg.method == "session/options"
+    if key.is_empty() && msg.method != "session/new" && msg.method != "session/options" { return rpc_error(id, -32602, "Missing sessionId") }
+    let cwd = ""
+    if opens {
+        let path = text_or(params, "cwd")
+        if !path.starts_with("/") || path.contains("\0") { return rpc_error(id, -32602, "Expected an absolute cwd") }
+        cwd = std.sys.Fs.resolve(path) ?? return rpc_error(id, -32602, "Unknown workspace")
+        if !plugin_dir(cwd) { return rpc_error(id, -32602, "Expected a workspace directory") }
+        if client_servers(params, h.link.v2) is .Err(why) { return rpc_error(id, -32602, why) }
+    }
+    let at = chats.len()
+    for i in 0..chats.len() {
+        if chats[i].gone { continue }
+        if key == chats[i].id { at = i }
+        if key.starts_with("${chats[i].id}.agent-") { return rpc_error(id, -32602, "This session belongs to a subagent. Only session/cancel works on it.") }
+    }
+    if msg.method == "session/new" { at = chats.len() }
+    if at < chats.len() {
+        if opens && cwd != chats[at].cwd { return rpc_error(id, -32602, "This chat belongs to ${chats[at].cwd}") }
+        if msg.method == "session/delete" {
+            if !chats[at].remove.is_empty() { return rpc_error(id, -32600, "This chat is being deleted") }
+            chats[at].remove = id.clone()
+            tell(mut chats[at], r#"{"jsonrpc":"2.0","id":"ben-delete","method":"session/close","params":{}}"#)
+            return ""
+        }
+        chats[at].waiting.push(id.clone())
+        tell(mut chats[at], raw)
+        return ""
+    }
+    let saved = if key.is_empty() { "" } else { find_session(key)? }
+    match msg.method {
+        "session/close" => return rpc_result(id, "{}")
+        "session/delete" => { remove_session(saved)?; return rpc_result(id, "{}") }
+        "session/set_title" => {
+            if saved.is_empty() { return unknown_session(id, key) }
+            let title = session_label(text_or(params, "title"))
+            if title.is_empty() { return rpc_error(id, -32602, "Expected a title") }
+            save_title("$saved/transcript.json", title)?
+            return rpc_result(id, obj([("title", js(title))]))
+        }
+        _ => ()
+    }
+    if !opens || (!key.is_empty() && saved.is_empty()) { return unknown_session(id, key) }
+    if !saved.is_empty() {
+        let project = (saved_info(saved) ?? return unknown_session(id, key)).project
+        if project != cwd { return rpc_error(id, -32602, "This chat belongs to $project") }
+    }
+    if chats.len() >= EDITOR_CHATS { return rpc_error(id, -32603, "Close a chat first. Ben keeps up to $EDITOR_CHATS open.") }
+    h.serial += 1
+    let name = if key.is_empty() { "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}" } else { key }
+    let c = open_chat(h, name, cwd)?
+    c.waiting.push(id.clone())
+    tell(mut c, raw)
+    chats.push_linear(move c)
+    ""
+}
+
+priv fn open_chat(h: EditorHub, id: str, cwd: str) -> EditorChat needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["--acp-session"]
+    cmd.cwd = cwd.clone()
+    let link = h.link.clone()
+    link.serial = h.serial
+    let raw = std.json.encode(EditorJob { options: h.o.clone(), link, id: id.clone() })
+    let child = std.sys.spawn_stdin(cmd)?
+    try { child.write_all("${raw.len()}\n$raw")? } catch { e => { std.sys.PipeChild.abort(move child); fail e } }
+    EditorChat { id: id.clone(), cwd: cwd.clone(), child, lines: RpcLines { serial: h.serial } }
+}
+
+priv fn unanswered(waiting: Vec<str>, line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in waiting { if !line.starts_with("{\"jsonrpc\":\"2.0\",\"id\":$id,\"") { out.push(id.clone()) } }
+    out
+}
+
+// Forward what the chats say. Returns whether any of them said something.
+priv fn hub_relay(mut h: EditorHub, mut chats: Vec<EditorChat>) -> bool needs { HubSystem } fails { std.sys.IoError } {
+    let heard = false
+    let any_gone = false
+    for c in mut chats {
+        let chunk = std.bytes.Bytes.new()
+        let n = c.child.read_within(mut chunk, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
+        }
+        heard = true
+        c.lines.data.push_bytes(chunk.view_of())
+        while rpc_line(mut c.lines, TURN_LIMIT)? is .Some(line) {
+            if line == DESK_CLOSED { c.gone = true; continue }
+            if line.starts_with("{\"jsonrpc\":\"2.0\",\"id\":") {
+                if line.starts_with("{\"jsonrpc\":\"2.0\",\"id\":\"ben-delete\"") { continue }
+                c.waiting = unanswered(c.waiting.clone(), line)
+            }
+            editor_send(line)?
+        }
+        if n == 0 { c.gone = true }
+        if c.gone { any_gone = true }
+    }
+    if !any_gone { return heard }
+    // Answer only once the process is gone, so a deleted chat stays deleted.
+    let kept = Vec.new_linear<EditorChat>()
+    let ended = Vec.new_linear<EditorChat>()
+    let replies: Vec<str> = []
+    let removed: Vec<(str, str)> = []
+    let old = std.mem.replace(mut chats, Vec.new_linear<EditorChat>())
+    for c in move old {
+        if !c.gone { kept.push_linear(move c); continue }
+        for id in c.waiting { replies.push(rpc_error(id, -32603, "The chat ended unexpectedly")) }
+        if !c.remove.is_empty() { removed.push((c.remove.clone(), c.id.clone())) }
+        ended.push_linear(move c)
+    }
+    close_chats(std.mem.replace(mut chats, move kept))
+    close_chats(move ended)
+    for (id, key) in removed {
+        let failed = false
+        try { remove_session(find_session(key)?)? } catch { std.sys.IoError { .. } => { failed = true } }
+        replies.push(if failed { rpc_error(id, -32603, "Could not delete this chat") } else { rpc_result(id, "{}") })
+    }
+    for line in replies { editor_send(line)? }
+    true
+}
+
+priv fn remove_session(dir: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    // Only ever a chat below Ben's own directory.
+    if dir.is_empty() || !dir.starts_with("${home()}/sessions/") || !session_id_ok(std.path.file_name(dir) ?? "") { return }
+    std.sys.Fs.remove_tree(dir)?
+}
+
+priv fn has(params: std.json.Value, group: str, name: str) -> bool {
+    let v = given(given(params, group) ?? return false, name) ?? return false
+    v != (std.json.Value.Bool { value: false })
+}
+
+priv fn hub_initialize(mut h: EditorHub, mut models: Vec<std.sys.PipeChild>, id: str, params: std.json.Value) -> str
+    needs { HubSystem } fails { std.sys.IoError } {
+    if h.used { return rpc_error(id, -32600, "Already initialized") }
+    let asked = (given(params, "protocolVersion") ?? return rpc_error(id, -32602, "Missing protocolVersion")).as_i64() ?? return rpc_error(id, -32602, "Expected a protocolVersion number")
+    if asked < 0 || asked > 65535 { return rpc_error(id, -32602, "Expected a protocolVersion number") }
+    if asked == 0 { return rpc_problem(id, -32022, "Ben speaks ACP 1 and 2", obj([("requested", "$asked"), ("supported", "[1,2]")])) }
+    h.link.v2 = asked >= 2
+    let group = if h.link.v2 { "capabilities" } else { "clientCapabilities" }
+    if h.link.v2 && text_or(given(params, "info") ?? .Null, "name").is_empty() { return rpc_error(id, -32602, "Missing client info") }
+    let can = given(params, group) ?? .Null
+    h.terminal = has(can, "auth", "terminal")
+    h.link.subagents = h.link.v2 || given(can, "subagents").is_some()
+    h.link.notices = has(can, "session", "notices")
+    h.link.compaction = has(can, "session", "compaction")
+    h.ready = true
+    if h.o.demo || !h.o.base.is_empty() { h.link.models_known = true }
+    else if models.len() == 0 && !h.link.models_known { models.push_linear(start_turn(h.o, "", Session {}, "", .Models)?) }
+    let info = obj([("name", js("ben")), ("title", js("Ben")), ("version", js(VERSION))])
+    let extra = obj([("com.github.walm.ben/stats", "true")])
+    let override = obj([("mode", obj([("override", "{}")]))])
+    let methods = login_methods(h.link.v2, h.terminal)
+    if h.link.v2 {
+        let session = obj([("prompt", r#"{"image":{},"embeddedContext":{}}"#), ("delete", "{}"), ("systemPrompt", override), ("options", "{}"), ("title", "{}"), ("mcp", r#"{"stdio":{},"http":{}}"#)])
+        return rpc_result(id, obj([("protocolVersion", "2"), ("info", info), ("capabilities", obj([("session", session), ("auth", r#"{"status":{}}"#), ("_meta", extra)])), ("authMethods", methods)]))
+    }
+    let session = obj([("list", "{}"), ("delete", "{}"), ("systemPrompt", override), ("options", "{}"), ("title", "{}"), ("resume", "{}"), ("close", "{}")])
+    rpc_result(id, obj([("protocolVersion", "1"), ("agentInfo", info), ("agentCapabilities", obj([("loadSession", "true"),
+        ("promptCapabilities", r#"{"image":true,"audio":false,"embeddedContext":true}"#), ("mcpCapabilities", r#"{"http":true,"sse":false}"#), ("sessionCapabilities", session), ("auth", r#"{"status":{},"logout":{}}"#), ("_meta", extra)])),
+        ("authMethods", methods)]))
+}
+
+priv fn hub_models(mut h: EditorHub, mut chats: Vec<EditorChat>, mut models: Vec<std.sys.PipeChild>, mut lines: RpcLines) needs { HubSystem } fails { std.sys.IoError } {
+    let over = false
+    for c in mut models {
+        let n = c.read_within(mut lines.data, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
+        }
+        over = n == 0
+        while rpc_line(mut lines, TURN_LIMIT)? is .Some(line) {
+            let e = std.json.decode<Event>(line) ?? continue
+            if e.kind != "finish" { continue }
+            over = true
+            let r = std.json.decode<TurnResult>(e.content) ?? continue
+            if !r.outcome.ok { continue }
+            h.link.models = std.json.decode<Vec<str>>(r.outcome.content) ?? []
+            h.link.models_known = true
+            let note = "{\"jsonrpc\":\"2.0\",\"method\":\"ben/models\",\"params\":${std.json.encode(h.link.models)}}"
+            for chat in mut chats { tell(mut chat, note) }
+        }
+    }
+    if over {
+        let old = std.mem.replace(mut models, Vec.new_linear<std.sys.PipeChild>())
+        for c in move old { std.sys.PipeChild.abort(move c) }
+        lines = RpcLines {}
+    }
 }

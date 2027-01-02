@@ -1,0 +1,88 @@
+namespace ben
+
+// Browser sign-in works without a terminal. Keys must be typed into one.
+priv fn login_methods(v2: bool, terminal: bool) -> str {
+    let out: Vec<str> = []
+    let id = if v2 { "methodId" } else { "id" }
+    for (name, title, about) in [("chatgpt", "ChatGPT", "Use a ChatGPT plan. Opens your browser."), ("grok", "Grok", "Use SuperGrok or X Premium. Opens your browser.")] {
+        out.push(obj([("type", if v2 { js("agent") } else { "" }), (id.clone(), js(name)), ("name", js(title)), ("description", js(about))]))
+    }
+    if terminal {
+        for name in key_providers() {
+            out.push(obj([("type", js("terminal")), (id.clone(), js("$name-key")), ("name", js("$name API key")), ("description", js("Enter a key in a terminal.")), ("args", "[\"login\",${js(name)}]")]))
+        }
+    }
+    list_of(out)
+}
+
+// Every account and key Ben has, without the secrets.
+priv fn auth_state(o: Options) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Vec<str> = []
+    if !home().is_empty() {
+        let data = credentials()?
+        for i in 0..data.accounts.len() {
+            let a = data.accounts[i]
+            if a.access_token.is_empty() { continue }
+            rows.push(obj([("label", js("ChatGPT")), ("active", if o.provider == "chatgpt" && i + 1 == (if o.account > 0 { o.account } else { data.active }) { "true" } else { "false" }), ("email", if a.email.is_empty() { "" } else { js(a.email) })]))
+        }
+        if data.grok.is_some() { rows.push(obj([("label", js("Grok")), ("active", if o.provider == "grok" { "true" } else { "false" })])) }
+        for name in key_providers() {
+            if !provider_key(Options { provider: name.clone() })?.is_empty() { rows.push(obj([("label", js("$name API key")), ("active", if o.provider == name { "true" } else { "false" })])) }
+        }
+    }
+    let state = if o.demo || !o.base.is_empty() || custom_provider(o).is_some() { "not_required" } else if provider_gap(o)?.is_empty() { "authenticated" } else { "unauthenticated" }
+    obj([("state", js(state)), ("accounts", list_of(rows))])
+}
+
+// The sign-in runs as `ben login` does, in a process the client can cancel.
+priv fn start_login(mut h: EditorHub, mut logins: Vec<std.sys.PipeChild>, id: str, name: str) -> str needs { HubSystem } fails { std.sys.IoError } {
+    if name != "chatgpt" && name != "grok" { return rpc_error(id, -32602, "Unknown sign-in method") }
+    if !h.login.is_empty() { return rpc_error(id, -32600, "Another sign-in is waiting") }
+    if h.o.demo { return rpc_error(id, -32602, "Sign-in is disabled in demo mode") }
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = if h.o.clean { ["login", name.clone(), "--no-config"] } else { ["login", name.clone()] }
+    logins.push_linear(std.sys.spawn_stdin(cmd)?)
+    h.login = id.clone()
+    h.signing = name.clone()
+    ""
+}
+
+priv fn hub_login(mut h: EditorHub, mut logins: Vec<std.sys.PipeChild>) needs { HubSystem } fails { std.sys.IoError } {
+    for c in mut logins {
+        let sink = std.bytes.Bytes.new()
+        let n = c.read_within(mut sink, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return
+            std.sys.IoError { .. } => 0
+        }
+        if n > 0 { return }
+    }
+    let done: Option<std.sys.Output> = .None
+    let old = std.mem.replace(mut logins, Vec.new_linear<std.sys.PipeChild>())
+    for c in move old { done = try std.sys.PipeChild.close(move c) }
+    if done is .Some(out) {
+        let id = std.mem.replace(mut h.login, "")
+        if out.status != std.sys.Exit.Code(0) {
+            editor_send(rpc_error(id, -32000, visible(clipped(out.stderr.trim(), 600))))?
+            return
+        }
+        // New chats start with the account the user just chose.
+        h.o.provider = h.signing.clone()
+        h.o.account = 0
+        h.o.model = ""
+        let _ = parse_options(mut h.o, [])
+        resolve_model(mut h.o) ?? ()
+        editor_send(rpc_result(id, "{}"))?
+        editor_send("{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":${auth_state(h.o)?}}")?
+    }
+}
+
+// Signs out of the provider in use and leaves the others alone.
+priv fn hub_logout(o: Options, id: str) -> str needs { HubSystem, std.sys.Tty } fails { std.sys.IoError } {
+    if o.demo { return rpc_result(id, "{}") }
+    let result = if o.provider == "grok" { grok_logout()? } else if o.provider == "chatgpt" { sign_out(o)? } else { key_login(o.provider, true)? }
+    if !result.ok && !result.content.starts_with("Not signed in") && !result.content.starts_with("No such") && !result.content.starts_with("Signed out") {
+        return rpc_error(id, -32603, visible(result.content))
+    }
+    editor_send("{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":${auth_state(o)?}}")?
+    rpc_result(id, "{}")
+}

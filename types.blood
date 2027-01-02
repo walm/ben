@@ -33,6 +33,11 @@ pub struct Message {
     content: str,
     // Local transcript metadata, excluded from provider requests.
     @std.Json(omit_empty)
+    id: str = "",
+    // Lets an editor repeat a prompt after a lost connection without sending it twice.
+    @std.Json(omit_empty)
+    key: str = "",
+    @std.Json(omit_empty)
     timestamp: Option<u64> = .None,
     @std.Json(omit_empty)
     elapsed_ms: Option<u64> = .None,
@@ -51,6 +56,7 @@ pub struct Message {
     response_items: Vec<std.json.Value> = [],
 }
 
+@derive(std.Json)
 pub struct Tool {
     name: str,
     description: str,

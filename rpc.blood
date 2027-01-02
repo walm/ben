@@ -6,6 +6,8 @@ priv struct RpcLines {
     data: std.bytes.Bytes = std.bytes.Bytes.new(),
     pos: u64 = 0,
     start: u64 = 0,
+    // Names the sender in messages that need an answer.
+    serial: u64 = 0,
 }
 
 priv fn rpc_line(mut lines: RpcLines, limit: u64, keep_empty: bool = false) -> Option<str> fails { std.sys.IoError } {
@@ -21,7 +23,7 @@ priv fn rpc_line(mut lines: RpcLines, limit: u64, keep_empty: bool = false) -> O
     if lines.start > 0 {
         let tail = std.bytes.Bytes.new()
         tail.push_bytes(lines.data.view_of()[lines.start..])
-        lines = RpcLines { data: tail }
+        lines = RpcLines { data: tail, serial: lines.serial }
     }
     .None
 }

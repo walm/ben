@@ -1,0 +1,402 @@
+namespace ben
+
+// One chat of an ACP client. Each runs in its own process, in the chat's own
+// directory, so file tools, trust, hooks and undo work as in the terminal and
+// several chats can work at once. `ben acp` passes messages both ways.
+@derive(std.Json)
+priv struct EditorJob { options: Options, link: EditorLink, id: str }
+
+bundle DeskSystem = {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks
+}
+
+// A prompt waits here until the running one can take it.
+priv struct HeldPrompt {
+    // Requests to answer. A repeated prompt adds another.
+    asks: Vec<str>,
+    text: str = "",
+    images: Vec<Attachment> = [],
+    id: str = "",
+    key: str = "",
+    blocks: str = "",
+}
+
+priv struct Desk {
+    o: Options,
+    link: EditorLink,
+    key: str,
+    cwd: str = "",
+    // Started with --read-only, so the client cannot leave that mode.
+    locked: bool = false,
+    ready: bool = false,
+    title: str = "",
+    session: Session = Session {},
+    edits: EditHistory = EditHistory {},
+    side: Sidebar = Sidebar {},
+    seen: Vec<SeenTask> = [],
+    held: Vec<HeldPrompt> = [],
+    // Prompts the client named, so a repeated one is not sent twice.
+    keys: Vec<(str, str)> = [],
+    meter: str = "",
+    live: bool = false,
+    turn: DeskTurn = DeskTurn {},
+    requests: u64 = 0,
+    servers: Vec<DeskServer> = [],
+    server_serial: u64 = 0,
+    remote: RemoteCall = RemoteCall {},
+    // Until when a prompt waits for servers that are starting.
+    patience: u64 = 0,
+    // Once a chat has had background work every state lists it.
+    background: bool = false,
+    closing: str = "",
+}
+
+priv const DESK_CLOSED: str = "{\"ben\":\"closed\"}"
+
+priv fn editor_feed(inbox: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let lines = RpcLines {}
+    loop {
+        while (rpc_line(mut lines, EDITOR_LINE) catch { std.sys.IoError { .. } => { std.sync.Channel.close(inbox); return } }) is .Some(raw) {
+            let _ = inbox.send(raw.clone())
+        }
+        let n = std.sys.Stdio.read_in_max(mut lines.data, 65_536) ?? 0
+        if n == 0 { std.sync.Channel.close(inbox); return }
+    }
+}
+
+priv fn editor_session() -> u8 needs { DeskSystem } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { return 1 }
+    let raw = read_turn_frame()?
+    let job = std.json.decode_bytes<EditorJob>(raw.view_of()) ?? return 1
+    let inbox = std.sync.Channel.unbounded<str>()
+    defer { let _ = std.sync.Channel.into_vec(move inbox) }
+    let bg = open_background()
+    defer close_background(move bg)
+    scope {
+        let feed = fork { editor_feed(inbox) }
+        let work = fork { collect_background(bg) }
+        defer {
+            std.sync.Channel.close(bg.requests)
+            std.tasks.Task.join_ok(move work)
+            std.tasks.Task.join_ok(move feed)
+        }
+        desk_loop(job, inbox, bg) catch {
+            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("ben acp · $path · ${kind.message()}")
+        }
+        editor_send(DESK_CLOSED) ?? ()
+    }
+    0
+}
+
+priv fn desk_loop(job: EditorJob, inbox: std.sync.Channel<str>, bg: Background) needs { DeskSystem } fails { std.sys.IoError } {
+    let d = Desk { o: job.options.clone(), link: job.link.clone(), key: job.id.clone(), locked: job.options.read_only }
+    // At most one turn. A list lets it come and go while we keep the loop.
+    let child = Vec.new_linear<std.sys.PipeChild>()
+    defer { for c in move child { std.sys.PipeChild.abort(move c) } }
+    let links = Vec.new_linear<ServerLink>()
+    defer close_servers(move links)
+    let lines = RpcLines {}
+    let eof = false
+    loop {
+        let wait: u64 = if !d.live && servers_starting(d) { 15_000_000 } else if d.live || !d.held.is_empty() || has_notification(d.side) { 0 } else if active_background(d.side) > 0 { 25_000_000 } else { 5_000_000_000 }
+        // Bound a burst of input so a busy client cannot starve the model.
+        for n in 0..32 {
+            if eof { break }
+            match move inbox.recv_timeout(if n == 0 { wait } else { 0 }) {
+                .Ok(raw) => desk_message(mut d, bg, mut child, raw)?
+                .Err(.Closed) => { eof = true; desk_cancel(mut d, mut child)? }
+                .Err(.Timeout) => break
+            }
+        }
+        if d.live { desk_read(mut d, bg, mut child, mut lines)? }
+        desk_tasks(mut d, bg)?
+        desk_servers(mut d, mut links, mut child)?
+        if d.live { continue }
+        if !d.closing.is_empty() || eof {
+            desk_end(mut d)?
+            return
+        }
+        if d.ready { desk_next(mut d, bg, mut child, mut lines)? }
+    }
+}
+
+priv fn desk_note(d: Desk, kind: str, fields: Vec<(str, str)>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    editor_send(editor_note(d.key, kind, fields))?
+}
+
+// Something worth telling the user that is not part of the conversation.
+priv fn desk_notice(d: Desk, severity: str, title: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if title.is_empty() || !(d.link.v2 || d.link.notices) { return }
+    desk_note(d, "notice", [("severity", js(severity)), ("title", js(visible(title)))])?
+}
+
+priv fn desk_state(d: Desk, state: str, stop: str = "", error: str = "") needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !d.link.v2 { return }
+    let work: Vec<str> = []
+    for t in d.side.recent {
+        if t.id == 0 || !t.status.is_empty() { continue }
+        work.push(if t.group > 0 { obj([("type", js("subagent")), ("sessionId", js(child_key(d, t.id)))]) }
+            else { obj([("type", js("terminal")), ("terminalId", js(task_terminal(t.id)))]) })
+    }
+    desk_note(d, "state_update", [("state", js(state)), ("stopReason", if stop.is_empty() { "" } else { js(stop) }), ("error", error.clone()),
+        ("background", if d.background { list_of(work) } else { "" })])?
+}
+
+// A size of 0 means Ben does not know this model's limit.
+priv fn desk_usage(mut d: Desk, m: SessionMeter) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let now = std.json.encode(m)
+    if now == d.meter { return }
+    d.meter = move now
+    desk_note(d, "usage_update", [("used", "${m.used}"), ("size", if m.size == 0 && d.link.v2 { "" } else { "${m.size}" }), ("cost", if m.cost > 0 { money_json(m.cost) } else { "" })])?
+}
+
+priv fn desk_info(d: Desk) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    desk_note(d, "session_info_update", [("title", if d.title.is_empty() { "null" } else { js(d.title) }),
+        ("updatedAt", js(std.time.format_rfc3339(std.sys.Clock.wall())))])?
+}
+
+priv fn desk_settings(d: Desk) -> Vec<(str, str)> {
+    [("modes", if d.link.v2 { "" } else { modes_json(d.o, d.locked) }), ("configOptions", options_json(d.o, d.link, d.locked))]
+}
+
+priv fn desk_message(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, raw: str) needs { DeskSystem } fails { std.sys.IoError } {
+    let msg = std.json.decode<RpcMessage>(raw) ?? return
+    let id = std.json.encode(msg.id)
+    let params = msg.params
+    if msg.method.is_empty() { return desk_answer(mut d, bg, mut child, id, msg)? }
+    if msg.method == "$$/cancel_request" { return desk_forget(mut d, mut child, std.json.encode(given(params, "requestId") ?? return))? }
+    if msg.method == "ben/models" {
+        d.link.models = std.json.decode<Vec<str>>(std.json.encode(params)) ?? []
+        d.link.models_known = true
+        if d.ready { desk_note(d, "config_option_update", [("configOptions", options_json(d.o, d.link, d.locked))])? }
+        return
+    }
+    if msg.method == "session/cancel" {
+        let target = text_or(params, "sessionId")
+        if target == d.key { desk_cancel(mut d, mut child)? } else { stop_child(d, bg, target) }
+        return
+    }
+    if msg.method == "session/options" {
+        let o = d.o.clone()
+        if !d.ready { let _ = desk_enter(mut d)?; o = d.o.clone() }
+        let fields = desk_settings(d)
+        if d.link.v2 { fields.push(("availableCommands", commands_json(o, d.link))) }
+        editor_send(rpc_result(id, obj(fields)))?
+        if !d.ready { d.closing = "null" }
+        return
+    }
+    if msg.method == "session/new" || msg.method == "session/load" || msg.method == "session/resume" {
+        let refused = desk_open(mut d, msg.method, id, params)?
+        if refused.is_empty() { return }
+        editor_send(refused)?
+        if !d.ready { d.closing = "null" }
+        return
+    }
+    if !d.ready { return editor_send(unknown_session(id, d.key))? }
+    match msg.method {
+        "session/prompt" => desk_prompt(mut d, id, params)?
+        "session/close" => {
+            d.closing = id.clone()
+            desk_cancel(mut d, mut child)?
+        }
+        "session/set_title" => {
+            let title = session_label(text_or(params, "title"))
+            if title.is_empty() { return editor_send(rpc_error(id, -32602, "Expected a title"))? }
+            save_title(d.session.path, title)?
+            d.title = move title
+            desk_info(d)?
+            editor_send(rpc_result(id, obj([("title", js(d.title))])))?
+        }
+        "session/set_mode" | "session/set_config_option" => {
+            let name = if msg.method == "session/set_mode" { "mode" } else { text_or(params, "configId") }
+            let value = if msg.method == "session/set_mode" { text_or(params, "modeId") } else { text_or(params, "value") }
+            let before = mode_id(d.o)
+            let settings = options_json(d.o, d.link, d.locked)
+            let refused = apply_option(mut d.o, d.link, d.locked, name, value)?
+            if !refused.is_empty() { return editor_send(rpc_error(id, -32602, refused))? }
+            apply_window(mut d.session.metrics, d.o)
+            let all: Vec<(str, str)> = [("configOptions", options_json(d.o, d.link, d.locked))]
+            if all[0].1 != settings { desk_note(d, "config_option_update", all)? }
+            if !d.link.v2 && before != mode_id(d.o) { desk_note(d, "current_mode_update", [("currentModeId", js(mode_id(d.o)))])? }
+            editor_send(rpc_result(id, if msg.method == "session/set_mode" { "{}" } else { obj(all) }))?
+        }
+        "terminal/cancel" => {
+            for t in d.side.recent {
+                if t.id > 0 && t.group == 0 && t.status.is_empty() && task_terminal(t.id) == text_or(params, "terminalId") {
+                    let _ = send_request(bg, .Stop { id: t.id })
+                    return editor_send(rpc_result(id, "{}"))?
+                }
+            }
+            editor_send(rpc_error(id, -32602, "This terminal cannot be stopped"))?
+        }
+        "tool_call/cancel" => editor_send(rpc_error(id, -32602, "This tool call cannot be stopped on its own"))?
+        "_ben/stats" => editor_send(rpc_result(id, desk_stats(d)))?
+        _ => editor_send(rpc_error(id, -32601, "Method not found"))?
+    }
+}
+
+priv fn desk_stats(d: Desk) -> str {
+    let l = d.session.ledger
+    let rows: Vec<str> = []
+    for r in l.rows {
+        rows.push(obj([("prompt", "${r.turn}"), ("agent", js(r.agent)), ("model", js("${r.provider}:${r.model}")), ("usage", std.json.encode(r.usage)),
+            ("tokensPerSecond", "${speed_of(r.timed_ms, r.timed_output)}")]))
+    }
+    let prompts: Vec<str> = []
+    for n in l.notes { prompts.push(obj([("prompt", "${n.turn}"), ("label", js(n.label)), ("ms", "${n.ms}")])) }
+    obj([("usage", std.json.encode(d.session.totals)), ("contextUsed", "${d.session.metrics.context}"), ("contextSize", "${active_window(d.o)}"),
+        ("workedMs", "${l.real_ms()}"), ("tools", "${l.tools}"), ("failedTools", "${l.failed}"), ("files", std.json.encode(l.files)),
+        ("rows", list_of(rows)), ("prompts", list_of(prompts))])
+}
+
+// Trust and hooks follow the directory. Permissions from the command line
+// only hold where the user started Ben.
+priv fn desk_enter(mut d: Desk) -> str needs { DeskSystem } fails { std.sys.IoError } {
+    d.cwd = std.sys.Fs.resolve(".")?
+    d.o.scope = HookScope { source: "acp" }
+    if d.cwd != d.link.launch {
+        d.o.trust = false
+        d.o.mode = .Ask
+    }
+    if !d.o.clean && !d.o.trust { d.o.trust = trusted_here(home())? }
+    let notice = load_hooks(mut d.o)
+    d.o.scope.source = "acp"
+    notice
+}
+
+// Returns an error response, or nothing when the chat is open.
+priv fn desk_open(mut d: Desk, method: str, id: str, params: std.json.Value) -> str needs { DeskSystem } fails { std.sys.IoError } {
+    let first = !d.ready
+    let fresh = method == "session/new"
+    let notice = if first { desk_enter(mut d)? } else { "" }
+    if !d.o.scope.problem.is_empty() { return rpc_error(id, -32603, d.o.scope.problem) }
+    let next = d.o.clone()
+    let bad = system_prompt(mut next, params)
+    if bad.is_empty() { bad = initial_options(mut next, d.link, d.locked, params)? }
+    let from = given(params, "replayFrom")
+    if bad.is_empty() && from is .Some(v) && text_or(v, "type") != "start" { bad = "Ben can only replay a chat from its start" }
+    if !bad.is_empty() { return rpc_error(id, -32602, bad) }
+    if first && !d.o.ephemeral {
+        if fresh { d.session = Session { path: "${root_dir()?}/${d.key}/transcript.json", project: d.cwd.clone() } }
+        else {
+            let saved = next.clone()
+            saved.resume = d.key.clone()
+            d.session = open_session(saved) catch {
+                std.sys.IoError { kind: .NotFound, .. } => return unknown_session(id, d.key)
+                e => fail e
+            }
+            let error = refresh(mut d.session)?
+            if !error.is_empty() { return rpc_error(id, -32603, error) }
+            d.title = session_title(std.path.parent(d.session.path) ?? "")
+            for m in d.session.messages { if !m.key.is_empty() { d.keys.push((m.key.clone(), m.id.clone())) } }
+        }
+    }
+    d.o = move next
+    d.ready = true
+    apply_window(mut d.session.metrics, d.o)
+    if !fresh {
+        if method == "session/load" || from.is_some() { desk_replay(d)? }
+        if d.link.v2 {
+            desk_standing(mut d)?
+            desk_state(d, if !d.live { "idle" } else if d.turn.ask.is_empty() { "running" } else { "requires_action" })?
+        }
+        desk_info(d)?
+        if d.session.metrics.context > 0 || d.session.totals.cost > 0 { d.meter = ""; let meter = desk_meter(d); desk_usage(mut d, meter)? }
+    }
+    let fields = desk_settings(d)
+    if fresh { fields.push(("sessionId", js(d.key))) }
+    if d.link.v2 { fields.push(("availableCommands", commands_json(d.o, d.link))) }
+    editor_send(rpc_result(id, obj(fields)))?
+    let wanted: Vec<EditorServer> = match client_servers(params, d.link.v2) { .Ok(list) => list, .Err(_) => [] }
+    desk_wants(mut d, wanted)?
+    if !d.link.v2 { desk_note(d, "available_commands_update", [("availableCommands", commands_json(d.o, d.link))])? }
+    if first {
+        desk_notice(d, "warning", notice)?
+        for note in session_hooks(mut d.o, d.session, "session_start", if fresh { "new" } else { "resume" }) { desk_notice(d, "info", note)? }
+    }
+    ""
+}
+
+priv fn desk_meter(d: Desk) -> SessionMeter {
+    SessionMeter { used: d.session.metrics.context, size: active_window(d.o), cost: d.session.totals.cost }
+}
+
+priv fn desk_end(mut d: Desk) needs { DeskSystem } fails { std.sys.IoError } {
+    desk_drop(mut d)?
+    desk_stop_tasks(mut d)?
+    if d.ready { for note in session_hooks(mut d.o, d.session, "session_end", "done") { desk_notice(d, "info", note)? } }
+    if !d.closing.is_empty() && d.closing != "null" { editor_send(rpc_result(d.closing, "{}"))? }
+}
+
+// Why a request would fail before it is sent, when an account or key is missing.
+priv fn provider_gap(o: Options) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if o.demo || !o.base.is_empty() || custom_provider(o).is_some() { return "" }
+    let need = agent_setup(o, Agent { name: "", model: "${o.provider}:" })?
+    if need.is_empty() { "" } else { "${provider_label(o.provider)} is not set up. Sign in, or $need in a terminal." }
+}
+
+priv fn too_long(text: str, most: u64) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1; if n > most { return true } }
+    false
+}
+
+priv fn desk_prompt(mut d: Desk, id: str, params: std.json.Value) needs { DeskSystem } fails { std.sys.IoError } {
+    let blocks = given(params, "prompt") ?? .Null
+    let p = editor_prompt(blocks, d.cwd)
+    let key = text_or(params, "idempotencyKey")
+    if given(params, "idempotencyKey").is_some() && (key.is_empty() || too_long(key, 255)) { p.problem = "Expected an idempotency key of 1 to 255 characters" }
+    if !p.problem.is_empty() { return editor_send(rpc_error(id, -32602, p.problem))? }
+    if !key.is_empty() && d.link.v2 {
+        for (known, message) in d.keys { if known == key { return editor_send(rpc_result(id, obj([("messageId", js(message))])))? } }
+        for i in 0..d.held.len() { if d.held[i].key == key { d.held[i].asks.push(id.clone()); return } }
+        if d.live && d.turn.prompt.key == key { d.turn.prompt.asks.push(id.clone()); return }
+    }
+    if !d.closing.is_empty() { return editor_send(rpc_error(id, -32800, "The chat is closing"))? }
+    revive_servers(mut d)
+    if d.held.len() >= 64 { return editor_send(rpc_error(id, -32603, "Too many prompts are waiting"))? }
+    d.held.push(HeldPrompt { asks: [id.clone()], text: p.text, images: p.images, id: "m${random_text()?[..16]}", key, blocks: std.json.encode(blocks) })
+}
+
+// The client gave up on one request. Only a prompt can be waiting here.
+priv fn desk_forget(mut d: Desk, mut child: Vec<std.sys.PipeChild>, id: str) needs { DeskSystem } fails { std.sys.IoError } {
+    for i in 0..d.held.len() {
+        if !d.held[i].asks.contains(id) { continue }
+        d.held[i].asks = without(d.held[i].asks, id)
+        if d.held[i].asks.is_empty() { let _ = d.held.try_remove(i) }
+        return editor_send(rpc_error(id, -32800, "Cancelled"))?
+    }
+    if d.live && d.turn.prompt.asks.contains(id) { desk_stop(mut d, mut child)? }
+}
+
+priv fn without(items: Vec<str>, gone: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { if item != gone { out.push(item.clone()) } }
+    out
+}
+
+priv fn desk_drop(mut d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for p in std.mem.replace(mut d.held, []) {
+        for id in p.asks { editor_send(if d.link.v2 { rpc_error(id, -32800, "Cancelled") } else { rpc_result(id, r#"{"stopReason":"cancelled"}"#) })? }
+    }
+}
+
+priv fn desk_cancel(mut d: Desk, mut child: Vec<std.sys.PipeChild>) needs { DeskSystem } fails { std.sys.IoError } {
+    desk_drop(mut d)?
+    desk_stop(mut d, mut child)?
+}
+
+priv fn desk_stop(mut d: Desk, mut child: Vec<std.sys.PipeChild>) needs { DeskSystem } fails { std.sys.IoError } {
+    if !d.live || d.turn.stopping { return }
+    d.turn.stopping = true
+    d.turn.since = wall_ms()
+    desk_withdraw(mut d)?
+    for c in mut child { c.close_stdin() }
+}
+
+// Take back an open question. In v1 the client does this by itself.
+priv fn desk_withdraw(mut d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if d.turn.ask.is_empty() { return }
+    if d.link.v2 { editor_send("{\"jsonrpc\":\"2.0\",\"method\":\"$$/cancel_request\",\"params\":{\"requestId\":${d.turn.ask}}}")? }
+    d.turn.ask = ""
+}

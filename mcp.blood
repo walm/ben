@@ -108,9 +108,9 @@ priv fn mcp_request(id: u64, method: str, params: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${std.json.encode(method)},\"params\":$params}"
 }
 
-priv fn mcp_init() -> str {
-    mcp_request(1, "initialize", "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ben\",\"version\":\"$VERSION\"}}")
-}
+priv fn mcp_hello() -> str { "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ben\",\"version\":\"$VERSION\"}}" }
+
+priv fn mcp_init() -> str { mcp_request(1, "initialize", mcp_hello()) }
 
 priv fn mcp_version(result: Outcome) -> Outcome {
     if !result.ok { return result.clone() }

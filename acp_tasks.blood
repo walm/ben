@@ -1,0 +1,148 @@
+namespace ben
+
+// What the client already knows about a background task.
+priv struct SeenTask { id: u64, output: str = "", done: bool = false }
+
+priv fn child_key(d: Desk, id: u64) -> str { "${d.key}.agent-$id" }
+
+priv fn task_terminal(id: u64) -> str { "background-$id" }
+
+priv fn child_note(d: Desk, id: u64, kind: str, fields: Vec<(str, str)>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    editor_send(editor_note(child_key(d, id), kind, fields))?
+}
+
+priv fn stop_child(d: Desk, bg: Background, key: str) needs { std.sys.Process } {
+    for t in d.side.recent {
+        if t.group > 0 && t.status.is_empty() && child_key(d, t.id) == key { let _ = send_request(bg, .Stop { id: t.id }) }
+    }
+}
+
+priv fn agent_state(t: TaskPreview) -> str {
+    if t.status.is_empty() { return obj([("state", js("running"))]) }
+    if t.status == "Stopped" { return obj([("state", js("idle")), ("stopReason", js("cancelled"))]) }
+    if !t.failed { return obj([("state", js("idle")), ("stopReason", js("end_turn"))]) }
+    obj([("state", js("idle")), ("stopReason", js("error")), ("error", obj([("code", "-32603"), ("message", js(t.status))]))])
+}
+
+priv fn agent_announce(d: Desk, t: TaskPreview) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let can = if t.status.is_empty() { obj([("cancel", "{}")]) } else { "{}" }
+    desk_note(d, "subagent_update", [("sessionId", js(child_key(d, t.id))), ("title", js(agent_task(t))), ("description", js(t.who)),
+        ("capabilities", can), ("state", agent_state(t)), ("cwd", js(if t.path.is_empty() { d.cwd } else { t.path }))])?
+}
+
+// Report new, changed and finished background work. A subagent is a session
+// of its own. A background command is a terminal.
+priv fn desk_tasks(mut d: Desk, bg: Background) needs { DeskSystem } fails { std.sys.IoError } {
+    let before = active_background(d.side)
+    let _ = refresh_background(bg, mut d.side)
+    let changed = false
+    for i in 0..d.side.recent.len() {
+        let t = TaskPreview { title: d.side.recent[i].title.clone(), status: d.side.recent[i].status.clone(), failed: d.side.recent[i].failed,
+            output: d.side.recent[i].output.clone(), id: d.side.recent[i].id, group: d.side.recent[i].group, who: d.side.recent[i].who.clone(),
+            asked: d.side.recent[i].asked.clone(), path: d.side.recent[i].path.clone() }
+        if t.id == 0 { continue }
+        let at = d.seen.len()
+        for j in 0..d.seen.len() { if d.seen[j].id == t.id { at = j; break } }
+        if at == d.seen.len() {
+            d.seen.push(SeenTask { id: t.id })
+            d.background = true
+            changed = true
+            if t.group > 0 { desk_hire(d, t)? }
+            else {
+                desk_note(d, "terminal_update", [("terminalId", js(task_terminal(t.id))), ("command", js(task_command(t.title))), ("cwd", js(d.cwd)),
+                    ("capabilities", obj([("cancel", "{}")]))])?
+            }
+        }
+        if d.seen[at].done { continue }
+        if t.output != d.seen[at].output {
+            if t.group == 0 {
+                desk_note(d, "terminal_update", [("terminalId", js(task_terminal(t.id))), ("output", obj([("data", js(std.enc.base64_str(std.bytes.of_str(t.output), .Standard)))]))])?
+            } else if t.status.is_empty() && t.output.starts_with(d.seen[at].output) {
+                let more = t.output[d.seen[at].output.len()..].clone()
+                child_note(d, t.id, "agent_thought_chunk", [("messageId", js("log")), ("content", text_block(more))])?
+            }
+            d.seen[at].output = t.output.clone()
+        }
+        if t.status.is_empty() { continue }
+        d.seen[at].done = true
+        changed = true
+        if t.group == 0 {
+            desk_note(d, "terminal_update", [("terminalId", js(task_terminal(t.id))), ("exitStatus", exit_json(t.status)), ("capabilities", "null")])?
+            continue
+        }
+        if d.side.recent[i].reply is .Some(r) {
+            child_note(d, t.id, "agent_message_chunk", [("messageId", js("report")), ("content", text_block(r.content))])?
+        }
+        if d.link.v2 { child_note(d, t.id, "state_update", agent_state_fields(t))? }
+        agent_announce(d, t)?
+    }
+    if changed || before != active_background(d.side) {
+        desk_state(d, if !d.live { "idle" } else if d.turn.ask.is_empty() { "running" } else { "requires_action" })?
+    }
+}
+
+priv fn agent_state_fields(t: TaskPreview) -> Vec<(str, str)> {
+    let v = std.json.Value.parse(agent_state(t)) ?? return []
+    let out: Vec<(str, str)> = []
+    for key in ["state", "stopReason", "error"] { if given(v, key) is .Some(item) { out.push((key.clone(), item.encode())) } }
+    out
+}
+
+priv fn desk_hire(d: Desk, t: TaskPreview) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    agent_announce(d, t)?
+    let (_, model) = split_command(t.who.replace(" · ", " "))
+    if d.link.v2 { child_note(d, t.id, "state_update", [("state", js("running"))])? }
+    child_note(d, t.id, "session_message", [("messageId", js("assignment")), ("senderSessionId", js(d.key)), ("content", list_of([text_block(agent_task(t))]))])?
+    child_note(d, t.id, "session_info_update", [("title", js(agent_task(t)))])?
+    child_note(d, t.id, "config_option_update", [("configOptions", list_of([option_json(d.link, OptionHead { id: "model", name: "Model", category: "model" }, model, [OptionChoice { value: model.clone(), name: model.clone() }])]))])?
+}
+
+priv fn agent_task(t: TaskPreview) -> str { if t.asked.is_empty() { task_command(t.title) } else { t.asked.clone() } }
+
+priv fn task_command(title: str) -> str {
+    let at = title.find(" · ") ?? return title.clone()
+    title[at + " · ".len()..].clone()
+}
+
+// Work that is still running when a client opens the chat again.
+priv fn desk_standing(mut d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for t in d.side.recent {
+        if t.id == 0 || !t.status.is_empty() { continue }
+        if t.group > 0 { agent_announce(d, t)?; continue }
+        desk_note(d, "terminal_update", [("terminalId", js(task_terminal(t.id))), ("command", js(task_command(t.title))), ("cwd", js(d.cwd)),
+            ("output", obj([("data", js(std.enc.base64_str(std.bytes.of_str(t.output), .Standard)))])), ("capabilities", obj([("cancel", "{}")]))])?
+    }
+}
+
+// The chat closes, which ends its background work. Say so before it does.
+priv fn desk_stop_tasks(mut d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let any = false
+    for i in 0..d.side.recent.len() {
+        if d.side.recent[i].id == 0 || !d.side.recent[i].status.is_empty() { continue }
+        any = true
+        d.side.recent[i].status = "Stopped"
+        let t = d.side.recent[i]
+        if t.group > 0 {
+            if d.link.v2 { child_note(d, t.id, "state_update", agent_state_fields(t))? }
+            agent_announce(d, t)?
+        } else {
+            desk_note(d, "terminal_update", [("terminalId", js(task_terminal(t.id))), ("exitStatus", exit_json("Stopped")), ("capabilities", "null")])?
+        }
+    }
+    if any { desk_state(d, "idle", "cancelled")? }
+}
+
+// What woke the chat, as the model reads it.
+priv fn desk_reports(mut d: Desk) -> str {
+    let text = "[Ben task notification]\n"
+    let notes = take_notifications(mut d.side)
+    if !notes.is_empty() {
+        text.push("$notes\nReview results with task_output as needed. Report on the original request. If the user stopped a task, leave it stopped.\n")
+    }
+    let reports = take_reports(mut d.side)
+    if !reports.is_empty() {
+        for t in reports { if t.spent is .Some(l) { d.session.absorb(l) } }
+        text.push(report_prompt(reports))
+    }
+    text.trim_end().clone()
+}

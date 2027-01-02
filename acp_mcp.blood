@@ -1,0 +1,544 @@
+namespace ben
+
+// MCP servers a client sends along with a chat. Each has a helper process
+// that stays connected while the chat is open, so a browser or a database
+// connection lives on between calls. Only the helper gets the credentials.
+// The model sees plain tools, and nothing here is ever saved.
+@derive(std.Json)
+priv struct EditorServer {
+    name: str,
+    command: str = "",
+    args: Vec<str> = [],
+    // NAME=value, as a process receives it.
+    env: Vec<str> = [],
+    url: str = "",
+    // Name: value
+    headers: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct ServerCall { id: u64, tool: str, arguments: str }
+
+// What a helper reports: its tools, a result, or why it gave up.
+@derive(std.Json)
+priv struct ServerNote { kind: str, id: u64 = 0, ok: bool = false, content: str = "", tools: Vec<Tool> = [] }
+
+@derive(Copy)
+priv enum ServerState { New, Starting, Ready, Stopped, Failed }
+
+priv struct DeskServer {
+    spec: EditorServer,
+    serial: u64,
+    state: ServerState = .New,
+    // As the model sees them, and the server's own name for each.
+    tools: Vec<Tool> = [],
+    names: Vec<str> = [],
+}
+
+priv struct ServerLink { serial: u64, child: std.sys.PipeChild, lines: RpcLines = RpcLines {} }
+
+// The call the running turn waits for. There is at most one.
+priv struct RemoteCall { id: u64 = 0, serial: u64 = 0, tool: str = "", arguments: str = "", sent: bool = false }
+
+priv const CHAT_SERVERS: u64 = 32
+// Providers accept up to 128 tools, and Ben has some of its own.
+priv const CHAT_TOOLS: u64 = 100
+priv const SERVER_START_MS: u64 = 60_000
+priv const SERVER_CALL_MS: u64 = 300_000
+// How long the first prompt waits for its servers.
+priv const SERVER_PATIENCE_MS: u64 = 20_000
+
+priv fn header_name_ok(name: str) -> bool {
+    for c in name.chars() {
+        if !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' && c != '_' { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn one_line(text: str) -> bool {
+    for c in text.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+priv fn server_url_error(url: str) -> str {
+    let end = url.find("?") ?? url.len()
+    for c in url[end..].chars() { if c <= 32 || c == 127 || c == '#' || c == 92 || c == 34 { return "Invalid MCP URL." } }
+    mcp_url_error(url[..end].clone())
+}
+
+// These belong to the transport, so a client cannot replace them.
+priv fn transport_header(name: str) -> bool {
+    ["accept", "connection", "content-length", "content-type", "expect", "host", "mcp-protocol-version", "mcp-session-id", "transfer-encoding"].to_vec()
+        .contains(std.text.ascii_lower_str(name))
+}
+
+priv fn string_pairs(v: std.json.Value, key: str) -> Result<Vec<(str, str)>, str> {
+    let out: Vec<(str, str)> = []
+    let list = given(v, key) ?? return .Ok(out)
+    if !list.is_array() { return .Err("Expected a list of $key") }
+    for item in items_of(list) {
+        let value = given(item, "value") ?? return .Err("Expected a name and a value in $key")
+        out.push((text_or(item, "name"), value.as_str() ?? return .Err("Expected a name and a value in $key")))
+    }
+    .Ok(out)
+}
+
+// Errors name the server and the field, never a value: those can be secret.
+priv fn read_server(v: std.json.Value, v2: bool) -> Result<EditorServer, str> {
+    let name = text_or(v, "name")
+    if name.trim().is_empty() || name.len() > 128 || !one_line(name) { return .Err("Every MCP server needs a name of up to 128 characters") }
+    let s = EditorServer { name }
+    let kind = text_or(v, "type")
+    if kind.is_empty() && !v2 { kind = "stdio" }
+    if kind == "http" {
+        s.url = text_or(v, "url")
+        let bad = server_url_error(s.url)
+        if !bad.is_empty() { return .Err("${s.name}: $bad") }
+        for (key, value) in string_pairs(v, "headers")? {
+            if !header_name_ok(key) || !one_line(value) { return .Err("${s.name}: invalid header") }
+            if !transport_header(key) { s.headers.push("$key: $value") }
+        }
+        return .Ok(s)
+    }
+    if kind != "stdio" { return .Err("${s.name}: Ben connects to stdio and http MCP servers") }
+    s.command = text_or(v, "command")
+    if !s.command.starts_with("/") || s.command.contains("\0") { return .Err("${s.name}: command must be an absolute path") }
+    if given(v, "args") is .Some(list) {
+        if !list.is_array() { return .Err("${s.name}: args must be a list of text") }
+        for item in items_of(list) {
+            let arg = item.as_str() ?? return .Err("${s.name}: args must be a list of text")
+            if arg.contains("\0") { return .Err("${s.name}: invalid argument") }
+            s.args.push(arg)
+        }
+    }
+    for (key, value) in string_pairs(v, "env")? {
+        if key.is_empty() || key.contains("=") || key.contains("\0") || value.contains("\0") { return .Err("${s.name}: invalid environment variable") }
+        s.env.push("$key=$value")
+    }
+    .Ok(s)
+}
+
+priv fn client_servers(params: std.json.Value, v2: bool) -> Result<Vec<EditorServer>, str> {
+    let out: Vec<EditorServer> = []
+    let list = given(params, "mcpServers") ?? return .Ok(out)
+    if !list.is_array() { return .Err("Expected a list of MCP servers") }
+    if list.len() > CHAT_SERVERS { return .Err("Ben connects to up to $CHAT_SERVERS MCP servers in a chat") }
+    for item in items_of(list) {
+        let s = read_server(item, v2)?
+        for known in out { if known.name == s.name { return .Err("Two MCP servers are named ${s.name}") } }
+        out.push(s)
+    }
+    .Ok(out)
+}
+
+// A server starts with Ben's small environment. The client's values win.
+priv fn server_env(s: EditorServer) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let all = child_env()
+    for item in s.env { all.push(item.clone()) }
+    for i in 0..all.len() {
+        let key = all[i][..(all[i].find("=") ?? 0) + 1]
+        let again = false
+        for later in all[i + 1..] { if later.starts_with(key) { again = true } }
+        if !again { out.push(all[i].clone()) }
+    }
+    out
+}
+
+// Providers want a plain object with properties at the top.
+priv fn tool_schema(v: std.json.Value) -> str {
+    let empty = r#"{"type":"object","properties":{}}"#
+    if text_or(v, "type") != "object" { return empty.clone() }
+    let fields: Vec<(str, str)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != "$$schema" { fields.push((keys.get(i).clone(), values.get(i).encode())) } }
+    }
+    if given(v, "properties").is_none() { fields.push(("properties", "{}")) }
+    let text = obj(fields)
+    if text.len() > 65_536 { empty.clone() } else { text }
+}
+
+priv fn listed_tools(result: str, mut tools: Vec<Tool>) -> str {
+    let v = std.json.Value.parse(result) ?? return ""
+    for item in items_of(given(v, "tools") ?? .Null) {
+        let name = text_or(item, "name")
+        if name.is_empty() || tools.len() > CHAT_TOOLS { continue }
+        tools.push(Tool { name, description: clipped(text_or(item, "description"), 4096), parameters: tool_schema(given(item, "inputSchema") ?? .Null) })
+    }
+    text_or(v, "nextCursor")
+}
+
+// The text a model can read. Other kinds are named, not copied.
+priv fn tool_answer(raw: Outcome) -> Outcome {
+    if !raw.ok { return raw.clone() }
+    let v = std.json.Value.parse(raw.content) ?? return problem("Invalid MCP result.")
+    let parts: Vec<str> = []
+    for item in items_of(given(v, "content") ?? .Null) {
+        let kind = text_or(item, "type")
+        let inner = given(item, "resource") ?? std.json.Value.Null
+        parts.push(match kind {
+            "text" => text_or(item, "text")
+            "resource" if given(inner, "text").is_some() => text_or(inner, "text")
+            "resource" => "[file: ${text_or(inner, "uri")}]"
+            "resource_link" => "[${text_or(item, "name")}](${text_or(item, "uri")})"
+            _ => "[$kind left out]"
+        })
+    }
+    if parts.is_empty() && given(v, "structuredContent") is .Some(data) { parts.push(data.encode()) }
+    Outcome { ok: given(v, "isError") != .Some(std.json.Value.Bool { value: true }), content: clipped(std.text.join(parts, "\n"), 150_000) }
+}
+
+// ---- The helper process
+
+bundle ServerSystem = { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Poll }
+
+priv fn server_say(note: ServerNote) needs { std.sys.Stdio } fails { std.sys.IoError } { editor_send(std.json.encode(note))? }
+
+priv fn editor_server() -> u8 needs { ServerSystem } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { return 1 }
+    let raw = read_turn_frame()?
+    let s = std.json.decode_bytes<EditorServer>(raw.view_of()) ?? return 1
+    let why = try { if s.url.is_empty() { serve_stdio(s)? } else { serve_http(s)? } } catch {
+        std.sys.IoError { kind, .. } => kind.message()
+    }
+    if !why.is_empty() { server_say(ServerNote { kind: "failed", content: why })? }
+    0
+}
+
+priv struct StdioPeer { lines: RpcLines = RpcLines {}, serial: u64 = 1, changed: bool = false, gone: bool = false }
+
+priv fn peer_message(mut child: std.sys.PipeChild, mut p: StdioPeer, msg: RpcMessage) needs { std.sys.Process } fails { std.sys.IoError } {
+    if msg.method == "notifications/tools/list_changed" { p.changed = true }
+    if msg.method.is_empty() || msg.id == .Null { return }
+    let id = std.json.encode(msg.id)
+    child.write_all("${if msg.method == "ping" { rpc_result(id, "{}") } else { rpc_error(id, -32601, "Method not found") }}\n")?
+}
+
+// Anything on standard input while this waits means the caller gave up.
+priv fn peer_ask(mut child: std.sys.PipeChild, mut p: StdioPeer, method: str, params: str, ms: u64) -> Outcome
+    needs { std.sys.Process, std.sys.Poll } fails { std.sys.IoError } {
+    let id = p.serial
+    p.serial += 1
+    child.write_all("${mcp_request(id, method, params)}\n")?
+    loop {
+        while rpc_line(mut p.lines, 4_194_304)? is .Some(raw) {
+            // Some servers print a banner first.
+            let msg = std.json.decode<RpcMessage>(raw) ?? continue
+            peer_message(mut child, mut p, msg)?
+            let result = mcp_result(msg, "$id")
+            if !result.ok || !result.content.is_empty() { return result }
+        }
+        let n = controlled_read(Options { control: true }, mut child, mut p.lines.data, ms) catch {
+            std.sys.IoError { kind, .. } => {
+                child.write_all("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$id}}\n")?
+                return problem(if kind is .TimedOut { "The MCP server did not answer in time." } else { "Interrupted." })
+            }
+        }
+        if n == 0 { p.gone = true; return problem("The MCP server stopped.") }
+    }
+}
+
+priv fn peer_tools(mut child: std.sys.PipeChild, mut p: StdioPeer) -> str needs { std.sys.Process, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let tools: Vec<Tool> = []
+    let params = "{}"
+    for _ in 0..20 {
+        let page = peer_ask(mut child, mut p, "tools/list", params, SERVER_START_MS)?
+        if !page.ok { return page.content }
+        let next = listed_tools(page.content, mut tools)
+        if next.is_empty() { break }
+        params = obj([("cursor", js(next))])
+    }
+    server_say(ServerNote { kind: "tools", tools })?
+    ""
+}
+
+priv fn serve_stdio(s: EditorServer) -> str needs { ServerSystem } fails { std.sys.IoError } {
+    let cmd = std.sys.command(s.command)
+    cmd.args = s.args.clone()
+    cmd.env = .Some(server_env(s))
+    cmd.stderr = .Null
+    let child = std.sys.spawn_stdin(cmd)?
+    defer std.sys.PipeChild.abort(move child)
+    let p = StdioPeer {}
+    let hello = mcp_version(peer_ask(mut child, mut p, "initialize", mcp_hello(), SERVER_START_MS)?)
+    if !hello.ok { return hello.content }
+    child.write_all("$MCP_READY\n")?
+    let bad = peer_tools(mut child, mut p)?
+    if !bad.is_empty() { return bad }
+    loop {
+        if input_ready(250_000_000)? {
+            let text = line("") ?? break
+            // Anything else is a cancellation that came too late.
+            if (try std.json.decode<ServerCall>(text)) is .Ok(c) {
+                let result = tool_answer(peer_ask(mut child, mut p, "tools/call", call_params(c), SERVER_CALL_MS)?)
+                server_say(ServerNote { kind: "result", id: c.id, ok: result.ok, content: result.content })?
+            }
+        } else {
+            let n = child.read_within(mut p.lines.data, 0) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => 1
+                std.sys.IoError { .. } => 0
+            }
+            if n == 0 { p.gone = true }
+            while rpc_line(mut p.lines, 4_194_304)? is .Some(raw) {
+                peer_message(mut child, mut p, std.json.decode<RpcMessage>(raw) ?? continue)?
+            }
+        }
+        if p.gone { return "It stopped." }
+        if p.changed { p.changed = false; let _ = peer_tools(mut child, mut p)? }
+    }
+    // A well-behaved server leaves by itself once its input ends.
+    child.close_stdin()
+    let rest = std.bytes.Bytes.new()
+    let _ = child.read_within(mut rest, 300_000_000) ?? 0
+    ""
+}
+
+priv fn call_params(c: ServerCall) -> str { obj([("name", js(c.tool)), ("arguments", c.arguments.clone())]) }
+
+priv fn serve_http(s: EditorServer) -> str needs { ServerSystem } fails { std.sys.IoError } {
+    let conn = McpConnection { url: s.url.clone(), token: "", headers: s.headers.clone(), seconds: 60 }
+    let hello = mcp_version(mcp_send(mut conn, mcp_init(), "1")?)
+    if !hello.ok { return hello.content }
+    conn.version = move hello.content
+    defer { if !conn.session.is_empty() { let _ = mcp_send(mut conn, "", "") ?? problem("") } }
+    let ready = mcp_send(mut conn, MCP_READY, "")?
+    if !ready.ok { return ready.content }
+    let tools: Vec<Tool> = []
+    let params = "{}"
+    let id: u64 = 2
+    for _ in 0..20 {
+        let page = mcp_send(mut conn, mcp_request(id, "tools/list", params), "$id")?
+        if !page.ok { return page.content }
+        id += 1
+        let next = listed_tools(page.content, mut tools)
+        if next.is_empty() { break }
+        params = obj([("cursor", js(next))])
+    }
+    server_say(ServerNote { kind: "tools", tools })?
+    conn.seconds = SERVER_CALL_MS / 1000
+    while line("") is .Some(text) {
+        let c = std.json.decode<ServerCall>(text) ?? continue
+        let raw = mcp_send(mut conn, mcp_request(id, "tools/call", call_params(c)), "$id")?
+        id += 1
+        // The server forgot this connection. Ben makes a new one.
+        let over = !raw.ok && raw.content == "MCP HTTP 404" && !conn.session.is_empty()
+        let result = tool_answer(raw)
+        server_say(ServerNote { kind: "result", id: c.id, ok: result.ok, content: result.content })?
+        if over { conn.session = ""; return "Its connection ended." }
+    }
+    ""
+}
+
+// ---- The chat's side
+
+// The request's list is complete: a server that is not in it goes away, and
+// one that did not change stays connected.
+priv fn desk_wants(mut d: Desk, wanted: Vec<EditorServer>) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let old = std.mem.replace(mut d.servers, [])
+    if wanted.is_empty() || d.o.demo { return }
+    if d.locked || d.o.sandbox {
+        return desk_notice(d, "warning", "MCP servers are off in ${if d.o.sandbox { "sandbox" } else { "read-only" }} mode.")?
+    }
+    for spec in wanted {
+        let key = std.json.encode(spec)
+        let at = old.len()
+        for i in 0..old.len() { if std.json.encode(old[i].spec) == key && !(old[i].state is .Failed) { at = i } }
+        if old.try_remove(at) is .Some(same) { d.servers.push(same); continue }
+        d.server_serial += 1
+        d.servers.push(DeskServer { spec: spec.clone(), serial: d.server_serial })
+    }
+    d.patience = wall_ms() + SERVER_PATIENCE_MS
+}
+
+priv fn servers_starting(d: Desk) -> bool {
+    for s in d.servers { if s.state is .New || s.state is .Starting { return true } }
+    false
+}
+
+priv fn desk_waits(d: Desk) -> bool needs { std.sys.Clock } { servers_starting(d) && wall_ms() < d.patience }
+
+// A server that stopped between prompts gets another chance with the next.
+priv fn revive_servers(mut d: Desk) needs { std.sys.Clock } {
+    for i in 0..d.servers.len() {
+        if !(d.servers[i].state is .Stopped) { continue }
+        d.servers[i].state = .New
+        d.patience = wall_ms() + SERVER_PATIENCE_MS
+    }
+}
+
+priv fn desk_tools(d: Desk) -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    for s in d.servers { if s.state is .Ready { for t in s.tools { out.push(t.clone()) } } }
+    out
+}
+
+priv fn plain_name(text: str, limit: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= limit { break }
+        let fine = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if fine { out.push_char(c) } else if !out.ends_with("_") { out.push("_") }
+    }
+    if out.ends_with("_") { out[..out.len() - 1].clone() } else { out }
+}
+
+// Providers allow 64 letters, digits and underscores. Names stay unique.
+priv fn remote_name(taken: Vec<str>, server: str, tool: str) -> str {
+    let base = "mcp_${plain_name(server, 20)}_${plain_name(tool, 34)}"
+    let name = base.clone()
+    let n: u64 = 2
+    while taken.contains(name) { name = "${base}_$n"; n += 1 }
+    name
+}
+
+priv fn take_tools(mut d: Desk, at: u64, tools: Vec<Tool>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    d.servers[at].tools.clear()
+    d.servers[at].names.clear()
+    let taken: Vec<str> = []
+    for s in d.servers { for t in s.tools { taken.push(t.name.clone()) } }
+    let left = for t in tools {
+        if taken.len() >= CHAT_TOOLS { break true }
+        let name = remote_name(taken, d.servers[at].spec.name, t.name)
+        taken.push(name.clone())
+        d.servers[at].names.push(t.name.clone())
+        d.servers[at].tools.push(Tool { name, description: t.description.clone(), parameters: t.parameters.clone() })
+    } else { false }
+    d.servers[at].state = .Ready
+    if left { desk_notice(d, "warning", "Ben uses up to $CHAT_TOOLS MCP tools in a chat. Some from ${d.servers[at].spec.name} are left out.")? }
+}
+
+// Called by the turn. The answer comes back through desk_servers.
+priv fn desk_remote(mut d: Desk, mut child: Vec<std.sys.PipeChild>, e: Event) needs { std.sys.Process } fails { std.sys.IoError } {
+    let call = RemoteCall {}
+    for s in d.servers {
+        if !(s.state is .Ready) { continue }
+        for i in 0..s.tools.len() { if s.tools[i].name == e.name { call.serial = s.serial; call.tool = s.names[i].clone() } }
+    }
+    if call.serial == 0 { return desk_reply(mut child, std.json.encode(problem("This MCP server is not connected.")))? }
+    d.requests += 1
+    call.id = d.requests
+    call.arguments = e.content.clone()
+    d.remote = move call
+}
+
+priv fn start_server(d: Desk, at: u64) -> ServerLink needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["--acp-server"]
+    cmd.stderr = .Null
+    let raw = std.json.encode(d.servers[at].spec)
+    let child = std.sys.spawn_stdin(cmd)?
+    try { child.write_all("${raw.len()}\n$raw")? } catch { e => { std.sys.PipeChild.abort(move child); fail e } }
+    ServerLink { serial: d.servers[at].serial, child }
+}
+
+priv fn close_servers(move links: Vec<ServerLink>) needs { std.sys.Process, std.sys.Clock } {
+    for l in mut links { l.child.close_stdin() }
+    let deadline = wall_ms() + 1500
+    for l in move links {
+        loop {
+            let sink = std.bytes.Bytes.new()
+            let n = l.child.read_within(mut sink, 20_000_000) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => 1
+                std.sys.IoError { .. } => 0
+            }
+            if n == 0 || wall_ms() > deadline { break }
+        }
+        std.sys.PipeChild.abort(move l.child)
+    }
+}
+
+priv fn server_at(d: Desk, serial: u64) -> Option<u64> {
+    for i in 0..d.servers.len() { if d.servers[i].serial == serial { return .Some(i) } }
+    .None
+}
+
+// One step for every server. This is the only place that talks to them.
+priv fn desk_servers(mut d: Desk, mut links: Vec<ServerLink>, mut child: Vec<std.sys.PipeChild>) needs { DeskSystem } fails { std.sys.IoError } {
+    if d.servers.is_empty() && links.len() == 0 { return }
+    let ended: Vec<u64> = []
+    for l in links { if server_at(d, l.serial).is_none() { ended.push(l.serial) } }
+    for i in 0..d.servers.len() {
+        if !(d.servers[i].state is .New) { continue }
+        // A server being replaced leaves first.
+        d.servers[i].state = .Starting
+        try { links.push_linear(start_server(d, i)?) } catch {
+            std.sys.IoError { kind, .. } => desk_server_over(mut d, i, kind.message())?
+        }
+    }
+    // The turn that asked is gone or going.
+    if d.remote.id > 0 && (!d.live || d.turn.stopping) {
+        if d.remote.sent {
+            for l in mut links { if l.serial == d.remote.serial { l.child.write_all("cancel\n") ?? () } }
+            // curl cannot be interrupted, so connect again.
+            if server_at(d, d.remote.serial) is .Some(i) {
+                if !d.servers[i].spec.url.is_empty() {
+                    ended.push(d.remote.serial)
+                    d.server_serial += 1
+                    d.servers[i].serial = d.server_serial
+                    d.servers[i].state = .New
+                    d.patience = wall_ms() + SERVER_PATIENCE_MS
+                }
+            }
+        }
+        d.remote = RemoteCall {}
+    }
+    for l in mut links {
+        if d.remote.id > 0 && !d.remote.sent && l.serial == d.remote.serial {
+            d.remote.sent = true
+            l.child.write_all("${std.json.encode(ServerCall { id: d.remote.id, tool: d.remote.tool.clone(), arguments: d.remote.arguments.clone() })}\n") ?? ()
+        }
+        let chunk = std.bytes.Bytes.new()
+        let n = l.child.read_within(mut chunk, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
+        }
+        l.lines.data.push_bytes(chunk.view_of())
+        while rpc_line(mut l.lines, TURN_LIMIT)? is .Some(text) {
+            let note = std.json.decode<ServerNote>(text) ?? continue
+            let at = server_at(d, l.serial) ?? continue
+            match note.kind {
+                "tools" => take_tools(mut d, at, note.tools)?
+                "failed" => desk_server_over(mut d, at, note.content)?
+                _ => {
+                    if note.id != d.remote.id { continue }
+                    d.remote = RemoteCall {}
+                    desk_reply(mut child, std.json.encode(Outcome { ok: note.ok, content: note.content }))?
+                }
+            }
+        }
+        if n > 0 { continue }
+        ended.push(l.serial)
+        if server_at(d, l.serial) is .Some(at) { desk_server_over(mut d, at, "It stopped.")? }
+    }
+    if d.remote.id > 0 {
+        let at = server_at(d, d.remote.serial)
+        let lost = at is .None
+        if at is .Some(i) { lost = !(d.servers[i].state is .Ready) }
+        if lost {
+            d.remote = RemoteCall {}
+            desk_reply(mut child, std.json.encode(problem("The MCP server stopped.")))?
+        }
+    }
+    if ended.is_empty() { return }
+    let kept = Vec.new_linear<ServerLink>()
+    let gone = Vec.new_linear<ServerLink>()
+    let old = std.mem.replace(mut links, Vec.new_linear<ServerLink>())
+    for l in move old { if ended.contains(l.serial) { gone.push_linear(move l) } else { kept.push_linear(move l) } }
+    close_servers(std.mem.replace(mut links, move kept))
+    close_servers(move gone)
+}
+
+priv fn desk_server_over(mut d: Desk, at: u64, why: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let name = d.servers[at].spec.name.clone()
+    match d.servers[at].state {
+        .Ready => {
+            d.servers[at].state = .Stopped
+            desk_notice(d, "warning", "MCP server $name stopped. Ben connects again with your next prompt.")?
+        }
+        .Starting => {
+            d.servers[at].state = .Failed
+            desk_notice(d, "warning", "MCP server $name is not available. ${clipped(why, 300)}")?
+        }
+        _ => ()
+    }
+}

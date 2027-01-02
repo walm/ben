@@ -23,7 +23,7 @@ priv fn auto_allows(mode: ApprovalMode, name: str) -> bool {
     match name {
         "write" | "edit" => mode is .Auto || mode is .Full
         "bash" | "background" => mode is .Full
-        _ => false
+        _ => name.starts_with("mcp_") && mode is .Full
     }
 }
 

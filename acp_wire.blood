@@ -1,0 +1,245 @@
+namespace ben
+
+// What both protocol versions share on the wire, and where they differ. A
+// session decides what happened. These helpers decide how a client reads it.
+@derive(std.Json)
+priv struct EditorLink {
+    v2: bool = false,
+    // Optional client features in v1. They are always available in v2.
+    subagents: bool = false,
+    notices: bool = false,
+    compaction: bool = false,
+    serial: u64 = 0,
+    // Permissions given on the command line only apply to this directory.
+    launch: str = "",
+    models: Vec<str> = [],
+    models_known: bool = false,
+}
+
+priv const EDITOR_LINE: u64 = 12_582_912
+
+priv fn js(text: str) -> str { std.json.encode(text) }
+
+// Values are JSON already. Leave out a field by giving it no value.
+priv fn obj(fields: Vec<(str, str)>) -> str {
+    let out = ""
+    for (key, value) in fields {
+        if value.is_empty() { continue }
+        out.push("${if out.is_empty() { "{" } else { "," }}${js(key)}:$value")
+    }
+    if out.is_empty() { "{}" } else { "$out}" }
+}
+
+priv fn list_of(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+priv fn text_or(v: std.json.Value, key: str) -> str {
+    let item = v.get_view(key) ?? return ""
+    item.as_str() ?? ""
+}
+
+priv fn given(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let item = v.get_view(key) ?? return .None
+    if item.is_null() { .None } else { .Some(item.to_owned()) }
+}
+
+priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+    out
+}
+
+priv fn editor_send(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+priv fn editor_note(key: str, kind: str, fields: Vec<(str, str)>) -> str {
+    let all: Vec<(str, str)> = [("sessionUpdate", js(kind))]
+    for (name, value) in fields { all.push((name.clone(), value.clone())) }
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${js(key)},\"update\":${obj(all)}}}"
+}
+
+priv fn rpc_problem(id: str, code: i64, message: str, data: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":${obj([("code", "$code"), ("message", js(message)), ("data", data.clone())])}}"
+}
+
+priv fn unknown_session(id: str, key: str) -> str {
+    rpc_problem(id, -32002, "Unknown session", obj([("sessionId", js(key))]))
+}
+
+priv fn text_block(text: str) -> str { obj([("type", js("text")), ("text", js(text))]) }
+
+priv fn shown_text(text: str) -> str { obj([("type", js("content")), ("content", text_block(text))]) }
+
+priv fn money_json(nanos: u64) -> str {
+    obj([("amount", std.json.encode(nanos.to_f64() / 1_000_000_000.0)), ("currency", js("USD"))])
+}
+
+// A prompt as Ben stores it. Attached files become text with their address.
+priv struct EditorPrompt { text: str = "", images: Vec<Attachment> = [], problem: str = "" }
+
+priv fn editor_path(uri: str, cwd: str) -> str {
+    if !uri.starts_with("file://") { return "" }
+    let path = ""
+    std.enc.push_percent_decode(mut path, uri[7..]) ?? return ""
+    if path.starts_with("$cwd/") { path[cwd.len() + 1..].clone() } else { path }
+}
+
+priv fn editor_prompt(blocks: std.json.Value, cwd: str) -> EditorPrompt {
+    let p = EditorPrompt {}
+    if !blocks.is_array() || blocks.len() == 0 { p.problem = "Expected a non-empty prompt"; return p }
+    let parts: Vec<str> = []
+    for block in items_of(blocks) {
+        match text_or(block, "type") {
+            "text" => {
+                let item = given(block, "text") ?? { p.problem = "Expected text"; return p }
+                parts.push(item.as_str() ?? { p.problem = "Expected text"; return p })
+            }
+            "image" => {
+                let bytes = std.enc.base64_decode_vec(text_or(block, "data"), .Standard) ?? { p.problem = "Expected base64 image data"; return p }
+                queue_image(mut p.images, bytes.view_of()) catch {
+                    std.sys.IoError { path, .. } => { p.problem = path; return p }
+                }
+            }
+            "resource_link" => {
+                let uri = text_or(block, "uri")
+                if uri.is_empty() { p.problem = "Expected a resource URI"; return p }
+                let path = editor_path(uri, cwd)
+                parts.push(if path.is_empty() { "[${text_or(block, "name")}]($uri)" } else if path.contains(" ") { "@\"$path\"" } else { "@$path" })
+            }
+            "resource" => {
+                let item = given(block, "resource") ?? { p.problem = "Expected a resource"; return p }
+                let body = given(item, "text") ?? { p.problem = "Ben accepts embedded text, not binary resources"; return p }
+                let uri = text_or(item, "uri")
+                let path = editor_path(uri, cwd)
+                let name = if path.is_empty() { uri } else { path }
+                parts.push("<context from=${js(name)}>\n${(body.as_str() ?? "").replace("</context>", "</ context>")}\n</context>")
+            }
+            _ => { p.problem = "Ben accepts text, images, resource links and embedded text"; return p }
+        }
+    }
+    p.text = std.text.join(parts, "\n")
+    if p.text.trim().is_empty() && p.images.is_empty() { p.problem = "Expected a non-empty prompt" }
+    p
+}
+
+// Only an option the client was offered counts. Everything else denies.
+priv fn editor_choice(reply: RpcMessage, forced: bool) -> str {
+    if reply.error != .Null { return "deny" }
+    let outcome = given(reply.result, "outcome") ?? return "deny"
+    if text_or(outcome, "outcome") != "selected" { return "deny" }
+    match text_or(outcome, "optionId") {
+        "allow-once" => "allow"
+        "allow-all" => if forced { "deny" } else { "allow-turn" }
+        _ => "deny"
+    }
+}
+
+priv fn permission_options(forced: bool) -> str {
+    let out: Vec<str> = []
+    for (id, name, kind) in [("allow-once", "Allow once", "allow_once"), ("allow-all", "Allow all for this prompt", "allow_always"), ("reject-once", "Deny", "reject_once")] {
+        if forced && id == "allow-all" { continue }
+        out.push(obj([("optionId", js(id)), ("name", js(name)), ("kind", js(kind))]))
+    }
+    list_of(out)
+}
+
+priv struct ToolCard { title: str, kind: str, path: str = "" }
+
+// The tool as a person would describe it, with the file it touches.
+priv fn tool_card(name: str, arguments: str) -> ToolCard {
+    let v = std.json.Value.parse(arguments) ?? std.json.Value.Null
+    let path = text_or(v, "path")
+    let line = clipped(text_or(v, "command").trim().replace("\n", " ↵ "), 200).replace("\n… [truncated]", "…")
+    let card = match name {
+        "bash" => ToolCard { title: if line.is_empty() { "Bash" } else { line }, kind: "execute" }
+        "read" => ToolCard { title: "Read $path", kind: "read", path }
+        "list" => ToolCard { title: "List ${if path.is_empty() { "." } else { path[..] }}", kind: "read", path }
+        "search" => ToolCard { title: "Search for ${text_or(v, "query")}", kind: "search", path }
+        "write" => ToolCard { title: "Write $path", kind: "edit", path }
+        "edit" => ToolCard { title: "Edit $path", kind: "edit", path }
+        "codemode" => ToolCard { title: "Run a script", kind: "execute" }
+        "task_output" => ToolCard { title: "Read a background task", kind: "read" }
+        "subagent" => {
+            let who = text_or(v, "agent")
+            ToolCard { title: clipped("${if who.is_empty() { "Subagent" } else { who }} · ${text_or(v, "task").replace("\n", " ")}", 200).replace("\n… [truncated]", "…"), kind: "other" }
+        }
+        _ => ToolCard { title: if name.starts_with("mcp_") { name[4..].clone().replace("_", " ") } else { name.clone() }, kind: "other" }
+    }
+    card.title = visible(card.title)
+    card
+}
+
+priv fn absolute(cwd: str, path: str) -> str {
+    if path.starts_with("/") { path.clone() } else if path == "." || path.is_empty() { cwd.clone() } else { "$cwd/$path" }
+}
+
+priv fn card_fields(name: str, arguments: str, cwd: str) -> Vec<(str, str)> {
+    let card = tool_card(name, arguments)
+    let input = if (try std.json.Value.parse(arguments)) is .Ok(v) { v.encode() } else { js(arguments) }
+    [("name", js(name)), ("title", js(card.title)), ("kind", js(card.kind)),
+        ("locations", if card.path.is_empty() { "" } else { list_of([obj([("path", js(absolute(cwd, card.path)))])]) }),
+        ("rawInput", input)]
+}
+
+priv fn diff_block(link: EditorLink, c: FileChange, cwd: str) -> str {
+    let path = absolute(cwd, c.path)
+    if !link.v2 {
+        return obj([("type", js("diff")), ("path", js(path)), ("oldText", if c.before is .Some(old) { js(old) } else { "null" }), ("newText", js(c.after))])
+    }
+    let change = obj([("operation", js(if c.before.is_none() { "add" } else { "modify" })), ("path", js(path)), ("fileType", js("text"))])
+    let patch = git_patch(path, c)
+    obj([("type", js("diff")), ("changes", "[$change]"),
+        ("patch", if patch.is_empty() { "" } else { obj([("format", js("git_patch")), ("text", js(patch))]) })])
+}
+
+// A patch for git apply. Empty when nothing changed or the file is huge.
+priv fn git_patch(path: str, c: FileChange) -> str {
+    let a = diff_lines(c.before ?? "")
+    let b = diff_lines(c.after)
+    if a.len() > 32_768 || b.len() > 32_768 { return "" }
+    let (x, y) = (a.len(), b.len())
+    while x > 0 && y > 0 && a[x - 1] == b[y - 1] { x -= 1; y -= 1 }
+    let edits: Vec<(u64, u64, u64, u64)> = []
+    let (i, j): (u64, u64) = (0, 0)
+    loop {
+        while i < x && j < y && a[i] == b[j] { i += 1; j += 1 }
+        if i == x && j == y { break }
+        let (l, r) = diff_match(a, b, i, j, x, y)
+        edits.push((i, l, j, r))
+        i = l
+        j = r
+    }
+    if edits.is_empty() && c.before.is_some() { return "" }
+    let out = "diff --git $path $path\n"
+    if c.before.is_none() { out.push("new file mode 100644\n") }
+    if edits.is_empty() { return out }
+    out.push("--- ${if c.before.is_none() { "/dev/null" } else { path[..] }}\n+++ $path\n")
+    let k: u64 = 0
+    while k < edits.len() {
+        // Changes with at most six equal lines between them share one hunk.
+        let last = k
+        while last + 1 < edits.len() && edits[last + 1].0 - edits[last].1 <= 6 { last += 1 }
+        let (from, _, other, _) = edits[k]
+        let lead = std.num.min(3, from)
+        let (_, end, _, stop) = edits[last]
+        let tail = std.num.min(3, a.len() - end)
+        let (left, right) = (end + tail - (from - lead), stop + tail - (other - lead))
+        out.push("@@ -${from - lead + (if left == 0 { 0 } else { 1 })},$left +${other - lead + (if right == 0 { 0 } else { 1 })},$right @@\n")
+        let at = from - lead
+        for e in k..last + 1 {
+            let (d1, d2, n1, n2) = edits[e]
+            for n in at..d1 { patch_line(mut out, " ", a[n]) }
+            for n in d1..d2 { patch_line(mut out, "-", a[n]) }
+            for n in n1..n2 { patch_line(mut out, "+", b[n]) }
+            at = d2
+        }
+        for n in at..end + tail { patch_line(mut out, " ", a[n]) }
+        k = last + 1
+    }
+    out
+}
+
+priv fn patch_line(mut out: str, mark: str, line: str) {
+    out.push("$mark$line")
+    if !line.ends_with("\n") { out.push("\n\\ No newline at end of file\n") }
+}

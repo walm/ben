@@ -6,7 +6,7 @@ namespace ben
 // Only the interactive command dispatcher may select a local job. Prompts
 // from other clients remain prompts even when their text starts with '!'.
 @derive(Copy, std.Json)
-priv enum TurnKind { Prompt, Bash, Code, Compact }
+priv enum TurnKind { Prompt, Bash, Code, Compact, Models }
 
 // Only fullscreen prompts carry display metadata. Usually the text sent to
 // the worker already matches the editor and no second copy is needed.
@@ -14,6 +14,9 @@ priv enum TurnKind { Prompt, Bash, Code, Compact }
 pub struct Submission {
     timestamp: Option<u64> = .None,
     original: str = "",
+    // Only set for an editor.
+    @std.Json(omit_empty) id: str = "",
+    @std.Json(omit_empty) key: str = "",
 }
 
 @derive(std.Json)
@@ -64,6 +67,7 @@ priv fn supervised_turn() -> u8
     let session = job.session
     let outcome = match job.kind {
         _ if o.demo && !(job.kind is .Prompt) => problem("Local tools are disabled in demo mode.")
+        .Models => editor_models(o)?
         .Compact => compact_context(o, mut session)?
         .Bash => manual_bash(o, job.text)
         .Code => code_mode(o, job.text, mut session.store, mut session.changes)

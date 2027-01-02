@@ -59,7 +59,7 @@ Each hook in `~/.ben/hooks.json` names one or more events and the file to run. E
 | `run` | A file in `~/.ben/hooks/`, or a path starting with `/` or `~/`. |
 | `name` | A name for lists and messages. Defaults to the file name without its ending. |
 | `provider`, `model` | Run only for these, such as `grok` or `claude-*`. |
-| `tool` | `bash`, `read`, `list`, `search`, `write`, `edit`, `codemode` or `task_output`. |
+| `tool` | `bash`, `read`, `list`, `search`, `write`, `edit`, `codemode` or `task_output`. A tool from an [editor's MCP server](acp.md#your-own-tools-mcp) is `mcp_SERVER_TOOL`. |
 | `files` | Run only when the tool has a path that matches, such as `*.ts` or `src/*`. |
 | `agent` | Run only for `main`, which is the chat itself, or these [named agents](isolation.md#ask-other-models). Unnamed ones are called `subagent`. |
 | `project` | Run only in this project. Worktrees count as the same project. |
@@ -129,7 +129,7 @@ Hooks run in the order they are listed. Each one sees the changes the previous o
 
 - `mode` is `ask`, `auto`, `full` or `read-only`, as it was when the turn started.
 - `agent` is `main` for the chat itself.
-- `source` is `chat`, `run` for `-p`, `acp` for an editor, `notification` when a background task woke Ben, or `agent`.
+- `source` is `chat`, `run` for `-p`, `acp` for an editor or app, `notification` when a background task woke Ben, or `agent`.
 - `usage` covers the session so far.
 - `tool` is present for tool events. It has `path` for file tools, and `result`, `ok` and `elapsed_ms` in `after_tool`. `manual` is true for commands you typed with `!` or `/bg`.
 - `prompt` is present in `prompt_submit` and `agent_start`.
@@ -339,7 +339,7 @@ If a hook crashes, times out or gives an answer that its event does not accept, 
 
 - **A hook can never approve an action.** It can only deny, ask or change it.
 - Hooks also run in subagents, with the agent's own provider and model. `before_tool` does not run for the `subagent` tool itself. Use `agent_start`.
-- Tools called from [code mode](code-mode.md) run the same hooks. MCP tools go through Bash, so match `bash` and check for `ben mcp call`.
+- Tools called from [code mode](code-mode.md) run the same hooks. Servers added with `ben mcp add` go through Bash, so match `bash` and check for `ben mcp call`.
 - `after_edit` covers Ben's file tools, not files that a Bash command changes.
 - Stopping a turn also stops its hooks. `turn_end` does not run for a stopped turn.
 - A hook's background processes end when the hook does.

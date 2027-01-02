@@ -73,7 +73,9 @@ priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state:
         if i >= 32 || frame.arguments.len() > CODE_ARGS { return problem("Code mode tool limit exceeded.") }
         let call = Invocation { name: frame.name, arguments: frame.arguments }
         event(o, "tool", clipped(call.arguments, 100), "code → ${call.name}")
+        call_start(o, "", call)
         let result = local_call(o, call, mut changes)
+        call_end(o, "", result)
         child.write_all("${std.json.encode(result)}\n")?
     }
     problem("Too many code mode calls.")

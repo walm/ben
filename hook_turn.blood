@@ -46,7 +46,7 @@ priv fn last_answer(s: Session) -> str {
 
 // A hook can send Ben back to work a few times, for example until the tests
 // pass. Each round is a normal turn with its own budget and approvals.
-priv fn finish_hooks(mut o: Options, system: str, move first: Outcome, mut session: Session) -> Outcome
+priv fn finish_hooks(mut o: Options, system: str, move first: Outcome, mut session: Session, id: str = "") -> Outcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Poll }
     fails { std.sys.IoError } {
     let name = if o.worker_job { "agent_end" } else { "turn_end" }
@@ -79,7 +79,7 @@ priv fn finish_hooks(mut o: Options, system: str, move first: Outcome, mut sessi
             return result
         }
         event(o, "hook", "A hook sent Ben back to work ($attempt/$HOOK_ROUNDS).")
-        result = task(o, system, masked("$HOOK_MARK${r.again[1..]}"), mut session)?
+        result = task(o, system, masked("$HOOK_MARK${r.again[1..]}"), mut session, Submission { id: if id.is_empty() { "" } else { "$id-h$attempt" } })?
     }
     result
 }

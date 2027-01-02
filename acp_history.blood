@@ -1,0 +1,135 @@
+namespace ben
+
+// Saved chats as a client sees them: names, lists and their past messages.
+priv const TITLE_FILE: str = "title.txt"
+priv const SESSION_PAGE: u64 = 50
+
+priv fn session_label(text: str) -> str {
+    let lines = visible(text).trim().lines()
+    if lines.is_empty() { return "" }
+    clipped(lines[0].trim(), 120).replace("\n… [truncated]", "…")
+}
+
+priv fn save_title(path: str, title: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() { return }
+    let dir = std.path.parent(path) ?? return
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/$TITLE_FILE", title)?
+}
+
+// The name the user gave, or the first prompt.
+priv fn session_title(dir: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.read_regular_bounded_nofollow("$dir/$TITLE_FILE", 4096)) is .Ok(bytes) {
+        let title = session_label(bytes.to_str() ?? "")
+        if !title.is_empty() { return title }
+    }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/transcript.json", 16_777_216) ?? return ""
+    let first = std.json.Cursor.new(data.view_of()).index(0) ?? return ""
+    let original = first.str_or("original_prompt", "") ?? ""
+    session_label(if original.is_empty() { first.str_or("content", "") ?? "" } else { original })
+}
+
+priv fn session_id_ok(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for c in id.chars() { if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') && c != '-' { return false } }
+    true
+}
+
+// The directory of a saved chat in any project, or nothing.
+priv fn find_session(id: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !session_id_ok(id) { return "" }
+    for root in project_dirs()? { if std.sys.Fs.exists("$root/$id")? { return "$root/$id" } }
+    ""
+}
+
+priv struct SavedChat { id: str, dir: str, time: std.time.Timestamp }
+
+// Newest first, 50 at a time. The cursor is the last chat of the page before.
+priv fn session_page(id: str, params: std.json.Value, hidden: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let only = ""
+    if given(params, "cwd") is .Some(v) {
+        let path = v.as_str() ?? ""
+        if !path.starts_with("/") { return rpc_error(id, -32602, "Expected an absolute cwd") }
+        only = std.sys.Fs.resolve(path) ?? path
+    }
+    let all: Vec<SavedChat> = []
+    for root in project_dirs()? {
+        if hidden || (!only.is_empty() && !root.ends_with("/${std.hash.xxh64(only, 0)}")) { continue }
+        for e in entries(root)? { if session_id_ok(e.id) { all.push(SavedChat { id: e.id.clone(), dir: "$root/${e.id}", time: e.time }) } }
+    }
+    all.sort_by { a, b => std.Ord.cmp(b.time.ns, a.time.ns) }
+    let at: u64 = 0
+    if given(params, "cursor") is .Some(v) {
+        let last = v.as_str() ?? ""
+        for i in 0..all.len() { if all[i].id == last { at = i + 1; break } } else { return rpc_error(id, -32602, "Unknown cursor") }
+    }
+    let rows: Vec<str> = []
+    while at < all.len() && rows.len() < SESSION_PAGE {
+        let chat = all[at]
+        at += 1
+        let info = saved_info(chat.dir) ?? continue
+        let title = session_title(chat.dir)
+        rows.push(obj([("sessionId", js(chat.id)), ("cwd", js(info.project)), ("title", if title.is_empty() { "" } else { js(title) }), ("updatedAt", js(std.time.format_rfc3339(chat.time)))]))
+    }
+    let next = if at < all.len() && at > 0 { js(all[at - 1].id) } else { "" }
+    rpc_result(id, obj([("sessions", list_of(rows)), ("nextCursor", next)]))
+}
+
+priv fn history_blocks(m: Message) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = if m.original_prompt.is_empty() { m.content.clone() } else { m.original_prompt.clone() }
+    if !text.is_empty() { out.push(text_block(text)) }
+    for image in m.images { out.push(obj([("type", js("image")), ("mimeType", js(image.mime)), ("data", js(image.data))])) }
+    out
+}
+
+priv fn replay_message(d: Desk, kind: str, id: str, blocks: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if blocks.is_empty() { return }
+    if d.link.v2 { return desk_note(d, kind, [("messageId", js(id)), ("content", list_of(blocks))])? }
+    for block in blocks { desk_note(d, "${kind}_chunk", [("messageId", js(id)), ("content", block.clone())])? }
+}
+
+// Send the whole conversation as updates. Reports that woke Ben and work that
+// hooks asked for are not the user's messages, so they stay out.
+priv fn desk_replay(d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let messages = d.session.messages
+    for i in 0..messages.len() {
+        let m = messages[i]
+        let id = if m.id.is_empty() { "h-$i" } else { m.id.clone() }
+        if m.role == "user" {
+            if m.content.starts_with("[Ben task notification]") || m.content.starts_with(HOOK_MARK) { continue }
+            replay_message(d, "user_message", id, history_blocks(m))?
+        }
+        if m.role != "assistant" { continue }
+        if !m.content.is_empty() { replay_message(d, "agent_message", id, [text_block(m.content)])? }
+        for n in 0..m.tool_calls.len() {
+            let call = m.tool_calls[n].function
+            let at = i + 1 + n
+            let text = if at < messages.len() && messages[at].role == "tool" { messages[at].content.clone() } else { "" }
+            let failed = text.starts_with("Error: ")
+            let content: Vec<str> = []
+            if !failed && past_change(call) is .Some(c) { content.push(diff_block(d.link, c, d.cwd)) }
+            else if !text.is_empty() { content.push(shown_text(if failed { text[7..].clone() } else { text })) }
+            let fields: Vec<(str, str)> = [("toolCallId", js("$id.$n")), ("status", js(if failed { "failed" } else { "completed" })), ("content", list_of(content))]
+            for f in card_fields(call.name, call.arguments, d.cwd) { fields.push(f.clone()) }
+            desk_note(d, if d.link.v2 { "tool_call_update" } else { "tool_call" }, fields)?
+        }
+    }
+    if d.live { for line in d.turn.trail { editor_send(line)? } }
+    if d.link.v2 {
+        desk_note(d, "replay_complete", [])?
+        for t in d.side.recent {
+            if t.id == 0 || t.group == 0 || !t.status.is_empty() { continue }
+            agent_announce(d, t)?
+            child_note(d, t.id, "replay_complete", [])?
+        }
+    }
+}
+
+// The transcript keeps what an edit replaced, but not the lines around it.
+// Only v1 can show that, since a patch needs its place in the file.
+priv fn past_change(call: Invocation) -> Option<FileChange> {
+    if call.name != "edit" { return .None }
+    let args = std.json.decode<FileArgs>(call.arguments) ?? return .None
+    .Some(FileChange { path: args.path.clone(), before: .Some(args.old_text ?? return .None), after: args.new_text ?? return .None })
+}

@@ -18,6 +18,10 @@ priv fn active_window(o: Options) -> u64 {
     else { o.catalog_window }
 }
 
+// What a client shows beside a chat. Cost is in billionths of a dollar.
+@derive(Copy, std.Json)
+priv struct SessionMeter { used: u64 = 0, size: u64 = 0, cost: u64 = 0 }
+
 priv fn apply_window(mut m: Metrics, o: Options) {
     m.window = active_window(o)
     m.maximum = o.provider == "chatgpt" && o.context_window == 0 && o.catalog_max > o.catalog_window

@@ -1,127 +1,502 @@
 namespace ben
 
-priv struct EditorTurn {
-    key: str,
-    approval: str = "",
-    streamed: bool = false,
-    tools: Vec<str> = [],
+priv struct OpenCall {
+    id: str,
+    name: str,
+    arguments: str,
+    // The client shows a terminal or a change instead of the plain result.
+    terminal: str = "",
+    content: Vec<str> = [],
+    output: str = "",
+    shown: u64 = 0,
 }
 
-priv fn editor_update(key: str, update: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    editor_send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${std.json.encode(key)},\"update\":$update}}")?
+priv struct DeskTurn {
+    kind: TurnKind = .Prompt,
+    prompt: HeldPrompt = HeldPrompt { asks: [] },
+    o: Options = Options {},
+    notification: bool = false,
+    inserted: bool = false,
+    // The reply the client is reading, and whether it got any text.
+    reply: str = "",
+    said: bool = false,
+    calls: Vec<OpenCall> = [],
+    nested: u64 = 0,
+    // The open permission request. Its name and details say what it allows.
+    ask: str = "",
+    ask_name: str = "",
+    ask_details: str = "",
+    forced: bool = false,
+    allow_all: bool = false,
+    group: u64 = 0,
+    stopping: bool = false,
+    since: u64 = 0,
+    compaction: str = "",
+    // Updates of this turn, for a client that reopens the chat meanwhile.
+    trail: Vec<str> = [],
+    size: u64 = 0,
 }
 
-priv fn editor_text(key: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+// Updates that belong to the conversation itself.
+priv fn desk_say(mut d: Desk, kind: str, fields: Vec<(str, str)>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = editor_note(d.key, kind, fields)
+    if d.live && d.turn.size < 16_777_216 { d.turn.size += line.len(); d.turn.trail.push(line.clone()) }
+    editor_send(line)?
+}
+
+priv fn desk_chunk(mut d: Desk, kind: str, id: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if text.is_empty() { return }
-    editor_update(key, "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}")?
+    desk_say(mut d, kind, [("messageId", js(id)), ("content", text_block(text))])?
 }
 
-priv fn editor_allow(result: std.json.Value) -> bool {
-    let raw = std.json.encode(result)
-    let choice = std.json.Cursor.new(raw).field("outcome") ?? return false
-    (choice.str_or("outcome", "") ?? "") == "selected" && (choice.str_or("optionId", "") ?? "") == "allow-once"
+priv fn desk_text(mut d: Desk, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if text.is_empty() { return }
+    d.turn.said = true
+    let id = if d.turn.reply.is_empty() { "${d.turn.prompt.id}-1" } else { d.turn.reply.clone() }
+    desk_chunk(mut d, "agent_message_chunk", id, text)?
 }
 
-priv fn editor_progress(mut turn: EditorTurn, frame: Event)
-    needs { std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
-    match frame.kind {
-        "delta" | "progress" => {
-            editor_text(turn.key, frame.content)?
-            turn.streamed = frame.kind == "delta"
+// The prompt is part of the chat now. In v2 this answers its request.
+priv fn desk_insert(mut d: Desk, p: HeldPrompt) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !p.key.is_empty() { d.keys.push((p.key.clone(), p.id.clone())) }
+    if !d.link.v2 { return }
+    for id in p.asks { editor_send(rpc_result(id, obj([("messageId", js(p.id))])))? }
+    desk_say(mut d, "user_message", [("messageId", js(p.id)), ("content", p.blocks.clone())])?
+}
+
+priv fn desk_begin(mut d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if d.turn.inserted { return }
+    d.turn.inserted = true
+    if !d.turn.notification {
+        let p = d.turn.prompt.clone()
+        desk_insert(mut d, p)?
+        d.turn.prompt.asks = if d.link.v2 { [] } else { p.asks }
+    }
+    desk_state(d, "running")?
+}
+
+pub fn HeldPrompt.clone(p: HeldPrompt) -> HeldPrompt {
+    HeldPrompt { asks: p.asks.clone(), text: p.text.clone(), images: p.images.clone(), id: p.id.clone(), key: p.key.clone(), blocks: p.blocks.clone() }
+}
+
+priv fn local_word(text: str) -> str {
+    let (word, _) = split_command(text.trim())
+    match word { "/undo" | "/redo" | "/stats" | "/context" | "/ask" | "/compact" => word, _ => "" }
+}
+
+// What a turn of this chat may do. The client decides each request here,
+// with the current mode, so the turn itself always asks.
+priv fn desk_policy(d: Desk) -> Options {
+    let o = d.o.clone()
+    o.action = "chat"
+    o.fullscreen = true
+    o.editor = true
+    o.markdown_width = 0
+    o.notification = d.turn.notification
+    o.supervise_steering = d.link.v2 && !o.demo
+    o.supervise_agents = (d.link.v2 || d.link.subagents) && !o.demo && !d.turn.notification
+    o.supervise_bash = false
+    o.remote_tools = desk_tools(d)
+    o.stream = true
+    o
+}
+
+priv fn desk_next(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, mut lines: RpcLines) needs { DeskSystem } fails { std.sys.IoError } {
+    let notify = has_notification(d.side)
+    if (d.held.is_empty() && !notify) || desk_waits(d) { return }
+    d.turn = DeskTurn {}
+    if notify {
+        d.turn.notification = true
+        d.turn.prompt = HeldPrompt { asks: [], id: "n${random_text()?[..16]}", text: desk_reports(mut d) }
+    } else { d.turn.prompt = d.held.try_remove(0) ?? return }
+    d.live = true
+    let text = d.turn.prompt.text.clone()
+    let word = if notify { "" } else { local_word(text) }
+    let _ = load_hooks(mut d.o)
+    d.o.scope.source = "acp"
+    let active = desk_policy(d)
+    active.images = d.turn.prompt.images.clone()
+    d.turn.o = active.clone()
+    if !word.is_empty() && !(word == "/compact" && !d.o.demo) {
+        desk_begin(mut d)?
+        let result = desk_command(mut d, bg, word, split_command(text.trim()).1)
+        return desk_finish(mut d, result)?
+    }
+    let gap = provider_gap(d.o)?
+    if !gap.is_empty() {
+        // Nobody sent a background report, so there is no request to refuse.
+        if notify { desk_begin(mut d)? }
+        return desk_finish(mut d, problem(gap), -32000)?
+    }
+    if word == "/compact" { d.turn.kind = .Compact }
+    active.scope.mode = hook_mode(d.o)
+    active.mode = .Ask
+    active.interactive = true
+    d.session.changes = EditBatch { enabled: !d.o.demo }
+    let p = d.turn.prompt
+    let sent = Submission { timestamp: .Some(now_seconds()), id: p.id.clone(), key: p.key.clone() }
+    lines = RpcLines {}
+    child.push_linear(start_turn(active, text, d.session, "", d.turn.kind, sent)?)
+    if word == "/compact" {
+        desk_begin(mut d)?
+        desk_compaction(mut d, "in_progress", "")?
+    } else if d.o.demo || notify { desk_begin(mut d)? }
+}
+
+priv fn desk_command(mut d: Desk, bg: Background, word: str, rest: str) -> Outcome needs { DeskSystem } {
+    try {
+        match word {
+            "/undo" | "/redo" => edit_command(d.session.path, mut d.edits, word, EditBatch {}, false)?
+            "/stats" => Outcome { ok: true, content: "```\n${stats_text(d.session.ledger, d.session.totals, 80, false)}\n```" }
+            "/context" => Outcome { ok: true, content: context_info(d.o, d.session) }
+            "/ask" => {
+                if !(d.link.v2 || d.link.subagents) { return problem("This client cannot show background agents.") }
+                let o = d.turn.o.clone()
+                ask_agents(bg, mut d.side, o, d.session, rest)
+            }
+            _ => problem("Unavailable in demo mode.")
         }
-        "tool" => {
-            turn.streamed = false
-            // Calls made inside a script have their own previews, but the
-            // coordinator reports only one result for the whole script.
-            if frame.name.starts_with("code → ") { return }
-            let key = random_text()?
-            turn.tools.push(key.clone())
-            let title = std.json.encode(visible("${frame.name} · ${frame.content}"))
-            editor_update(turn.key, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"$key\",\"title\":$title,\"kind\":\"other\",\"status\":\"in_progress\"}")?
+    } catch {
+        std.sys.IoError { path, kind } => problem("$path · ${kind.message()}")
+    }
+}
+
+priv fn desk_compaction(mut d: Desk, status: str, error: str) needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    if d.turn.compaction.is_empty() { d.turn.compaction = "c${random_text()?[..16]}" }
+    if d.link.v2 || d.link.compaction {
+        desk_note(d, "compaction_update", [("compactionId", js(d.turn.compaction)), ("status", js(status)), ("error", if error.is_empty() { "" } else { js(error) })])?
+    }
+}
+
+priv fn desk_reply(mut child: Vec<std.sys.PipeChild>, text: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    for c in mut child { c.write_all("$text\n")? }
+}
+
+priv fn desk_read(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, mut lines: RpcLines) needs { DeskSystem } fails { std.sys.IoError } {
+    let ended = false
+    for c in mut child {
+        let n = c.read_within(mut lines.data, 15_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1
+            std.sys.IoError { .. } => 0
         }
-        "result" => {
-            if turn.tools.is_empty() { return }
-            let key = turn.tools.try_remove(0) ?? return
-            let status = if frame.content.starts_with("ok · ") { "completed" } else { "failed" }
-            editor_update(turn.key, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"$key\",\"status\":\"$status\"}")?
+        ended = n == 0
+    }
+    while rpc_line(mut lines, TURN_LIMIT)? is .Some(line) {
+        let frame = std.json.decode<Event>(line) ?? continue
+        if frame.kind != "finish" { desk_event(mut d, bg, mut child, frame)?; continue }
+        let old = std.mem.replace(mut child, Vec.new_linear<std.sys.PipeChild>())
+        for c in move old { std.sys.PipeChild.abort(move c) }
+        let result = std.json.decode<TurnResult>(frame.content) ?? return desk_lost(mut d, "Invalid turn result.")?
+        d.session = move result.session
+        return desk_finish(mut d, result.outcome)?
+    }
+    if ended || (d.turn.stopping && wall_ms() > d.turn.since + 2500) {
+        let old = std.mem.replace(mut child, Vec.new_linear<std.sys.PipeChild>())
+        for c in move old { std.sys.PipeChild.abort(move c) }
+        desk_lost(mut d, "The turn ended unexpectedly.")?
+    }
+}
+
+// The turn's own copy of the chat is gone. Continue from the last checkpoint.
+priv fn desk_lost(mut d: Desk, why: str) needs { DeskSystem } fails { std.sys.IoError } {
+    d.session.changes = EditBatch {}
+    let error = refresh(mut d.session)?
+    desk_finish(mut d, problem(if error.is_empty() { why } else { error }))?
+}
+
+priv fn desk_finish(mut d: Desk, result: Outcome, code: i64 = -32603) needs { DeskSystem } fails { std.sys.IoError } {
+    desk_withdraw(mut d)?
+    for c in std.mem.replace(mut d.turn.calls, []) { desk_result(mut d, c, problem("Interrupted."))? }
+    let stopped = d.turn.stopping && !result.ok
+    if d.turn.kind is .Compact { desk_compaction(mut d, if result.ok { "completed" } else if stopped { "cancelled" } else { "failed" }, if result.ok || stopped { "" } else { result.content })? }
+    if d.o.demo { desk_demo_ids(mut d); for c in d.session.changes.files { desk_demo_change(mut d, c)? }; d.session.changes = EditBatch {} }
+    let shown = d.turn.o.clone()
+    shown.json = false
+    remember_changes(shown, mut d.session, mut d.edits)
+    let limited = result.content == turn_limit_message(d.turn.o.turns)
+    let local = !local_word(d.turn.prompt.text).is_empty() && !d.turn.notification
+    let fine = result.ok || limited || (local && !stopped)
+    if !d.turn.inserted && !fine && !stopped {
+        // A hook or a setting refused it. The prompt never joined the chat.
+        for id in d.turn.prompt.asks { editor_send(rpc_error(id, code, visible(result.content)))? }
+        d.live = false
+        return
+    }
+    if !d.turn.inserted && stopped && d.link.v2 {
+        for id in d.turn.prompt.asks { editor_send(rpc_error(id, -32800, "Cancelled"))? }
+        d.live = false
+        return
+    }
+    desk_begin(mut d)?
+    if fine && !d.turn.said { desk_text(mut d, result.content)? }
+    if d.title.is_empty() && !d.turn.notification && !local {
+        d.title = session_label(d.turn.prompt.text)
+    }
+    if !local { desk_info(d)? }
+    if d.session.metrics.context > 0 { let meter = desk_meter(d); desk_usage(mut d, meter)? }
+    let stop = if stopped { "cancelled" } else if limited { "max_turn_requests" } else if fine { "end_turn" } else { "error" }
+    d.live = false
+    let reason = visible(result.content)
+    if stop == "error" && d.turn.notification { desk_notice(d, "error", reason)? }
+    desk_state(d, "idle", stop, if stop == "error" { obj([("code", "$code"), ("message", js(reason))]) } else { "" })?
+    for id in d.turn.prompt.asks { editor_send(if stop == "error" { rpc_error(id, code, reason) } else { rpc_result(id, obj([("stopReason", js(stop))])) })? }
+    d.turn = DeskTurn {}
+}
+
+priv fn desk_event(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, e: Event) needs { DeskSystem } fails { std.sys.IoError } {
+    if d.turn.stopping && (e.kind == "approval" || e.kind == "agent" || e.kind == "steering" || e.kind == "task-output" || e.kind == "remote") { return }
+    match e.kind {
+        "inserted" => desk_begin(mut d)?
+        "reply-start" => { d.turn.reply = e.content.clone(); d.turn.said = false }
+        "delta" => desk_text(mut d, e.content)?
+        "reply" => { desk_text(mut d, e.content)?; d.turn.said = true }
+        "summary" => {
+            let id = "${if d.turn.reply.is_empty() { d.turn.prompt.id.clone() } else { d.turn.reply.clone() }}-thought"
+            desk_chunk(mut d, "agent_thought_chunk", id, e.content)?
         }
-        "approval" => {
-            turn.approval = random_text()?
-            let key = if turn.tools.is_empty() { "permission" } else { turn.tools[0].clone() }
-            let title = std.json.encode(visible("${frame.name} · ${frame.content}"))
-            let options = r#"[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"reject-once","name":"Deny","kind":"reject_once"}]"#
-            editor_send("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(turn.approval)},\"method\":\"session/request_permission\",\"params\":{\"sessionId\":${std.json.encode(turn.key)},\"toolCall\":{\"toolCallId\":\"$key\",\"title\":$title},\"options\":$options}}")?
+        "meter" => desk_usage(mut d, std.json.decode<SessionMeter>(e.content) ?? return)?
+        "compacted" => { desk_compaction(mut d, "completed", "")?; d.turn.compaction = "" }
+        "hook" => desk_notice(d, "info", e.content)?
+        "progress" => { if e.content != "Compacting earlier messages…" { desk_notice(d, "warning", e.content)? } }
+        "call" => desk_call(mut d, std.json.decode<EditorCall>(e.content) ?? return)?
+        "done" => {
+            let r = std.json.decode<EditorCall>(e.content) ?? return
+            let index = d.turn.calls.len()
+            for i in 0..d.turn.calls.len() { if d.turn.calls[i].id == r.id || (r.id.is_empty() && i + 1 == d.turn.calls.len()) { index = i; break } }
+            let call = d.turn.calls.try_remove(index) ?? return
+            desk_result(mut d, call, Outcome { ok: r.ok, content: r.content })?
         }
+        "change" => desk_change(mut d, std.json.decode<FileChange>(e.content) ?? return)?
+        "command-start" | "command" | "command-end" => desk_shell(mut d, e)?
+        "approval" => desk_approval(mut d, bg, mut child, e)?
+        "agent" => {
+            let request = std.json.decode<AgentRequest>(e.content) ?? AgentRequest { task: "" }
+            let o = d.turn.o.clone()
+            let result = if d.turn.notification { problem("Agents cannot run in the background here.") } else { start_agent(bg, mut d.side, o, request, d.turn.group) }
+            if result.ok {
+                if d.turn.group == 0 { d.turn.group = d.side.serial }
+                if !d.turn.calls.is_empty() {
+                    let last = d.turn.calls.len() - 1
+                    d.turn.calls[last].content.push(obj([("type", js("session")), ("sessionId", js(child_key(d, d.side.serial)))]))
+                }
+            }
+            desk_tasks(mut d, bg)?
+            desk_reply(mut child, std.json.encode(result))?
+        }
+        "task-output" => {
+            desk_tasks(mut d, bg)?
+            desk_reply(mut child, std.json.encode(read_task_output(d.side, e.content)))?
+        }
+        "remote" => desk_remote(mut d, mut child, e)?
+        "steering" => desk_steer(mut d, mut child)?
+        "tool" | "result" | "job-start" | "job-done" | "job-failed" => { if d.o.demo { desk_demo(mut d, e)? } }
         _ => ()
     }
 }
 
-// While the turn runs accept cancellation and exactly one correlated response
-// to each approval. Never let a prompt or a stale response satisfy an approval.
-priv fn editor_control(mut client: EditorConnection, mut turn: EditorTurn, mut child: std.sys.PipeChild) -> bool
-    needs { std.sys.Process, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
-    // Bound a burst of input so a busy editor can't starve model output.
-    for _ in 0..32 {
-        let .Some(raw) = editor_read(mut client, false)? else { break }
-        let .Some(msg) = editor_message(raw)? else { continue }
-        if msg.method == "session/cancel" && msg.id == .Null {
-            let session_id = msg.params.get("sessionId") ?? continue
-            if session_id == (std.json.Value.Str { value: turn.key.clone() }) { return true }
-        } else if !msg.method.is_empty() && msg.id != .Null {
-            editor_send(rpc_error(std.json.encode(msg.id), -32000, "A prompt is already running"))?
-        } else if msg.method.is_empty() && !turn.approval.is_empty() && msg.id == (std.json.Value.Str { value: turn.approval.clone() }) {
-            let allow = msg.error == .Null && editor_allow(msg.result)
-            turn.approval = ""
-            child.write_all(if allow { "allow\n" } else { "deny\n" })?
-        }
+// Prompts sent during a turn join it between two model calls. Commands and
+// skills need a turn of their own, and keep the order they were sent in.
+priv fn desk_steer(mut d: Desk, mut child: Vec<std.sys.PipeChild>) needs { DeskSystem } fails { std.sys.IoError } {
+    let batch: Vec<Message> = []
+    while !d.held.is_empty() && !d.held[0].text.starts_with("/") && !d.held[0].text.starts_with("$$") {
+        let p = d.held.try_remove(0) ?? break
+        batch.push(Message { role: "user", content: p.text.clone(), images: p.images.clone(), timestamp: .Some(now_seconds()), id: p.id.clone(), key: p.key.clone() })
+        desk_insert(mut d, p)?
     }
-    if client.eof && !turn.approval.is_empty() {
-        turn.approval = ""
-        child.write_all("deny\n")?
-    }
-    false
+    let raw = std.json.encode(batch)
+    for c in mut child { c.write_all("${raw.len()}\n$raw")? }
 }
 
-priv fn editor_turn(o: Options, mut client: EditorConnection, index: u64, id: str, key: str, text: str) -> str
-    needs { std.sys.Clock, std.sys.Process, std.sys.Poll, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
-    let active = o.clone()
-    active.interactive = true
-    active.json = true
-    active.ephemeral = true
-    let child = start_turn(active, text, client.sessions[index].chat, client.sessions[index].cwd)?
-    defer std.sys.PipeChild.abort(move child)
-    let turn = EditorTurn { key: key.clone() }
-    let lines = RpcLines {}
-    let cancelled = rpc_result(id, r#"{"stopReason":"cancelled"}"#)
-    let stopping = false
-    let stop = std.time.Timer.start()
-    loop {
-        if !stopping && editor_control(mut client, mut turn, mut child)? {
-            stopping = true
-            stop = std.time.Timer.start()
-            child.close_stdin()
-        }
-        if stopping && stop.elapsed_ms() > 1500 { return cancelled }
-        if rpc_line(mut lines, TURN_LIMIT)? is .Some(line) {
-            let frame = std.json.decode<Event>(line) ?? return rpc_error(id, -32603, "Invalid turn event")
-            if frame.kind == "finish" {
-                let result = std.json.decode<TurnResult>(frame.content) ?? return rpc_error(id, -32603, "Invalid turn result")
-                client.sessions[index].chat = move result.session
-                if stopping { return cancelled }
-                if !result.outcome.ok { return rpc_error(id, -32000, visible(result.outcome.content)) }
-                if !turn.streamed { editor_text(key, result.outcome.content)? }
-                return rpc_result(id, r#"{"stopReason":"end_turn"}"#)
-            }
-            if !stopping { editor_progress(mut turn, frame)? }
-            continue
-        }
-        let n = child.read_within(mut lines.data, 25_000_000) catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue
-            e => fail e
-        }
-        if n == 0 {
-            if stopping { return cancelled }
-            return rpc_error(id, -32603, "Turn disconnected")
-        }
+priv fn desk_call(mut d: Desk, e: EditorCall) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id = e.id.clone()
+    if id.is_empty() {
+        d.turn.nested += 1
+        id = "${if d.turn.calls.is_empty() { d.turn.prompt.id.clone() } else { d.turn.calls[d.turn.calls.len() - 1].id.clone() }}.s${d.turn.nested}"
     }
+    let fields: Vec<(str, str)> = [("toolCallId", js(id)), ("status", js("in_progress"))]
+    for f in card_fields(e.name, e.arguments, d.cwd) { fields.push(f.clone()) }
+    desk_say(mut d, if d.link.v2 { "tool_call_update" } else { "tool_call" }, fields)?
+    d.turn.calls.push(OpenCall { id, name: e.name.clone(), arguments: e.arguments.clone() })
+}
+
+priv fn desk_result(mut d: Desk, c: OpenCall, result: Outcome) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let content = c.content.clone()
+    // A terminal already shows what its command printed.
+    let plain = !result.content.is_empty() && !(result.ok && !content.is_empty()) && (c.terminal.is_empty() || !result.content.starts_with("Exit "))
+    if plain { content.push(shown_text(result.content)) }
+    let status = if result.ok { "completed" } else if d.turn.stopping && d.link.v2 { "cancelled" } else { "failed" }
+    desk_say(mut d, "tool_call_update", [("toolCallId", js(c.id)), ("status", js(status)), ("content", if content.is_empty() { "" } else { list_of(content) })])?
+}
+
+priv fn desk_content(mut d: Desk, index: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let fields: Vec<(str, str)> = [("toolCallId", js(d.turn.calls[index].id)), ("content", list_of(d.turn.calls[index].content))]
+    desk_say(mut d, "tool_call_update", fields)?
+}
+
+priv fn desk_change(mut d: Desk, c: FileChange) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if d.turn.calls.is_empty() { return }
+    let last = d.turn.calls.len() - 1
+    d.turn.calls[last].content = [diff_block(d.link, c, d.cwd)]
+    desk_content(mut d, last)?
+}
+
+// Live output of the command that is running.
+priv fn desk_shell(mut d: Desk, e: Event) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    // The demo plays commands that no model asked for.
+    if d.o.demo && e.kind == "command-start" {
+        d.turn.nested += 1
+        desk_call(mut d, EditorCall { id: "${d.turn.prompt.id}.${d.turn.nested}", name: "bash", arguments: obj([("command", js(e.content))]) })?
+    }
+    if d.turn.calls.is_empty() { return }
+    let last = d.turn.calls.len() - 1
+    let id = d.turn.calls[last].id.clone()
+    if e.kind == "command-start" {
+        d.turn.calls[last].terminal = "$id-terminal"
+        if !d.link.v2 { return }
+        let terminal = d.turn.calls[last].terminal.clone()
+        desk_say(mut d, "terminal_update", [("terminalId", js(terminal)), ("command", js(e.content)), ("cwd", js(d.cwd))])?
+        d.turn.calls[last].content = [obj([("type", js("terminal")), ("terminalId", js(terminal))])]
+        return desk_content(mut d, last)?
+    }
+    let terminal = d.turn.calls[last].terminal.clone()
+    if terminal.is_empty() { return }
+    if e.kind == "command" {
+        if d.link.v2 {
+            return desk_say(mut d, "terminal_output_chunk", [("terminalId", js(terminal)), ("data", js(std.enc.base64_str(std.bytes.of_str(e.content), .Standard)))])?
+        }
+        // v1 replaces the whole output each time, so keep it short and rare.
+        d.turn.calls[last].output.push(e.content)
+        let text = d.turn.calls[last].output
+        let from = text.floor_char_boundary(text.len().saturating_sub(8192))
+        let now = wall_ms()
+        if now < d.turn.calls[last].shown + 250 { return }
+        d.turn.calls[last].shown = now
+        let piece = shown_text("${if from > 0 { "…" } else { "" }}${text[from..]}")
+        return desk_note(d, "tool_call_update", [("toolCallId", js(id)), ("content", list_of([piece]))])?
+    }
+    if d.link.v2 { desk_exit(mut d, terminal, e.content)? }
+    if !d.o.demo { return }
+    let call = d.turn.calls.pop() ?? return
+    let output = call.output.clone()
+    desk_result(mut d, call, Outcome { ok: e.content.is_empty(), content: if d.link.v2 { "" } else { output } })?
+}
+
+priv fn desk_exit(mut d: Desk, terminal: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    desk_say(mut d, "terminal_update", [("terminalId", js(terminal)), ("exitStatus", exit_json(if text.is_empty() { "Exit 0" } else { text }))])?
+}
+
+priv fn exit_json(text: str) -> str {
+    if text.starts_with("Exit ") {
+        let (word, _) = split_command(text[5..].clone())
+        let code: Option<u64> = try std.num.parse_u64(word)
+        if code is .Some(n) { return obj([("exitCode", "$n")]) }
+    }
+    if text.starts_with("Done") { obj([("exitCode", "0")]) } else { obj([("signal", js("SIGKILL"))]) }
+}
+
+// The change a file tool proposes, before anyone allowed it.
+priv fn proposed_change(name: str, details: str) -> Option<FileChange> needs { std.sys.Fs } {
+    let args = std.json.decode<FileArgs>(details) ?? return .None
+    let path = workspace_path(args.path) ?? return .None
+    let before = snapshot_file(path) ?? return .None
+    if name == "write" { return .Some(FileChange { path, before, after: args.content ?? return .None }) }
+    let old = args.old_text ?? return .None
+    let text = before ?? return .None
+    if old.is_empty() || text.split(old).len() != 2 { return .None }
+    let after = text.replace(old, args.new_text ?? return .None)
+    .Some(FileChange { path, before: .Some(text), after })
+}
+
+priv fn desk_allows(d: Desk, name: str) -> bool {
+    let mode = approval_mode(d.o, d.turn.prompt.text)
+    if mode is .ReadOnly { return false }
+    auto_allows(mode, name) || (d.turn.allow_all && auto_allows(.Full, name))
+}
+
+priv fn desk_approval(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, e: Event) needs { DeskSystem } fails { std.sys.IoError } {
+    desk_begin(mut d)?
+    d.turn.ask_name = e.name.clone()
+    d.turn.ask_details = e.content.clone()
+    d.turn.forced = e.forced == .Some(true)
+    if approval_mode(d.o, d.turn.prompt.text) is .ReadOnly { return desk_decide(mut d, bg, mut child, false)? }
+    if !d.turn.forced && desk_allows(d, e.name) { return desk_decide(mut d, bg, mut child, true)? }
+    d.requests += 1
+    d.turn.ask = js("${d.link.serial}.${d.requests}")
+    let shell = e.name == "bash" || e.name == "background"
+    let arguments = if shell { obj([("command", js(e.content))]) } else { e.content.clone() }
+    // Ben fills in the arguments a model left out. Show what it asked for.
+    if !shell && !d.turn.calls.is_empty() {
+        let last = d.turn.calls[d.turn.calls.len() - 1]
+        if last.name == e.name { arguments = last.arguments.clone() }
+    }
+    let name = if shell { "bash" } else { e.name[..] }
+    let id = if d.turn.calls.is_empty() { "${d.turn.prompt.id}.0" } else { d.turn.calls[d.turn.calls.len() - 1].id.clone() }
+    let tool: Vec<(str, str)> = [("toolCallId", js(id))]
+    for f in card_fields(name, arguments, d.cwd) { tool.push(f.clone()) }
+    if (name == "write" || name == "edit") && proposed_change(name, e.content) is .Some(c) { tool.push(("content", list_of([diff_block(d.link, c, d.cwd)]))) }
+    let options = permission_options(d.turn.forced)
+    let question = match name { "write" => "Write this file?", "edit" => "Edit this file?", "bash" => if e.name == "background" { "Run this command in the background?" } else { "Run this command?" }, _ => "Allow this tool?" }
+    let fields: Vec<(str, str)> = if !d.link.v2 { [("sessionId", js(d.key)), ("toolCall", obj(tool)), ("options", options)] }
+        else {
+            let subject = if shell { obj([("type", js("command")), ("command", js(e.content)), ("cwd", js(d.cwd)), ("toolCallId", if d.turn.calls.is_empty() { "" } else { js(id) })]) }
+                else { obj([("type", js("tool_call")), ("toolCall", obj(tool))]) }
+            [("sessionId", js(d.key)), ("title", js(question)), ("subject", subject), ("options", options)]
+        }
+    desk_state(d, "requires_action")?
+    editor_send("{\"jsonrpc\":\"2.0\",\"id\":${d.turn.ask},\"method\":\"session/request_permission\",\"params\":${obj(fields)}}")?
+    announce_approval(d.turn.o, approval_mode(d.o), bg, e)
+}
+
+priv fn desk_answer(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, id: str, msg: RpcMessage) needs { DeskSystem } fails { std.sys.IoError } {
+    if !d.live || d.turn.ask.is_empty() || id != d.turn.ask { return }
+    d.turn.ask = ""
+    let choice = editor_choice(msg, d.turn.forced)
+    if choice == "allow-turn" { d.turn.allow_all = true }
+    desk_state(d, "running")?
+    // The mode may have become stricter while the question was open.
+    let allow = choice != "deny" && !(approval_mode(d.o, d.turn.prompt.text) is .ReadOnly)
+    desk_decide(mut d, bg, mut child, allow)?
+}
+
+priv fn desk_decide(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChild>, allow: bool) needs { DeskSystem } fails { std.sys.IoError } {
+    if !allow || d.turn.ask_name != "background" { return desk_reply(mut child, if allow { "allow" } else { "deny" })? }
+    let o = d.turn.o.clone()
+    let result = if d.turn.notification || !d.link.v2 { problem("Background commands are unavailable here.") }
+        else { start_background(bg, mut d.side, o, d.turn.ask_details, true) }
+    if result.ok && !d.turn.calls.is_empty() {
+        let last = d.turn.calls.len() - 1
+        d.turn.calls[last].content = [obj([("type", js("terminal")), ("terminalId", js(task_terminal(d.side.serial)))])]
+    }
+    desk_tasks(mut d, bg)?
+    desk_reply(mut child, std.json.encode(result))?
+}
+
+// The offline demo reports its made-up tools the way the terminal draws them.
+priv fn desk_demo(mut d: Desk, e: Event) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if e.kind == "tool" || e.kind == "job-start" {
+        d.turn.nested += 1
+        let id = "${d.turn.prompt.id}.${d.turn.nested}"
+        let arguments = if (try std.json.Value.parse(e.content)).is_ok() { e.content.clone() } else { obj([("task", js(e.content))]) }
+        return desk_call(mut d, EditorCall { id, name: e.name.clone(), arguments })?
+    }
+    let index = if e.kind == "result" { 0 } else { std.num.parse_u64(e.name) ?? 0 }
+    let call = d.turn.calls.try_remove(std.num.min(index, d.turn.calls.len().saturating_sub(1))) ?? return
+    desk_result(mut d, call, Outcome { ok: e.kind != "job-failed" && !e.content.starts_with("Exit"), content: e.content.clone() })?
+}
+
+// Demo replies are made up, so name them here for a client that replays them.
+priv fn desk_demo_ids(mut d: Desk) {
+    for i in 0..d.session.messages.len() {
+        if !d.session.messages[i].id.is_empty() { continue }
+        d.session.messages[i].id = if d.session.messages[i].role == "user" { d.turn.prompt.id.clone() } else { "${d.turn.prompt.id}-1" }
+    }
+}
+
+priv fn desk_demo_change(mut d: Desk, c: FileChange) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    d.turn.nested += 1
+    let id = "${d.turn.prompt.id}.${d.turn.nested}"
+    desk_call(mut d, EditorCall { id, name: "edit", arguments: obj([("path", js(c.path))]) })?
+    desk_change(mut d, c)?
+    let call = d.turn.calls.pop() ?? return
+    desk_result(mut d, call, Outcome { ok: true, content: "" })?
 }

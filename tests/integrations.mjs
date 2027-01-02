@@ -116,6 +116,8 @@ async function editor(t, respond, args = []) {
     const msg = JSON.parse(value);
     assert.equal(msg.jsonrpc, "2.0");
     if (!expectError) assert.ifError(msg.error && new Error(msg.error.message));
+    // Updates about the chat itself may come at any time.
+    if (/^(available_commands|config_option|current_mode|session_info|usage)_update$/.test(msg.params?.update?.sessionUpdate)) return next(expectError);
     return msg;
   }
   send({ id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
@@ -164,7 +166,7 @@ test("ACP correlates editor approvals with tool calls, preserving independent pe
   assert.equal(calls, 2);
 });
 
-test("ACP auto mode stays in its launch directory and requests only Bash approval", { timeout: 8000 }, async t => {
+test("ACP auto mode only applies in its launch directory and requests only Bash approval", { timeout: 8000 }, async t => {
   let round = 0;
   const { send, next, prompt } = await editor(t, (body, req, res) => {
     const call = (name, args) => ({
@@ -184,7 +186,7 @@ test("ACP auto mode stays in its launch directory and requests only Bash approva
     res.end(JSON.stringify({ choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message }] }));
   }, ["--mode", "auto"]);
   send({ id: 8, method: "session/new", params: { cwd: tmpdir(), mcpServers: [] } });
-  assert.match((await next(true)).error.message, /workspace privileges/);
+  assert.equal((await next()).result.modes.currentModeId, "ask");
   prompt(9, "try tools");
   let approvals = 0;
   for (;;) {

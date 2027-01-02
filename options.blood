@@ -17,6 +17,11 @@ pub struct Options {
     demo: bool = false,
     supervise_agents: bool = false,
     worker_job: bool = false,
+    // The supervisor is an ACP client, which shows each call and change itself.
+    editor: bool = false,
+    // From MCP servers the client connected. The chat's process runs them.
+    @std.Json(omit_empty)
+    remote_tools: Vec<Tool> = [],
     // A background agent prints a readable log and can start from a diff.
     agent_log: bool = false,
     attach_diff: bool = false,
@@ -286,7 +291,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
         return "Choose low, medium, high or default."
     }
     if o.demo {
-        if o.action != "chat" { return "Use --demo with chat." }
+        if o.action != "chat" && o.action != "acp" { return "Use --demo with chat or acp." }
         if o.worktree || o.trust || !o.image_paths.is_empty() { return "Demo mode skips worktrees, project instructions and images." }
         o.provider = "demo"
         o.model = "fake"

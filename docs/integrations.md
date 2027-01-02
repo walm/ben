@@ -98,12 +98,18 @@ In chat, enter the JSON directly without shell quotes. Server listing (`servers`
 
 ## Editor integration
 
-First configure a provider or run `ben login` from your terminal. Configure an editor that supports [Agent Client Protocol v1](https://agentclientprotocol.com/protocol/v1/initialization) to start your Ben executable with the argument `acp`. For a restricted initial session, use `ben --read-only acp`. The process communicates using newline-delimited JSON-RPC on standard input and output.
+Ben works in editors that support the [Agent Client Protocol](https://agentclientprotocol.com). First configure a provider or run `ben login` in your terminal. Then set the editor to start your Ben executable with the argument `acp`.
 
-Ben supports `initialize`, `session/new`, `session/prompt`, `session/update`, `session/request_permission` and `session/cancel`. The agent streams text and tool status. By default, the editor receives a separate approval request for each write and shell command. Only a matching single-use reply grants the request. With `--mode auto`, native workspace edits are automatic and Bash still requires approval. With `--mode full` or `--yes`, both run automatically. Cancellation stops further work and retains the conversation. Completed changes remain in the workspace.
+You can choose the model, effort and approval mode in the editor, reopen saved chats and see each change before you allow it. Chats are shared with the terminal. By default Ben asks before each edit and command.
 
-Start the editor agent in the target directory when using `--trust`, `--mode auto`, `--mode full`, `--yes` or a pre-Bash hook. Sessions require an absolute `cwd` and use the local filesystem. Use `mcpServers: []` in session requests and configure external tools inside Ben. The agent refuses editor-provided server commands.
+Start options go before or after `acp`:
 
-This version accepts text prompts up to a 1 MiB JSON line, runs one prompt at a time and keeps up to 32 independent sessions in memory for the life of the connection. Closing the editor connection discards these conversations. Configure authentication outside the protocol.
+- `ben --read-only acp` never edits or runs commands, whatever the editor asks for.
+- `ben acp --subagents` lets Ben hand work to agents.
+- `--trust`, `--mode auto` and `--mode full` count only in the folder where the editor starts Ben. Use `ben trust` to trust a project everywhere.
+
+An editor can also send its own MCP servers with a chat. Their tools are only there in that chat, and Ben asks before each call unless the mode is `full`. With `--read-only` or `--sandbox`, Ben does not start them.
+
+To build your own app on Ben, see [Build a client](acp.md).
 
 [All guides](README.md)

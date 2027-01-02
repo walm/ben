@@ -99,7 +99,7 @@ priv fn cli_sections() -> Vec<(str, Vec<(str, str, str)>)> {
             ("ben mcp servers", "", "List configured servers"),
             ("ben mcp", "[COMMAND]", "Reload, remove or call one. See ben mcp --help"),
             ("ben plugins", "[ACTION NAME]", "List, init, info, enable or disable"),
-            ("ben acp", "", "Serve ACP on standard input/output"),
+            ("ben acp", "", "Run Ben in an editor or your own app (ACP 1 and 2)"),
         ]),
     ]
 }

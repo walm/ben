@@ -7,6 +7,9 @@ priv struct McpConnection {
     token: str,
     session: str = "",
     version: str = "",
+    // Extra headers, which can hold credentials, and a limit per request.
+    headers: Vec<str> = [],
+    seconds: u64 = 30,
 }
 
 priv fn mcp_url_error(url: str) -> str {
@@ -26,7 +29,7 @@ priv fn mcp_http(server: McpServer, request: str) -> Outcome
         conn.token = std.sys.Env.var(server.bearer_env) ?? ""
         if !valid_secret(conn.token) { return problem("Missing or invalid MCP bearer token.") }
     }
-    let version = mcp_version(conn.send(mcp_init(), "1")?)
+    let version = mcp_version(mcp_send(mut conn, mcp_init(), "1")?)
     if !version.ok { return version }
     conn.version = move version.content
     // On stateful servers explicitly release only the session opened above.
@@ -34,27 +37,30 @@ priv fn mcp_http(server: McpServer, request: str) -> Outcome
     // invite the caller to repeat a completed, side-effecting tool call.
     defer {
         if !conn.session.is_empty() {
-            let _ = conn.send("", "") ?? problem("MCP session shutdown failed.")
+            let _ = mcp_send(mut conn, "", "") ?? problem("MCP session shutdown failed.")
         }
     }
-    let ready = conn.send(MCP_READY, "")?
+    let ready = mcp_send(mut conn, MCP_READY, "")?
     if !ready.ok { return ready }
-    conn.send(request, "2")?
+    mcp_send(mut conn, request, "2")?
 }
 
-priv fn McpConnection.send(mut conn: McpConnection, request: str, expected: str) -> Outcome
+priv fn mcp_send(mut conn: McpConnection, request: str, expected: str) -> Outcome
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("curl")
-    cmd.timeout_ns = 32_000_000_000
+    cmd.timeout_ns = (conn.seconds + 2) * 1_000_000_000
     cmd.args = ["-q", "--silent", "--globoff", "--include", "--suppress-connect-headers", "--no-buffer",
-        "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "4194304", "--proto", "=https,http",
+        "--connect-timeout", "10", "--max-time", "${conn.seconds}", "--max-filesize", "4194304", "--proto", "=https,http",
         "--header", "Content-Type: application/json", "--header", "Accept: application/json, text/event-stream",
-        "--header", "Expect:", "--url", conn.url.clone(), "--config", "-"]
+        "--header", "Expect:", "--config", "-"]
     let data = if request.is_empty() {
         cmd.timeout_ns = 2_000_000_000
         "request = \"DELETE\"\n"
     } else { "data-binary = ${std.json.encode(request)}\n" }
     defer std.text.zeroize(mut data)
+    // An address can hold a key too. Other users can read arguments.
+    data.push("url = ${std.json.encode(conn.url)}\n")
+    for header in conn.headers { data.push("header = ${std.json.encode(header)}\n") }
     if !conn.token.is_empty() { data.push("header = ${std.json.encode("Authorization: Bearer ${conn.token}")}\n") }
     if !conn.version.is_empty() { data.push("header = \"MCP-Protocol-Version: ${conn.version}\"\n") }
     if !conn.session.is_empty() { data.push("header = ${std.json.encode("Mcp-Session-Id: ${conn.session}")}\n") }

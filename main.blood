@@ -22,6 +22,8 @@ priv fn start() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdi
     fails { std.sys.IoError, std.Malformed } {
     if std.os.args() == ["--code-worker"] { return code_worker()? }
     if std.os.args() == ["--turn-pipe"] { return supervised_turn()? }
+    if std.os.args() == ["--acp-session"] { return editor_session()? }
+    if std.os.args() == ["--acp-server"] { return editor_server()? }
     if std.os.args() == ["--hook-worker"] { return hook_worker()? }
     if std.os.args() == ["--agent-pipe"] { return background_agent()? }
     let o = options()
