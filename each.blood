@@ -95,7 +95,9 @@ priv fn run_each(o: Options) -> u8
         let index = i + 1
         let label = visible(clipped(std.json.encode(item.item), 100))
         std.sys.Stdio.eprintln("ben each · [$index/$n] working · $label")
-        let (reply, worktree) = run_worker(o, item.assignment, dir, env)
+        let job = o.clone()
+        remember_links(mut job.seen, item.assignment)
+        let (reply, worktree) = run_worker(job, item.assignment, dir, env)
         let status = if reply.ok { "done" } else { "failed" }
         std.sys.Stdio.eprintln("ben each · [$index/$n] $status · $label")
         let result = BatchResult {

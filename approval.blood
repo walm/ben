@@ -22,7 +22,7 @@ priv fn approval_mode(o: Options, task: str = "") -> ApprovalMode {
 priv fn auto_allows(mode: ApprovalMode, name: str) -> bool {
     match name {
         "write" | "edit" => mode is .Auto || mode is .Full
-        "bash" | "background" => mode is .Full
+        "bash" | "background" | "web_fetch" => mode is .Full
         _ => name.starts_with("mcp_") && mode is .Full
     }
 }
@@ -81,6 +81,7 @@ priv fn approval_preview(name: str, details: str, width: u64, color: bool) -> st
         "bash" => "Bash command"
         "write" => "Write file"
         "edit" => "Edit file"
+        "web_fetch" => "Open a new site"
         _ => "Tool request"
     }
     let rule = std.text.repeat("─", std.num.min(72, width).saturating_sub(title.len() + 6))
@@ -90,6 +91,10 @@ priv fn approval_preview(name: str, details: str, width: u64, color: bool) -> st
     if !rule.is_empty() { out.push(tint(" $rule", "2", color)) }
     if name == "bash" || name == "background" {
         approval_body(mut out, details, "$", "1;36", width, color)
+    } else if name == "web_fetch" {
+        approval_body(mut out, details, "›", "1;36", width, color)
+        let host = match web_address(details) { .Ok(u) => u.host, .Err(_) => "" }
+        approval_body(mut out, "Yes allows all pages on $host in this chat.", " ", "2", width, color)
     } else if (try std.json.decode<FileArgs>(details)) is .Ok(file) {
         approval_body(mut out, file.path, "›", "1;36", width, color)
         if name == "write" && file.content is .Some(body) {

@@ -4,7 +4,7 @@ namespace ben
 // message lists them. Anything else plays the short tour.
 priv fn demo_groups() -> Vec<(str, Vec<str>)> {
     [
-        ("Watch Ben work", ["think", "command", "fail", "files", "script", "mcp", "plan"]),
+        ("Watch Ben work", ["think", "command", "fail", "files", "web", "script", "mcp", "plan"]),
         ("Stay in control", ["edit", "approvals", "hooks", "secrets"]),
         ("Use more models", ["tasks", "stats"]),
         ("Find your way around", ["chat", "code", "long", "timeline", "compact"]),
@@ -61,6 +61,7 @@ priv fn demo_tip(scene: str, fullscreen: bool) -> str {
         "think" => if fullscreen { "Click the collapsed thinking line to read all of it." } else { "Use `/expand` to read all of it." }
         "command" => if fullscreen { "Click the collapsed line count, or press **Ctrl+O**, to see the whole output." } else { "Use `/expand` to see the whole output." }
         "files" => "Ben reads, lists and searches files on its own. It asks before it changes one."
+        "web" => "Ben asks before it opens a new site. Addresses from you or a search open at once. See `/web --help`."
         "script" => "In code mode, one script calls several tools and returns only what matters. That saves tokens."
         "mcp" => "MCP servers add tools. See `/mcp --help`."
         "plan" => "Use `/plan`, `/design` or `/review` for read-only work, and `/build` to make the change."
@@ -104,6 +105,7 @@ priv fn demo_feature(o: Options, scene: str) -> bool
     needs { std.sys.Stdio, std.sys.Env, std.sys.Poll, std.sys.Clock } {
     match scene {
         "files" => demo_tools(o, [("list", "src · 4 files"), ("search", "\"split\" · 2 matches in src/parser.js"), ("read", "src/parser.js · 5 lines")])
+        "web" => demo_tools(o, [("web_search", "“split string on any whitespace javascript” · 3 sources"), ("web_fetch", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/split · 6 KB")])
         "script" => demo_tools(o, [("code → list", "src · 4 files"), ("code → read", "4 files · 18 KB read"), ("codemode", "ok · 212 bytes returned to the model")])
         "plan" => demo_tools(o, [("read", "src/parser.js · 5 lines"), ("read", "test/parser.test.js · 31 lines")])
         "edit" => demo_tools(o, [("edit", "ok · src/parser.js")])
@@ -131,6 +133,7 @@ priv fn demo_feature(o: Options, scene: str) -> bool
 priv fn demo_answer(scene: str) -> str {
     match scene {
         "files" => "`parse` in `src/parser.js` splits on single spaces, so tabs and empty input go wrong.\n\n"
+        "web" => "`split` takes a regular expression, and `/\\s+/` matches any run of whitespace. Trim first, or an empty entry appears at the start.\n\nSource: [String.prototype.split on MDN](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/split)\n\n"
         "script" => "Two of four files call `parse`.\n\n~~~js\nconst files = await tools.list({ path: \"src\" });\nconst used = [];\nfor (const path of files.split(\"\\n\")) {\n  const code = await tools.read({ path });\n  if (code.includes(\"parse(\")) used.push(path);\n}\nreturn used;\n~~~\n\n"
         "mcp" => "I searched the docs server. `split` accepts a regular expression, so `/\\s+/` covers tabs.\n\n"
         "plan" => "## Plan\n\n1. Return an empty list for empty input\n2. Split on any whitespace\n3. Add tests for tabs and empty input\n\n| File | Change |\n| --- | --- |\n| `src/parser.js` | 2 lines |\n| `test/parser.test.js` | 2 tests |\n\n"

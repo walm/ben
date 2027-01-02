@@ -66,6 +66,10 @@ pub struct Options {
     providers: Vec<Provider> = [],
     @std.Json(omit_empty)
     agents: Vec<Agent> = [],
+    web: WebSettings = WebSettings {},
+    no_web: bool = false,
+    // Pages this turn may open, collected by the chat that started it.
+    seen: WebSeen = WebSeen {},
     base: str = "",
     prompt: str = "",
     system: str = "",
@@ -140,6 +144,7 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
             "--no-files" => { o.files = false; o.code = false }
             "--no-code-mode" => o.code = false
             "--trust" => o.trust = true
+            "--no-web" => o.no_web = true
             "--code-mode" => o.code = true
             "--subagents" => o.workers = true
             "--json" => o.json = true
@@ -177,10 +182,12 @@ pub fn parse_options(mut o: Options, args: Vec<str>) -> str {
                     i = args.len()
                 }
             }
-            "provider" | "agents" | "hooks" | "price" | "stats" => {
+            "provider" | "agents" | "hooks" | "price" | "stats" | "web" => {
                 o.action = arg.clone()
                 let tail: Vec<str> = []
                 for part in args[i..] { tail.push(part.clone()) }
+                // A command of the user's can have arguments with spaces.
+                if arg == "web" { o.mcp_add_args = tail.clone() }
                 o.prompt = std.text.join(tail, " ")
                 i = args.len()
             }

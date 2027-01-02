@@ -8,6 +8,7 @@
 | --- | --- |
 | Find files, edit prompts or manage tasks | [Terminal](terminal.md) |
 | Review commands and control what Ben can change | [Tools and approvals](tools.md) |
+| Search the web and read pages | [Web](web.md) |
 | Run my own code when something happens | [Hooks](hooks.md) |
 | Resume a chat or use Ben in a script | [Automation and history](automation.md) |
 | See tokens, speed and cost, or compare models | [Compare models and setups](stats.md) |

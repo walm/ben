@@ -1,0 +1,189 @@
+namespace ben
+
+@derive(std.Json)
+priv struct FetchInput { url: str, find: str = "", offset: u64 = 1 }
+
+priv fn web_address(raw: str) -> Result<std.url.Url, str> {
+    let text = raw.trim()
+    if text.len() > 4096 { return .Err("That address is too long.") }
+    let u = std.url.parse(text) ?? return .Err("Use a full address, such as https://example.org/page.")
+    if u.scheme != "https" && u.scheme != "http" { return .Err("Only http and https addresses work.") }
+    if !u.userinfo.is_empty() { return .Err("Remove the user name and password from the address.") }
+    if u.host.is_empty() || u.host.ends_with(".") { return .Err("Use a full address, such as https://example.org/page.") }
+    if u.fragment.is_none() { return .Ok(u) }
+    let plain = std.url.parse(u.text[..u.text.find("#") ?? u.text.len()]) ?? return .Err("Invalid address.")
+    .Ok(plain)
+}
+
+priv fn public_v4(ip: std.sys.Ipv4Addr) -> bool {
+    let b = ip.octets()
+    let (x, y, z) = (b[0], b[1], b[2])
+    !(x == 0 || x == 10 || x == 127 || x >= 224 || (x == 100 && y >= 64 && y < 128) || (x == 169 && y == 254)
+        || (x == 172 && y >= 16 && y < 32) || (x == 192 && y == 168) || (x == 192 && y == 0 && (z == 0 || z == 2))
+        || (x == 198 && (y == 18 || y == 19)) || (x == 198 && y == 51 && z == 100) || (x == 203 && y == 0 && z == 113))
+}
+
+// Only ordinary internet addresses. A page must never lead Ben to this
+// computer, the local network or a cloud server's own settings.
+priv fn public_address(text: str) -> bool {
+    match std.sys.IpAddr.parse(text) ?? return false {
+        .V4(ip) => public_v4(ip)
+        .V6(ip) => {
+            let b = ip.octets()
+            // Internet addresses start with 2 or 3. That leaves out local,
+            // private and mapped ones. Tunnels can hide an IPv4 address.
+            (b[0] & 0xe0) == 0x20 && !(b[0] == 0x20 && b[1] == 0x02) && !(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0)
+                && !(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8)
+        }
+    }
+}
+
+priv fn behind_proxy() -> bool needs { std.sys.Env } {
+    for name in ["https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "ALL_PROXY"] {
+        if std.sys.Env.var_non_empty(name).is_some() { return true }
+    }
+    false
+}
+
+priv fn private_site(u: std.url.Url) -> str { "${u.host} is on this computer or a private network. Use Bash for local servers." }
+
+// Ben runs itself for a lookup, so Esc and a time limit also end one that
+// hangs. Prints one address per line.
+pub fn lookup_worker(host: str) -> u8 needs { std.sys.Dns, std.sys.Stdio } {
+    let found = std.sys.Dns.resolve(host) ?? return 1
+    std.sys.Stdio.write_out("${std.text.join(found, "\n")}\n") ?? return 1
+    0
+}
+
+priv fn lookup(o: Options, host: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Poll } {
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? return .Err("Cannot locate Ben."))
+    cmd.args = ["--lookup", host.clone()]
+    cmd.timeout_ns = 10_000_000_000
+    let bytes = match web_process(o, move cmd, "", 65_536) { .Ok(b) => move b, .Err(why) => return .Err(if why == "Interrupted." { why } else { "Cannot find $host. Check the address and your connection." }) }
+    .Ok(std.text.from_utf8_lossy(bytes.view_of()).trim().lines())
+}
+
+// What curl's --resolve needs, or nothing when the address is already fixed.
+priv fn web_pin(o: Options, u: std.url.Url) -> Result<str, str> needs { std.sys.Env, std.sys.Process, std.sys.Poll } {
+    let refused = private_site(u)
+    let bare = if u.host.starts_with("[") && u.host.ends_with("]") { u.host[1..u.host.len() - 1].clone() } else { u.host.clone() }
+    if (try std.sys.IpAddr.parse(bare)).is_ok() { return if public_address(bare) { .Ok("") } else { .Err(refused) } }
+    if bare == "localhost" || bare.ends_with(".localhost") || bare.ends_with(".local") || bare.ends_with(".internal") || !bare.contains(".") { return .Err(refused) }
+    // A proxy does its own lookup, and this network may not resolve at all.
+    if behind_proxy() { return .Ok("") }
+    match lookup(o, bare) { .Ok(found) => pin_addresses(u, found), .Err(why) => .Err(why) }
+}
+
+// Check every address and make curl use exactly those. A second lookup
+// could otherwise give a different answer.
+priv fn pin_addresses(u: std.url.Url, found: Vec<str>) -> Result<str, str> {
+    if found.is_empty() { return .Err("Cannot find ${u.host}.") }
+    let list: Vec<str> = []
+    for ip in found {
+        if !public_address(ip) { return .Err(private_site(u)) }
+        list.push(if ip.contains(":") { "[$ip]" } else { ip.clone() })
+    }
+    let port = u.port ?? if u.scheme == "https" { 443 } else { 80 }
+    .Ok("${u.host}:$port:${std.text.join(list, ",")}")
+}
+
+// Run a program to its end, give it input and stop it when the user does.
+priv fn web_process(o: Options, move cmd: std.sys.Command, input: str, cap: u64) -> Result<std.bytes.Bytes, str>
+    needs { std.sys.Process, std.sys.Poll } {
+    let program = cmd.program.clone()
+    let limit = cmd.timeout_ns / 1_000_000
+    let child = std.sys.spawn_stdin(cmd) ?? return .Err("Cannot start $program.")
+    if !input.is_empty() && (try child.write_all(input)).is_err() {
+        std.sys.PipeChild.abort(move child)
+        return .Err("$program did not accept its input.")
+    }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let n = controlled_read(o, mut child, mut bytes, limit) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.PipeChild.abort(move child)
+                return .Err(if interrupted(o) { "Interrupted." } else if kind is .TimedOut { "$program took too long." } else { "$program stopped (${kind.message()})." })
+            }
+        }
+        if n == 0 { break }
+        if bytes.len() > cap { std.sys.PipeChild.abort(move child); return .Err("The result is larger than ${cap / 1_048_576} MiB.") }
+    }
+    let end = std.sys.PipeChild.close(move child) ?? return .Err("$program took too long.")
+    if end.status != std.sys.Exit.Code(0) {
+        let why = end.stderr.trim()
+        if why.is_empty() { why = std.text.from_utf8_lossy(bytes.view_of()).trim() }
+        return .Err(if why.is_empty() { "$program failed." } else { clipped(visible(why), 600) })
+    }
+    .Ok(move bytes)
+}
+
+priv struct WebReply { status: u64, kind: str, next: str, body: std.bytes.Bytes }
+
+priv const PAGE_LIMIT: u64 = 5_242_880
+
+priv fn web_get(o: Options, u: std.url.Url, pin: str) -> Result<WebReply, str> needs { std.sys.Process, std.sys.Poll } {
+    let cmd = std.sys.command("curl")
+    cmd.timeout_ns = 25_000_000_000
+    cmd.args = ["-q", "--silent", "--show-error", "--globoff", "--max-time", "20", "--connect-timeout", "10", "--max-filesize", "$PAGE_LIMIT",
+        "--proto", "=http,https", "--user-agent", "Mozilla/5.0 (compatible; ben/$VERSION)",
+        "--header", "Accept: text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5",
+        "--write-out", "\n%{http_code}\t%{content_type}\t%{redirect_url}"]
+    if !pin.is_empty() { cmd.args.push("--resolve"); cmd.args.push(pin.clone()) }
+    cmd.args.push("--url")
+    cmd.args.push(u.text.clone())
+    let raw = match web_process(o, move cmd, "", PAGE_LIMIT + 8192) { .Ok(b) => move b, .Err(why) => return .Err(why) }
+    let view = raw.view_of()
+    let end = view.len
+    while end > 0 && view[end - 1] != 10 { end -= 1 }
+    if end == 0 { return .Err("Missing HTTP status.") }
+    let fields = std.text.from_utf8_lossy(view[end..]).split("\t")
+    if fields.len() != 3 { return .Err("Missing HTTP status.") }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(view[..end - 1])
+    .Ok(WebReply { status: std.num.parse_u64(fields[0]) ?? 0, kind: std.text.ascii_lower_str(fields[1]), next: fields[2].trim(), body: move body })
+}
+
+priv fn bare_host(host: str) -> str { if host.starts_with("www.") { host[4..].clone() } else { host.clone() } }
+
+priv fn page_body(kind: str, bytes: [u8]) -> Option<str> {
+    let form = if (try kind.find(";")) is .Ok(i) { kind[..i].trim() } else { kind.trim() }
+    let text = form.is_empty() || form.starts_with("text/") || form.ends_with("json") || form.ends_with("xml") || form.ends_with("javascript") || form.ends_with("yaml") || form.ends_with("toml")
+    if !text { return .None }
+    if kind.contains("iso-8859-1") || kind.contains("windows-1252") {
+        let out = ""
+        std.text.push_windows_1252(mut out, bytes)
+        return .Some(out)
+    }
+    if form.is_empty() && (try std.text.from_utf8_slice(bytes)).is_err() { return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+// Read one page with the built-in reader. `free` follows redirects to other
+// sites. It is only set when the model did not make up the address itself.
+priv fn read_page(o: Options, start: std.url.Url, free: bool) -> Outcome needs { HookSystem } {
+    let u = start.clone()
+    for _ in 0..8 {
+        let pin = match web_pin(o, u) { .Ok(p) => p, .Err(why) => return problem(why) }
+        let page = match web_get(o, u, pin) { .Ok(r) => move r, .Err(why) => return problem(why) }
+        if page.status >= 300 && page.status < 400 && !page.next.is_empty() {
+            let next = match web_address(page.next) { .Ok(n) => n, .Err(why) => return problem("Unusable redirect. $why") }
+            if !free && bare_host(next.host) != bare_host(u.host) && !site_allowed(o.web.sites, next.host) {
+                return Outcome { ok: true, content: "This page moved to another site. Fetch ${next.text} if you still need it." }
+            }
+            u = move next
+            continue
+        }
+        if page.status < 200 || page.status >= 300 { return problem("HTTP ${page.status} from ${u.host}.") }
+        let text = page_body(page.kind, page.body.view_of()) ?? return problem("This is not a text page (${clipped(page.kind, 80)}).")
+        let head = text[..text.floor_char_boundary(std.num.min(text.len(), 1024))].trim()
+        let html = page.kind.contains("html") || ((page.kind.is_empty() || page.kind.starts_with("text/plain")) && std.text.ascii_lower_str(head).starts_with("<!doctype html"))
+        let (title, body) = if html { html_page(text, u) } else { ("", text) }
+        let out = u.text.clone()
+        if !title.is_empty() { out.push("\n${visible(clipped(title, 300))}") }
+        if html { out.push("\nLinks that start with / are on ${u.scheme}://${u.host}") }
+        out.push("\n\n$body")
+        return Outcome { ok: true, content: out }
+    }
+    problem("Too many redirects.")
+}

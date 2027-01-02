@@ -63,7 +63,7 @@ test("each starts workers directly, fills up to two slots and reports failures i
   const third = Promise.withResolvers();
   let active = 0, calls = 0;
   const { each, env } = await fixture(t, async (body, res) => {
-    assert.deepEqual(tools(body), ["list", "read", "search"]);
+    assert.deepEqual(tools(body), ["list", "read", "search", "web_fetch"]);
     const user = body.messages.filter(m => m.role === "user");
     assert.equal(user.length, 1);
     const item = JSON.parse(user[0].content.match(/^Assignment\nInspect (".*")$/)[1]);
@@ -125,7 +125,7 @@ test("each refuses invalid batches before starting workers", async t => {
 
 test("each --worker-writes changes only separate worktrees at HEAD", async t => {
   const { each, cwd, env } = await fixture(t, body => {
-    assert.deepEqual(tools(body), ["edit", "list", "read", "search", "write"]);
+    assert.deepEqual(tools(body), ["edit", "list", "read", "search", "web_fetch", "write"]);
     const last = body.messages.at(-1);
     if (last.role === "tool") {
       assert.match(last.content, /Wrote/);

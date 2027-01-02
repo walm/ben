@@ -10,14 +10,14 @@ priv struct HelpPage {
 }
 
 // These commands work the same in the shell and in chat.
-priv fn shared_topics() -> Vec<str> { ["agents", "provider", "mcp", "plugins", "hooks", "price", "stats"] }
+priv fn shared_topics() -> Vec<str> { ["agents", "provider", "mcp", "web", "plugins", "hooks", "price", "stats"] }
 
 // Several commands can share a page.
 priv fn topic_name(command: str) -> str {
     match command {
         "logout" => "login"
         "resume" => "sessions"
-        "agents" | "provider" | "mcp" | "plugins" | "hooks" | "price" | "stats" | "login" | "model" | "tools" | "sessions" | "each" | "code" => command.clone()
+        "agents" | "provider" | "mcp" | "web" | "plugins" | "hooks" | "price" | "stats" | "login" | "model" | "tools" | "sessions" | "each" | "code" => command.clone()
         _ => ""
     }
 }
@@ -105,6 +105,33 @@ priv fn help_page(topic: str, command: str) -> Option<HelpPage> {
                     ("$command call", "docs search '{\"query\":\"hooks\"}'", "Try one of its tools"),
                 ]),
             ],
+        })
+        "web" => .Some(HelpPage {
+            title: "web search and page reading",
+            sections: [
+                ("Commands", [
+                    ("$command", "", "Show what is on and which sites you allow"),
+                    ("$command enable", "NAME", "Turn on search, fetch or one provider's search"),
+                    ("$command disable", "NAME", "Turn it off"),
+                    ("$command use search", "[--env VAR] COMMAND [ARG...]", "Search with your own command"),
+                    ("$command use fetch", "[--env VAR] COMMAND [ARG...]", "Read pages with your own command"),
+                    ("$command reset", "search|fetch", "Go back to the built-in version"),
+                    ("$command allow", "SITE", "Open a site and its subdomains without asking"),
+                    ("$command forget", "SITE", "Ask about that site again"),
+                ]),
+                ("In your command", [
+                    ("{query}", "", "Where the search text goes, or at the end"),
+                    ("{url}", "", "Where the address goes, or at the end"),
+                    ("--env", "VAR", "Pass a variable, such as an API key. Repeat for more"),
+                ]),
+                ("Examples", [
+                    ("$command disable", "grok", "No search by Grok"),
+                    ("$command use search", "--env BRAVE_API_KEY web_search -q {query}", "Use elmee-web-tools"),
+                    ("$command use fetch", "web_fetch {url}", "Use its page reader"),
+                    ("$command allow", "docs.python.org", "Trust a site"),
+                ]),
+            ],
+            notes: ["Searches by chatgpt, grok, openai, anthropic, gemini, openrouter and xai can cost extra.", "For one run without web tools, use `--no-web`."],
         })
         "plugins" => .Some(HelpPage {
             title: "plugins bundle instructions, skills and MCP servers",

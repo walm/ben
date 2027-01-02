@@ -158,6 +158,8 @@ priv fn tool_card(name: str, arguments: str) -> ToolCard {
         "write" => ToolCard { title: "Write $path", kind: "edit", path }
         "edit" => ToolCard { title: "Edit $path", kind: "edit", path }
         "codemode" => ToolCard { title: "Run a script", kind: "execute" }
+        "web_search" => ToolCard { title: clipped("Search the web for ${text_or(v, "query").replace("\n", " ")}", 200).replace("\n… [truncated]", "…"), kind: "search" }
+        "web_fetch" => ToolCard { title: clipped("Open ${text_or(v, "url")}", 200).replace("\n… [truncated]", "…"), kind: "fetch" }
         "task_output" => ToolCard { title: "Read a background task", kind: "read" }
         "subagent" => {
             let who = text_or(v, "agent")

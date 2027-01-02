@@ -24,6 +24,7 @@ priv struct Settings {
     providers: Vec<Provider> = [],
     @std.Json(omit_empty)
     agents: Vec<Agent> = [],
+    web: WebSettings = WebSettings {},
     @std.Json(omit_empty)
     prices: Vec<SavedPrice> = [],
 }
@@ -68,6 +69,7 @@ pub fn configure(mut o: Options, args: Vec<str>) -> str
     if std.sys.Env.var_non_empty("BEN_PROVIDER").is_none() { o.provider = saved.provider.clone() }
     o.providers = saved.providers.clone()
     o.agents = saved.agents.clone()
+    o.web = saved.web.clone()
     o.workers = saved.subagent
     o.sandbox = saved.sandbox
     o.verbose = saved.verbose

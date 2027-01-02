@@ -49,6 +49,8 @@ priv fn exchange(mut child: std.sys.PipeChild, o: Options, code: str, mut state:
     needs { HookSystem, std.sys.Stdio } fails { std.sys.IoError } {
     let script = Script { code: code.clone(), state: state.clone() }
     for tool in local_tools(o) {
+        // A provider's search can take longer than a script may run.
+        if tool.name == "web_search" && o.web.search.args.is_empty() { continue }
         script.tools.push(CodeTool { name: tool.name.clone(), description: tool.description.clone() })
     }
     child.write_all("${std.json.encode(script)}\n")?

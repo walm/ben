@@ -180,6 +180,7 @@ fn hooks(request: str) needs { Host } fails { Miss, std.sys.IoError } {
     let message = if dig(last, "role")? == "tool" { said("Saw: $text") }
         else if text.starts_with("[Ben hook]") { said("Round two.") }
         else if text.starts_with("run ") { bash(text[4..(text.find("\n") ?? text.len())]) }
+        else if text.starts_with("open ") { calls([tool_call("o", "web_fetch", "{\"url\":\"https://site.test/${text[5..(text.find("\n") ?? text.len())]}\"}")]) }
         else if text.starts_with("write") { calls([tool_call("w", "write", r#"{"path":"note.txt","content":"draft"}"#)]) }
         else if text.starts_with("read") { calls([tool_call("r", "read", r#"{"path":"note.txt"}"#)]) }
         else if text.starts_with("delegate") { calls([tool_call("a", "subagent", r#"{"task":"read it","agent":"fast","wait":true}"#)]) }

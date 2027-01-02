@@ -67,7 +67,7 @@ The agents work in the background while you keep chatting. Their answers appear 
 
 Ben can also start agents during a task and pick one by its description. Adding an agent turns this on. `/tools disable subagent` turns it off and leaves `/ask` working. Use `--only-when-asked` for a model that only you should start.
 
-- Agents follow the same rules as other workers. They can only read files, unless you start Ben with `--worker-writes`. Agents you start with `/ask` never edit.
+- Agents follow the same rules as other workers. They can only read files and [the web](web.md#approve-sites), unless you start Ben with `--worker-writes`. Agents you start with `/ask` never edit.
 - **An agent's provider receives the task, the files it reads and any attached changes.** Ben starts agents without asking, so only add providers you trust with your code. Only your own `~/.ben/settings.json` can define agents. A project cannot.
 - Each agent can make up to 100 model calls in one hour. Change the call limit with `--max-turns` (1–200). Ben can start up to 16 agents per task, and up to 24 background tasks can run at once.
 - Agents started together send one notification, which starts a model turn. That turn can wait for a running agent but cannot start more in the background.

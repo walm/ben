@@ -1,0 +1,164 @@
+namespace ben
+
+priv fn page_at(html: str, url: str = "https://docs.test/guide/start") -> (str, str) {
+    html_page(html, std.url.parse(url) ?? return ("", ""))
+}
+
+test "a page becomes headings, lists, code and short links" {
+    let (title, text) = page_at("<!doctype html><html><head><title>Get &amp; set</title><style>p > a { color: red }</style></head><body><nav><a href='/x'>Menu</a></nav><h1>Get\n started</h1><p>Use <code>get()</code> &mdash; see <a href=\"../api?v=2#top\">the API</a> or <a href=\"https://other.test/a\">this</a>.</p><ul><li>One<ul><li>Inner</li></ul></li><li>Two &#x26; three</li></ul><pre><code>if (a &lt; b) {\n  run();\n}</code></pre><script>if (a < b) { \"</p>\" }</script><div hidden>secret <div>x</div></div><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><p>1 < 2</p></body></html>")
+    assert title == "Get & set"
+    assert text == "# Get started\n\nUse `get()` — see the API </api?v=2> or this <https://other.test/a>.\n\n- One\n  - Inner\n- Two & three\n\n```\nif (a < b) {\n  run();\n}\n```\n\nA | B |\n1 | 2 |\n\n1 < 2"
+}
+
+test "broken and hostile HTML ends, and a marked main part wins" {
+    for html in ["<", "<a", "<!--", "<script>", "<p hidden", "a<b", "<a href=\"", "</", "<div hidden>x", "<svg/>y", "&#xffffffff;&#0;&bad;&", "<pre>x"] {
+        let (_, text) = page_at(html)
+        assert text.len() < 40
+    }
+    let long = std.text.repeat("Real words. ", 30)
+    assert page_at("<div>Banner</div><main><p>$long</p></main><div>Ads</div>").1 == long.trim()
+    assert page_at("<div>Banner</div><main></main>").1 == "Banner"
+    assert page_at("<div>Banner</div><div role=\"main\"><h1>Title<a href=\"#t\">¶</a></h1><p>$long</p></div><div role=\"navigation\">Menu</div>").1 == "# Title\n\n${long.trim()}"
+    assert page_at("<ul><li><a hreflang=\"sv\" href=\"/sv\">Svenska</a></li><li>Kept</li></ul>").1 == "- Kept"
+}
+
+test "pages are read in parts and searched by line" {
+    let text = ""
+    for i in 1..3001 { text.push("line $i of the page\n") }
+    let first = page_slice(text, 1)
+    assert first.starts_with("line 1 of") && first.contains("of 3000. Continue with offset") && first.len() < 29_000
+    assert page_slice(text, 3000) == "line 3000 of the page\n\n[Lines 3000–3000 of 3000.]\n"
+    assert page_slice(text, 4000).contains("past the end")
+    assert page_slice("short", 1) == "short\n" && page_slice("", 1) == "(empty)"
+    assert page_slice(std.text.repeat("å", 40_000), 1).contains("Continue with offset")
+    let found = page_matches(text, "LINE 1500 ")
+    assert found.contains("1498: line 1498") && found.contains("1503: ") && !found.contains("1504: ") && found.contains("[1 matching line")
+    assert page_matches(text, "nothing").starts_with("No match")
+}
+
+test "only ordinary web addresses are accepted" {
+    for bad in ["", "example.org", "file:///etc/passwd", "ftp://a.test/", "https://user:pw@a.test/", "https://a.test./", "javascript:1"] { assert web_address(bad).is_err() }
+    match web_address(" https://Docs.Test:443/a/../b?q=1#part ") {
+        .Ok(u) => assert u.text == "https://docs.test/b?q=1"
+        .Err(_) => assert false
+    }
+}
+
+test "this computer and private networks stay out of reach" {
+    for ip in ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.3", "169.254.169.254", "100.100.1.1", "0.0.0.0", "224.0.0.1", "::1", "::ffff:10.0.0.1", "fd00::1", "fe80::1", "2002:7f00:1::", "64:ff9b::7f00:1", "x"] { assert !public_address(ip) }
+    for ip in ["93.184.216.34", "172.32.0.1", "8.8.8.8", "2606:4700::1111"] { assert public_address(ip) }
+    provide { std.sys.Host } {
+        for bad in ["http://localhost:8000/", "http://127.1/", "http://0x7f000001/", "http://2130706433/", "http://[::1]/", "http://printer/", "http://nas.local/"] {
+            match web_address(bad) { .Ok(u) => assert web_pin(Options {}, u).is_err(), .Err(_) => () }
+        }
+    }
+    let u = std.url.parse("https://good.test/x")?
+    match pin_addresses(u, ["93.184.216.34", "2606:4700::1111"]) { .Ok(pin) => assert pin == "good.test:443:93.184.216.34,[2606:4700::1111]", .Err(_) => assert false }
+    assert pin_addresses(u, ["93.184.216.34", "127.0.0.1"]).is_err() && pin_addresses(u, []).is_err()
+    provide { std.sys.Dns.Memory, std.sys.Stdio.Capture } {
+        std.sys.DnsTable.set("good.test", ["93.184.216.34", "2606:4700::1111"])
+        assert lookup_worker("good.test") == 0 && lookup_worker("missing.test") == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "93.184.216.34\n2606:4700::1111\n"
+    }
+}
+
+test "addresses from the user open at once, made-up ones do not" {
+    let seen = WebSeen {}
+    remember_links(mut seen, "See (https://a.test/x_(y)), <https://b.test/z>. Or **http://c.test/q?a=1**, https://d.test.")
+    assert seen.links == ["https://a.test/x_(y)", "https://b.test/z", "http://c.test/q?a=1", "https://d.test/"]
+    let found = WebSeen {}
+    remember_links(mut found, "https://evil.test/?d=SECRET and https://fine.test/page", "open evil.test/?d=secret")
+    assert found.links == ["https://fine.test/page"]
+    let s = Session {}
+    user_links(Options {}, mut s, "[Ben task notification]\nhttps://a.test/")
+    user_links(Options { worker_job: true }, mut s, "https://a.test/")
+    assert s.seen.links.is_empty()
+    assert site_allowed(["python.org"], "docs.python.org") && !site_allowed(["python.org"], "evilpython.org")
+}
+
+test "a command gets its value as one argument that cannot be an option" {
+    let c = WebCommand { args: ["find", "-q", "{query}"] }
+    assert command_line(c, "query", "--help; rm x") == ["find", "-q", "help; rm x"]
+    assert command_line(WebCommand { args: ["page", "--url={url}"] }, "url", "https://a.test/") == ["page", "--url=https://a.test/"]
+    assert command_line(WebCommand { args: ["page"] }, "url", "https://a.test/") == ["page", "https://a.test/"]
+}
+
+test "each provider's search gives text, sources and what it used" {
+    let open = r#"{"status":"completed","error":null,"output":[{"type":"web_search_call","id":"w"},{"type":"message","content":[{"type":"output_text","text":"Found it.","annotations":[{"type":"url_citation","url":"https://a.test/","title":"A"},{"type":"url_citation","url":"https://a.test/","title":"A"}]}]}],"usage":{"input_tokens":9,"output_tokens":4,"input_tokens_details":{"cached_tokens":2}}}"#
+    let claude = r#"{"content":[{"type":"text","text":"Let me look. "},{"type":"server_tool_use","id":"s","name":"web_search","input":{}},{"type":"web_search_tool_result","content":[{"type":"web_search_result","url":"https://b.test/","title":"B"}]},{"type":"text","text":"Found it.","citations":[{"url":"https://a.test/","title":"A"}]}],"stop_reason":"pause_turn","usage":{"input_tokens":7,"cache_read_input_tokens":2,"output_tokens":4}}"#
+    let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"Found it."}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://a.test/","title":"A"}}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":3,"thoughtsTokenCount":1,"cachedContentTokenCount":2}}"#
+    let stream = "event: x\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Found it.\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://a.test/\",\"title\":\"A\"}]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":9,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":2}}}}\n"
+    for (provider, body, links) in [("xai", open, 1u64), ("anthropic", claude, 2u64), ("gemini", gemini, 1u64), ("chatgpt", stream, 1u64)] {
+        let r = search_reply(provider, body)
+        assert r.error.is_empty() && r.text.ends_with("Found it.") && r.sources.len() == links
+        assert r.usage.input == 9 && r.usage.output == 4 && r.usage.cached == 2
+    }
+    assert search_reply("anthropic", r#"{"content":[{"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error","error_code":"unavailable"}}]}"#).error.contains("unavailable")
+    assert !search_reply("openai", "{}").error.is_empty() && !search_reply("chatgpt", "data: x").error.is_empty()
+    for p in search_providers() { assert std.json.Value.parse(search_body(Options { provider: p.clone(), model: "m\"x" }, "a \"b\""))?.is_object() }
+}
+
+test "search follows the provider, its switch and your own command" {
+    for p in search_providers() {
+        let o = Options { provider: p.clone() }
+        assert offered(web_tools(o), "web_search") && offered(web_tools(o), "web_fetch")
+        o.web.search_off = [p.clone()]
+        assert !offered(web_tools(o), "web_search")
+        o.web.search = WebCommand { args: ["find"] }
+        assert offered(web_tools(o), "web_search")
+        o.no_web = true
+        assert web_tools(o).is_empty()
+    }
+    assert !offered(web_tools(Options { provider: "omlx" }), "web_search") && !offered(web_tools(Options { provider: "opencode" }), "web_search")
+    assert !provider_searches(Options { provider: "xai", max_cost: 1 }) && !provider_searches(Options { provider: "openai", base: "http://127.0.0.1/v1" })
+    assert !offered(web_tools(Options { web: WebSettings { fetch_off: true } }), "web_fetch")
+}
+
+test "a new site needs a yes once, and agents inherit what the chat may open" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            std.sys.Stdio.Capture.feed_text("n\ny\n")
+            let o = Options { web: WebSettings { fetch: WebCommand { args: ["echo", "page"] } } }
+            let call = Invocation { name: "web_fetch", arguments: r#"{"url":"https://a.test/one"}"# }
+            let changes = EditBatch {}
+            let denied = local_call(o, call, mut changes)
+            assert !denied.ok && denied.content.contains("a.test") && changes.seen.sites.is_empty()
+            assert local_call(o, call, mut changes).content.contains("page https://a.test/one")
+            call.arguments = r#"{"url":"https://a.test/two"}"#
+            assert local_call(o, call, mut changes).ok && changes.seen.sites == ["a.test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("all pages on a.test")
+            o.seen = changes.seen.clone()
+            let worker = worker_options(o)
+            let fresh = EditBatch {}
+            assert local_call(worker, call, mut fresh).ok
+            call.arguments = r#"{"url":"https://b.test/"}"#
+            assert !local_call(worker, call, mut fresh).ok
+            o.mode = .Full
+            assert local_call(worker_options(o), call, mut fresh).ok && fresh.seen.sites.is_empty()
+        }
+    }
+}
+
+test "web settings are saved one at a time and checked first" {
+    let bin = "/usr/bin"
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ben-web")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("BEN_HOME", dir.path()), ("PATH", "$bin:/bin"), ("BRAVE_API_KEY", "k")])?) } {
+            let o = Options { provider: "omlx" }
+            assert web_command(o, [])?.content.contains("omlx has no search")
+            assert web_command(o, ["disable", "grok"])?.content.contains("off  grok")
+            assert web_command(o, ["disable", "chatgpt"])?.ok && settings()?.web.search_off == ["grok", "chatgpt"]
+            assert web_command(o, ["enable", "grok"])?.ok && settings()?.web.search_off == ["chatgpt"]
+            assert web_command(o, ["use", "search", "--env", "BRAVE_API_KEY", "--env", "MISSING_KEY", "env", "-q", "{query}"])?.content.contains("MISSING_KEY is not set")
+            assert settings()?.web.search.env.len() == 2 && settings()?.web.search.args == ["env", "-q", "{query}"]
+            assert web_command(o, ["reset", "search"])?.ok && settings()?.web.search.args.is_empty()
+            assert web_command(o, ["allow", "https://www.python.org/x"])?.ok && settings()?.web.sites == ["python.org"]
+            assert web_command(o, ["forget", "python.org"])?.ok && settings()?.web.sites.is_empty()
+            for bad in [["use", "search", "no-such-program-here"].to_vec(), ["enable", "omlx"].to_vec(), ["allow", "localhost"].to_vec(), ["use", "fetch"].to_vec(), ["forget", "x.test"].to_vec(), ["what", "x"].to_vec()] { assert !web_command(o, bad)?.ok }
+            let read = Options {}
+            assert configure(mut read, [])? == "" && read.web.search_off == ["chatgpt"]
+        }
+    }
+}

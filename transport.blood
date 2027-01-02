@@ -121,32 +121,41 @@ priv fn http_result(raw: str, plan: bool, mut attempt: HttpAttempt) -> Outcome {
     Outcome { ok: true, content: body.clone() }
 }
 
+// The key or token for the model's provider, or why there is none.
+priv fn provider_access(o: Options) -> Outcome
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let key = if o.provider == "chatgpt" {
+        if !o.base.is_empty() { return problem("ChatGPT plan credentials cannot be used with a custom API base.") }
+        let access = plan_access(o.account) catch {
+            std.sys.IoError { kind, .. } => return problem("ChatGPT sign-in failed (${kind.message()}). Run ben doctor.")
+        }
+        if !access.ok { return access }
+        if o.model == "auto" { return problem("No default ChatGPT model. Run ben model --list and ben model NAME.") }
+        if !valid_secret(access.content) { return problem("Invalid ChatGPT credentials. Run ben login.") }
+        access.content
+    } else if o.provider == "grok" {
+        if !o.base.is_empty() { return problem("Grok sign-in cannot be used with a custom API base.") }
+        let access = grok_access() catch {
+            std.sys.IoError { kind, .. } => return problem("Grok sign-in failed (${kind.message()}). Run ben doctor.")
+        }
+        if !access.ok { return access }
+        access.content
+    } else { provider_key(o) ?? return problem("Cannot read credentials. Run ben doctor.") }
+    if key.is_empty() && o.base.is_empty() && custom_provider(o).is_none() {
+        return problem("Use ben login for ChatGPT, run ben login ${o.provider}, set ${key_name(o)} or supply --api-base.")
+    }
+    if !key.is_empty() && !valid_secret(key) { return problem("Invalid API key.") }
+    Outcome { ok: true, content: key }
+}
+
 pub fn request(o: Options, system: str, history: Vec<Message>, tools: Vec<Tool>, conversation: str = "") -> Reply
     needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Poll } {
     if interrupted(o) { return Reply { error: "Interrupted." } }
     let plan = o.provider == "chatgpt"
-    let key = if plan {
-        if !o.base.is_empty() { return Reply { error: "ChatGPT plan credentials cannot be used with a custom API base." } }
-        let access = plan_access(o.account) catch {
-            std.sys.IoError { kind, .. } => return Reply { error: "ChatGPT sign-in failed (${kind.message()}). Run ben doctor." }
-        }
-        if !access.ok { return Reply { error: access.content } }
-        if o.model == "auto" { return Reply { error: "No default ChatGPT model. Run ben model --list and ben model NAME." } }
-        if !valid_secret(access.content) { return Reply { error: "Invalid ChatGPT credentials. Run ben login." } }
-        access.content
-    } else if o.provider == "grok" {
-        if !o.base.is_empty() { return Reply { error: "Grok sign-in cannot be used with a custom API base." } }
-        let access = grok_access() catch {
-            std.sys.IoError { kind, .. } => return Reply { error: "Grok sign-in failed (${kind.message()}). Run ben doctor." }
-        }
-        if !access.ok { return Reply { error: access.content } }
-        access.content
-    } else { provider_key(o) ?? return Reply { error: "Cannot read credentials. Run ben doctor." } }
+    let access = provider_access(o)
+    if !access.ok { return Reply { error: access.content } }
+    let key = access.content
     defer std.text.zeroize(mut key)
-    if key.is_empty() && o.base.is_empty() && custom_provider(o).is_none() {
-        return Reply { error: "Use ben login for ChatGPT, run ben login ${o.provider}, set ${key_name(o)} or supply --api-base." }
-    }
-    if !key.is_empty() && !valid_secret(key) { return Reply { error: "Invalid API key." } }
     let anthropic = o.provider == "anthropic"
     let summary = plan && live_chat(o) && o.stream
     let body = if plan { responses_request(o.model, system, history, tools, o.effort, summary) }

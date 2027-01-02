@@ -42,6 +42,7 @@ priv fn report(o: Options, call: Call, result: Outcome, mut session: Session)
         let end = result.content.find("\n") ?? result.content.len()
         summary.push(" · ${result.content[..end]}")
     }
+    if result.ok && web_tool(call.function.name) { summary = web_summary(call.function, result) }
     if o.verbose && result.ok && !result.content.is_empty() { summary.push("\n${clipped(result.content, 2048)}") }
     event(o, "result", summary, call.function.name)
 }
@@ -209,6 +210,7 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
     let begun = false
     let live = o.clone()
     load_price(mut live)
+    user_links(o, mut session, if submission.original.is_empty() { prompt } else { submission.original })
     let since = wall_ms()
     // Reports from agents continue the prompt that asked for them.
     if session.ledger.turn == 0 || !prompt.starts_with("[Ben task notification]") { session.ledger.begin(if submission.original.is_empty() { prompt } else { submission.original }) }
@@ -302,7 +304,13 @@ pub fn task(o: Options, system: str, prompt: str, mut session: Session, submissi
             event(o, "progress", reply.message.content)
         }
         live.scope.usage = session.totals.clone()
+        live.seen = o.seen.clone()
+        join_seen(mut live.seen, session.seen)
         execute(live, reply.message.tool_calls, mut session, mut remaining)
+        join_seen(mut session.seen, session.changes.seen)
+        session.changes.seen = WebSeen {}
+        let searches = std.mem.replace(mut session.changes.spent, Ledger {})
+        session.absorb(searches)
         session.ledger.pace(since, wall_ms())
         share_spend(o, session)
         checkpoint(mut session)?

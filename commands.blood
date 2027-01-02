@@ -32,6 +32,7 @@ priv fn command_catalog() -> Vec<Suggestion> {
         Suggestion { value: "/login", args: "[provider | status]", hint: "Sign in, save a key or see accounts" },
         Suggestion { value: "/provider", args: "[add | remove]", hint: "Add a local or custom model server" },
         Suggestion { value: "/price", args: "[set | update]", hint: "Show or change prices per model" },
+        Suggestion { value: "/web", args: "[enable | use | allow]", hint: "Web search, page reading and allowed sites" },
         Suggestion { value: "/agents", args: "[add | remove]", hint: "Name subagents that use other models" },
         Suggestion { value: "/hooks", args: "[add | test | disable]", hint: "Run your own code on Ben's events" },
         Suggestion { value: "/trust", args: "", hint: "Trust this project and review its hooks" },
@@ -118,6 +119,13 @@ priv fn argument_choices(word: str) -> Vec<Suggestion> {
                 _ => ["on", "off"],
             }
             for arg in args { options.push(Suggestion { value: "$word $arg", hint: command[1..].clone() }) }
+        }
+        "/web" => {
+            for (arg, hint) in [("enable", "Turn on search, fetch or one provider"), ("disable", "Turn off search, fetch or one provider"),
+                ("use search", "Search with your own command"), ("use fetch", "Read pages with your own command"), ("reset search", "Forget your search command"),
+                ("reset fetch", "Forget your fetch command"), ("allow", "Always allow a site"), ("forget", "Ask about a site again")] {
+                options.push(Suggestion { value: "$word $arg", hint: hint.clone() })
+            }
         }
         "/tools" => {
             for action in ["enable", "disable"] {

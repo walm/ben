@@ -152,6 +152,16 @@ priv fn handle(mut o: Options, mut session: Session, text: str, mut pending: Fol
             }
             return respond(o, mut pending.screen, outcome)
         }
+        "/web" => {
+            let (verb, _) = split_command(rest)
+            if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {
+                return chat_error(o, mut pending.screen, "Piped web changes require --yes.")
+            }
+            let words: Vec<str> = if rest.is_empty() { [] } else { command_words(rest) catch { std.sys.IoError { .. } => return chat_error(o, mut pending.screen, "Check the quotes in that command.") } }
+            let outcome = web_command(o, words)?
+            if outcome.ok && !o.clean { o.web = settings()?.web.clone() }
+            return respond(o, mut pending.screen, outcome)
+        }
         "/hooks" => {
             let (verb, _) = split_command(rest)
             if !std.sys.Stdio.is_tty(0) && !(approval_mode(o) is .Full) && !verb.is_empty() && verb != "list" {

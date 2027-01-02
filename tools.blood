@@ -48,6 +48,7 @@ pub fn local_tools(o: Options) -> Vec<Tool> {
                 ["path", "oldText", "newText"], ["path", "oldText", "newText"]))
         }
     }
+    for t in web_tools(o) { tools.push(t.clone()) }
     if !o.read_only && !o.worker_job && !o.sandbox { for t in o.remote_tools { tools.push(t.clone()) } }
     tools
 }
@@ -104,10 +105,12 @@ priv fn run_tool(o: Options, call: Invocation, mut changes: EditBatch, ask: bool
     let hidden = placeholder_problem(call)
     if !hidden.is_empty() { return problem(hidden) }
     let remote = call.name.starts_with("mcp_")
-    if ask && !remote && call.name != "bash" && call.name != "write" && call.name != "edit"
+    if ask && !remote && call.name != "bash" && call.name != "write" && call.name != "edit" && call.name != "web_fetch"
         && !approve(o, call.name, call.arguments, true) { return problem("Permission denied. Ask the user before retrying.") }
     if inspection(call.name) { return file_tool(call.name, call.arguments) }
     let denied = "Permission denied. Ask the user before retrying."
+    if call.name == "web_search" { return run_search(o, call, mut changes) }
+    if call.name == "web_fetch" { return run_fetch(o, call, mut changes, ask) }
     if call.name == "task_output" { return ask_background(o, "task-output", call.arguments) }
     if remote {
         let given = std.json.Value.parse(if call.arguments.trim().is_empty() { "{}" } else { call.arguments[..] }) ?? return problem("Invalid tool arguments.")
@@ -279,12 +282,12 @@ priv fn bash_result(status: std.sys.Exit, bytes: [u8]) -> Outcome {
 
 test "read only tools exclude shell, writers and recursion" {
     let tools = local_tools(Options { read_only: true, mode: .Full, code: true })
-    assert tools.len() == 3
+    assert tools.len() == 5
     for tool in tools {
-        assert inspection(tool.name)
+        assert inspection(tool.name) || web_tool(tool.name)
         assert std.json.Value.parse(tool.parameters)?.is_object()
     }
-    let basic = local_tools(Options {})
+    let basic = local_tools(Options { no_web: true })
     assert basic.len() == 1 && basic[0].name == "bash"
 }
 

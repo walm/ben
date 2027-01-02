@@ -6,7 +6,7 @@ test "the welcome message lists every scene, and each one plays and explains its
         for (_, scenes) in demo_groups() { for scene in scenes { assert menu.contains("`$scene`") && demo_scene(scene) == scene } }
     }
     assert demo_scene(" Edit ") == "edit" && demo_scene("hello") == "tour" && demo_scene("[Ben task notification]\n") == "report"
-    for scene in ["files", "script", "mcp", "plan", "edit", "hooks", "secrets", "compact", "menu"] {
+    for scene in ["files", "web", "script", "mcp", "plan", "edit", "hooks", "secrets", "compact", "menu"] {
         provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Poll.Test, std.sys.Clock.Fixed } {
             let o = Options { demo: true, interactive: true, control: true, json: true, fullscreen: true }
             let s = Session {}

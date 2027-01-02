@@ -142,8 +142,8 @@ test("worker write access is opt-in and does not apply to nested researchers", a
     "--worker-depth", "2", "-p", "coordinate"], { cwd, env, timeout: 15_000 });
   assert.equal(stdout.trim(), "done");
   const names = i => prompts[i].tools.map(x => x.function.name).sort();
-  assert.deepEqual(names(1), ["edit", "list", "read", "search", "subagent", "write"]);
-  assert.deepEqual(names(3), ["list", "read", "search"]);
+  assert.deepEqual(names(1), ["edit", "list", "read", "search", "subagent", "web_fetch", "write"]);
+  assert.deepEqual(names(3), ["list", "read", "search", "web_fetch"]);
   const path = prompts.at(-1).messages.at(-1).content.match(/Git worktree · (.+)/)[1];
   assert.equal(readFileSync(join(path, "tracked"), "utf8"), "private");
   assert.equal(readFileSync(join(cwd, "tracked"), "utf8"), "committed");

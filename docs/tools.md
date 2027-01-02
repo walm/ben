@@ -1,6 +1,6 @@
 # Tools and approvals
 
-Ben enables Bash, file tools and code mode by default. In Ask mode, the model can read workspace files without confirmation, but Bash commands and file changes require approval. For inspection only, use `ben --read-only`.
+Ben enables Bash, file tools, [web tools](web.md) and code mode by default. In Ask mode, the model can read workspace files without confirmation, but Bash commands, file changes and new websites require approval. For inspection only, use `ben --read-only`.
 
 ## Review an action
 
@@ -42,6 +42,7 @@ The same rules apply to [code mode](code-mode.md). Read-only sessions stay locke
 | `--worktree` | Start in a detached Git worktree at HEAD. |
 | `ben hooks` | Run [your own code](hooks.md) on Ben's events, in JavaScript, shell or Blood. |
 | `--pre-bash-hook PATH` | Let a trusted executable veto shell commands. |
+| `ben web`, `--no-web` | Choose how Ben [searches the web and reads pages](web.md), or start without it. |
 | `--subagents` | Delegate focused questions to separate read-only workers. |
 | `ben agents` | Name [subagents that use other models](isolation.md#ask-other-models). |
 | `--worker-writes` | Opt into automatic file edits in a separate worktree for each first-level worker. |
@@ -72,7 +73,7 @@ Ben gets a completion notice for tasks it starts and can request their logs. Ret
 
 ## Save tool preferences
 
-Run `ben tools` to check active tools. If you see only Bash, run `ben tools enable codemode` to restore file tools and code mode. Disabling `files` also disables `codemode`. Enabling `codemode` enables `files`. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
+Run `ben tools` to check active tools. If you see no file tools, run `ben tools enable codemode` to restore file tools and code mode. Disabling `files` also disables `codemode`. Enabling `codemode` enables `files`. Use the names `files`, `codemode` and `subagent` to change the defaults. In a running chat, `/tools` changes apply to that chat unless you append `--save`.
 
 ```sh
 ben tools enable codemode

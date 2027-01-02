@@ -9,6 +9,7 @@
 - [Ask for approval](#ask-for-approval)
 - [Models, effort and approval mode](#models-effort-and-approval-mode)
 - [Saved chats](#saved-chats)
+- [Web tools](#web-tools)
 - [Your own tools (MCP)](#your-own-tools-mcp)
 - [Several chats and background work](#several-chats-and-background-work)
 - [Sign-in](#sign-in)
@@ -245,6 +246,10 @@ Pass the chat's own `cwd`. Ben sends the old messages as updates, with the same 
 - `session/set_title` renames a chat. Ben uses the first prompt until then.
 - `session/close` ends a chat and its background work. It stays in the list.
 - `session/delete` removes a chat and its history for good.
+
+## Web tools
+
+Ben offers `web_search` and `web_fetch` with the settings from `ben web` on that computer. Their kinds are `search` and `fetch`. Ben asks for permission before it opens a new site, also in `read-only` mode, and `rawInput.url` holds the address. Show the source links in an answer as links. See [Web search and pages](web.md).
 
 ## Your own tools (MCP)
 

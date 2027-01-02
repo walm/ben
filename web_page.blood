@@ -1,0 +1,363 @@
+namespace ben
+
+// Turns HTML into plain text a model can read, with headings, lists, code
+// and links. It drops scripts, menus and hidden text.
+priv struct PageText {
+    out: str = "",
+    home: std.url.Url,
+    pre: u64 = 0,
+    lists: u64 = 0,
+    // The element being skipped, and how many of the same name are open.
+    skip: str = "",
+    depth: u64 = 0,
+    space: bool = false,
+    link: str = "",
+    link_at: u64 = 0,
+}
+
+priv fn entity(name: str) -> str {
+    if name.starts_with("#") {
+        let code: u64 = if name.starts_with("#x") || name.starts_with("#X") {
+            let n: u64 = 0
+            for i in 2..name.len() {
+                let b = std.text.ascii_lower(name.byte(i))
+                let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return "" }
+                n = n * 16 + digit.to_u64()
+                if n > 0x10ffff { return "" }
+            }
+            n
+        } else { std.num.parse_u64(name[1..]) ?? 0 }
+        if code == 0 || code > 0x10ffff || (code >= 0xd800 && code < 0xe000) { return "" }
+        return std.text.from_scalar(code.to_u32())
+    }
+    match name {
+        "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", "nbsp" | "ensp" | "emsp" | "thinsp" => " ",
+        "ndash" => "–", "mdash" => "—", "hellip" => "…", "lsquo" => "‘", "rsquo" => "’", "ldquo" => "“", "rdquo" => "”",
+        "laquo" => "«", "raquo" => "»", "bull" => "•", "middot" => "·", "copy" => "©", "reg" => "®", "trade" => "™",
+        "times" => "×", "deg" => "°", "plusmn" => "±", "ne" => "≠", "le" => "≤", "ge" => "≥", "rarr" => "→", "larr" => "←",
+        "euro" => "€", "pound" => "£", "sect" => "§", "para" => "¶",
+        "aring" => "å", "auml" => "ä", "ouml" => "ö", "uuml" => "ü", "Aring" => "Å", "Auml" => "Ä", "Ouml" => "Ö", "Uuml" => "Ü",
+        "eacute" => "é", "egrave" => "è", "aacute" => "á", "oacute" => "ó", "iacute" => "í", "ntilde" => "ñ", "ccedil" => "ç", "szlig" => "ß",
+        "zwnj" | "zwj" | "shy" => "",
+        _ => "&$name;"
+    }
+}
+
+priv fn unescape_html(text: str) -> str {
+    if !text.contains("&") { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let amp = text.find_from("&", at) ?? break
+        out.push(text[at..amp])
+        let end = amp + 1
+        while end < text.len() && end - amp < 12 && text.byte(end) != ';' && text.byte(end) != '&' && text.byte(end) > 32 && text.byte(end) < 128 { end += 1 }
+        if end < text.len() && text.byte(end) == ';' && end > amp + 1 {
+            out.push(entity(text[amp + 1..end]))
+            at = end + 1
+        } else { out.push("&"); at = amp + 1 }
+    }
+    out.push(text[at..])
+    out
+}
+
+priv fn page_words(mut p: PageText, raw: str) {
+    let text = unescape_html(raw)
+    if p.pre > 0 { p.out.push(text); return }
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text.byte(i) > 32 { continue }
+        if i > start {
+            page_gap(mut p)
+            p.out.push(text[start..i])
+        }
+        if i < text.len() { p.space = true }
+        start = i + 1
+    }
+}
+
+priv fn page_gap(mut p: PageText) {
+    if p.space && !p.out.is_empty() && !p.out.ends_with("\n") && !p.out.ends_with(" ") { p.out.push(" ") }
+    p.space = false
+}
+
+// End the line, and leave `blank` empty lines before what follows.
+priv fn page_break(mut p: PageText, blank: u64) {
+    if p.pre > 0 { return }
+    p.space = false
+    if p.out.is_empty() { return }
+    let n: u64 = 0
+    while n < p.out.len() && p.out.byte(p.out.len() - 1 - n) == 10 { n += 1 }
+    for _ in n..std.num.max(n, blank + 1) { p.out.push("\n") }
+}
+
+// The value of one attribute, or nothing when it is missing.
+priv fn html_attr(tag: str, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < tag.len() && tag.byte(i) > 32 && tag.byte(i) != '/' { i += 1 }
+    while i < tag.len() {
+        while i < tag.len() && (tag.byte(i) <= 32 || tag.byte(i) == '/') { i += 1 }
+        let start = i
+        while i < tag.len() && tag.byte(i) > 32 && tag.byte(i) != '=' && tag.byte(i) != '/' { i += 1 }
+        let key = std.text.ascii_lower_str(tag[start..i].clone())
+        while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+        let value = ""
+        if i < tag.len() && tag.byte(i) == '=' {
+            i += 1
+            while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+            if i < tag.len() && (tag.byte(i) == 34 || tag.byte(i) == 39) {
+                let quote = tag.byte(i)
+                let from = i + 1
+                i = from
+                while i < tag.len() && tag.byte(i) != quote { i += 1 }
+                value = tag[from..i].clone()
+                i += 1
+            } else {
+                let from = i
+                while i < tag.len() && tag.byte(i) > 32 { i += 1 }
+                value = tag[from..i].clone()
+            }
+        } else if i == start { i += 1 }
+        if key == name { return .Some(unescape_html(value)) }
+    }
+    .None
+}
+
+// Where a tag ends. A > inside quotes belongs to an attribute.
+priv fn html_tag_end(html: str, from: u64) -> u64 {
+    let quote: u8 = 0
+    for i in from..html.len() {
+        let b = html.byte(i)
+        if quote != 0 { if b == quote { quote = 0 } }
+        else if b == '>' { return i }
+        else if (b == 34 || b == 39) && html.byte(i - 1) == '=' { quote = b }
+    }
+    html.len()
+}
+
+priv fn page_hidden(name: str, tag: str) -> bool {
+    // Links to the same page in every language can fill a whole page.
+    if name == "a" && html_attr(tag, "hreflang").is_some() { return true }
+    if name == "div" || name == "section" || name == "ul" {
+        let role = html_attr(tag, "role") ?? ""
+        if role == "navigation" || role == "search" || role == "contentinfo" { return true }
+    }
+    match name {
+        "script" | "style" | "noscript" | "svg" | "template" | "iframe" | "nav" | "footer" | "aside" | "head" | "button" | "select" | "textarea" => true
+        "div" | "span" | "section" | "a" | "ul" => html_attr(tag, "hidden").is_some() || html_attr(tag, "aria-hidden") == .Some("true")
+            || (html_attr(tag, "style") ?? "").replace(" ", "").contains("display:none")
+        _ => false
+    }
+}
+
+// Links within the same site keep only their path, which saves tokens.
+priv fn page_link(home: std.url.Url, href: str) -> str {
+    if href.is_empty() || href.starts_with("#") { return "" }
+    let u = std.url.Url.resolve(home, href) ?? return ""
+    if u.scheme != "http" && u.scheme != "https" { return "" }
+    if u.scheme == home.scheme && u.host == home.host && u.port == home.port {
+        let path = u.path.clone()
+        if u.query is .Some(q) { path.push("?$q") }
+        return if path == home.path { "" } else { path }
+    }
+    u.text
+}
+
+priv fn page_open(mut p: PageText, name: str, tag: str) {
+    match name {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            page_break(mut p, 1)
+            p.out.push("${std.text.repeat("#", (name.byte(1) - '0').to_u64())} ")
+        }
+        "p" | "section" | "article" | "main" | "header" | "table" | "dl" | "blockquote" | "figure" | "details" => page_break(mut p, 1)
+        "ul" | "ol" => { page_break(mut p, if p.lists == 0 { 1 } else { 0 }); p.lists += 1 }
+        "li" => { page_break(mut p, 0); p.out.push("${std.text.repeat("  ", p.lists.saturating_sub(1))}- ") }
+        "div" | "tr" | "dt" | "dd" | "summary" | "figcaption" | "address" | "hr" | "option" => page_break(mut p, 0)
+        "br" => if p.pre > 0 { p.out.push("\n") } else { page_break(mut p, 0) }
+        "pre" => { page_break(mut p, 1); if p.pre == 0 { p.out.push("```\n") }; p.pre += 1 }
+        "code" | "kbd" => if p.pre == 0 { page_gap(mut p); p.out.push("`") }
+        "a" => if p.pre == 0 {
+            page_gap(mut p)
+            p.link = page_link(p.home, html_attr(tag, "href") ?? "")
+            p.link_at = p.out.len()
+        }
+        "img" => {
+            let alt = (html_attr(tag, "alt") ?? "").trim()
+            if !alt.is_empty() && p.pre == 0 { page_gap(mut p); p.out.push("[Image: $alt]") }
+        }
+        _ => ()
+    }
+}
+
+priv fn page_close(mut p: PageText, name: str) {
+    match name {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "section" | "article" | "table" | "dl" | "blockquote" | "figure" => page_break(mut p, 1)
+        "ul" | "ol" => { p.lists = p.lists.saturating_sub(1); page_break(mut p, if p.lists == 0 { 1 } else { 0 }) }
+        "li" | "div" | "tr" | "dt" | "dd" | "summary" => page_break(mut p, 0)
+        "td" | "th" => if p.pre == 0 { p.out.push(" |"); p.space = true }
+        "pre" => if p.pre > 0 {
+            p.pre -= 1
+            if p.pre == 0 {
+                if !p.out.ends_with("\n") { p.out.push("\n") }
+                p.out.push("```")
+                page_break(mut p, 1)
+            }
+        }
+        "code" | "kbd" => if p.pre == 0 { p.out.push("`") }
+        "a" => {
+            if !p.link.is_empty() && p.pre == 0 && p.out.len() > p.link_at { p.out.push(" <${p.link}>") }
+            p.link = ""
+        }
+        _ => ()
+    }
+}
+
+priv fn html_region(html: str, home: std.url.Url) -> str {
+    let p = PageText { home: home.clone() }
+    let at: u64 = 0
+    while at < html.len() {
+        let open = html.find_from("<", at) ?? html.len()
+        if open > at && p.skip.is_empty() { page_words(mut p, html[at..open]) }
+        if open + 1 >= html.len() { break }
+        if html[open..].starts_with("<!--") {
+            at = (html.find_from("-->", open + 4) ?? break) + 3
+            continue
+        }
+        let close = html.byte(open + 1) == '/'
+        let from = open + if close { 2 } else { 1 }
+        let first = if from < html.len() { std.text.ascii_lower(html.byte(from)) } else { 0u8 }
+        if first == '!' || first == '?' { at = html_tag_end(html, from) + 1; continue }
+        if first < 'a' || first > 'z' {
+            if p.skip.is_empty() { page_words(mut p, "<") }
+            at = open + 1
+            continue
+        }
+        let end = html_tag_end(html, from)
+        let stop = from
+        while stop < end && html.byte(stop) > 32 && html.byte(stop) != '/' { stop += 1 }
+        let name = std.text.ascii_lower_str(html[from..stop].clone())
+        at = std.num.min(end + 1, html.len())
+        if !p.skip.is_empty() {
+            if name == p.skip {
+                if close { p.depth -= 1 } else if html.byte(end - 1) != '/' { p.depth += 1 }
+                if p.depth == 0 { p.skip = "" }
+            }
+            continue
+        }
+        if close { page_close(mut p, name); continue }
+        if page_hidden(name, html[from..end]) {
+            // Code can contain anything that looks like a tag.
+            if name == "script" || name == "style" || name == "textarea" {
+                let tail = std.text.find_fold_from(html, "</$name", at) ?? break
+                at = std.num.min(html_tag_end(html, tail + 2) + 1, html.len())
+            } else if html.byte(end - 1) != '/' { p.skip = move name; p.depth = 1 }
+            continue
+        }
+        page_open(mut p, name, html[from..end])
+    }
+    if p.pre > 0 { p.out.push("\n```") }
+    page_tidy(p.out)
+}
+
+// Drop bullets and cells that only held something hidden, and the sign that
+// many manuals put after a heading.
+priv fn page_tidy(text: str) -> str {
+    let out = ""
+    let code = false
+    let blank = false
+    for line in text.lines() {
+        let bare = line.trim()
+        if bare == "```" { code = !code }
+        if !code && (bare == "-" || bare == "|") { continue }
+        if bare.is_empty() && !code {
+            if blank { continue }
+            blank = true
+        } else { blank = false }
+        out.push("${if !code && bare.starts_with("#") && bare.ends_with("¶") { bare.replace("¶", "") } else { line.clone() }}\n")
+    }
+    out.trim()
+}
+
+priv fn html_between(html: str, name: str) -> str {
+    let open = std.text.find_fold_from(html, "<$name", 0) ?? return ""
+    let start = html_tag_end(html, open + 1) + 1
+    let end: u64 = 0
+    while (try std.text.find_fold_from(html, "</$name", std.num.max(start, end + 1))) is .Ok(next) {
+        end = next
+        // A title ends at once. An article can contain others.
+        if name == "title" { break }
+    }
+    if end <= start || start >= html.len() { "" } else { html[start..end].clone() }
+}
+
+// The title and the readable text. Prefer the part the page marks as its
+// content, unless that part is nearly empty.
+priv fn html_page(html: str, home: std.url.Url) -> (str, str) {
+    let title = std.text.join(unescape_html(html_between(html, "title")).trim().lines(), " ")
+    for part in ["main", "article"] {
+        let text = html_region(html_between(html, part), home)
+        if text.len() >= 200 { return (title, text) }
+    }
+    // Older pages mark the same part with a role instead of a tag.
+    if (try std.text.find_fold_from(html, "role=\"main\"", 0)) is .Ok(at) {
+        let start = at
+        while start > 0 && html.byte(start) != '<' { start -= 1 }
+        let text = html_region(html[start..].clone(), home)
+        if text.len() >= 200 { return (title, text) }
+    }
+    (title, html_region(html, home))
+}
+
+priv const PAGE_BYTES: u64 = 28_000
+
+priv fn page_rows(text: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    for raw in text.lines() {
+        let line = visible(raw.trim_end())
+        let at: u64 = 0
+        // A minified file is one line. Split it so that paging still works.
+        while line.len() - at > 2000 {
+            let end = line.floor_char_boundary(at + 2000)
+            rows.push(line[at..end].clone())
+            at = end
+        }
+        rows.push(line[at..].clone())
+    }
+    rows
+}
+
+priv fn page_slice(text: str, offset: u64) -> str {
+    let rows = page_rows(text)
+    let first = std.num.max(offset, 1) - 1
+    if rows.is_empty() { return "(empty)" }
+    if first >= rows.len() { return "Line ${first + 1} is past the end. There are ${rows.len()} lines." }
+    let out = ""
+    let i = first
+    while i < rows.len() && (i == first || out.len() + rows[i].len() < PAGE_BYTES) {
+        out.push("${rows[i]}\n")
+        i += 1
+    }
+    if first > 0 || i < rows.len() { out.push("\n[Lines ${first + 1}–$i of ${rows.len()}.${if i < rows.len() { " Continue with offset ${i + 1}." } else { "" }}]\n") }
+    out
+}
+
+priv fn page_matches(text: str, find: str) -> str {
+    let rows = page_rows(text)
+    let want = std.text.ascii_lower_str(find.trim())
+    let out = ""
+    let shown: u64 = 0
+    let count: u64 = 0
+    for i in 0..rows.len() {
+        if !std.text.ascii_lower_str(rows[i]).contains(want) { continue }
+        count += 1
+        if out.len() > PAGE_BYTES { continue }
+        let from = std.num.max(shown, i.saturating_sub(2))
+        if from > shown && !out.is_empty() { out.push("…\n") }
+        let to = std.num.min(rows.len(), i + 4)
+        for k in from..std.num.max(from, to) { out.push("${k + 1}: ${rows[k]}\n") }
+        shown = std.num.max(shown, to)
+    }
+    if count == 0 { return "No match for \"${find.trim()}\" in ${rows.len()} lines." }
+    out.push("\n[$count matching ${if count == 1 { "line" } else { "lines" }} of ${rows.len()}. Use offset to read more around a line.]\n")
+    out
+}

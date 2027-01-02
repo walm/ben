@@ -418,12 +418,12 @@ priv fn desk_approval(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeCh
     d.turn.ask_name = e.name.clone()
     d.turn.ask_details = e.content.clone()
     d.turn.forced = e.forced == .Some(true)
-    if approval_mode(d.o, d.turn.prompt.text) is .ReadOnly { return desk_decide(mut d, bg, mut child, false)? }
+    if approval_mode(d.o, d.turn.prompt.text) is .ReadOnly && e.name != "web_fetch" { return desk_decide(mut d, bg, mut child, false)? }
     if !d.turn.forced && desk_allows(d, e.name) { return desk_decide(mut d, bg, mut child, true)? }
     d.requests += 1
     d.turn.ask = js("${d.link.serial}.${d.requests}")
     let shell = e.name == "bash" || e.name == "background"
-    let arguments = if shell { obj([("command", js(e.content))]) } else { e.content.clone() }
+    let arguments = if shell { obj([("command", js(e.content))]) } else if e.name == "web_fetch" { obj([("url", js(e.content))]) } else { e.content.clone() }
     // Ben fills in the arguments a model left out. Show what it asked for.
     if !shell && !d.turn.calls.is_empty() {
         let last = d.turn.calls[d.turn.calls.len() - 1]
@@ -435,7 +435,7 @@ priv fn desk_approval(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeCh
     for f in card_fields(name, arguments, d.cwd) { tool.push(f.clone()) }
     if (name == "write" || name == "edit") && proposed_change(name, e.content) is .Some(c) { tool.push(("content", list_of([diff_block(d.link, c, d.cwd)]))) }
     let options = permission_options(d.turn.forced)
-    let question = match name { "write" => "Write this file?", "edit" => "Edit this file?", "bash" => if e.name == "background" { "Run this command in the background?" } else { "Run this command?" }, _ => "Allow this tool?" }
+    let question = match name { "web_fetch" => "Open this site?", "write" => "Write this file?", "edit" => "Edit this file?", "bash" => if e.name == "background" { "Run this command in the background?" } else { "Run this command?" }, _ => "Allow this tool?" }
     let fields: Vec<(str, str)> = if !d.link.v2 { [("sessionId", js(d.key)), ("toolCall", obj(tool)), ("options", options)] }
         else {
             let subject = if shell { obj([("type", js("command")), ("command", js(e.content)), ("cwd", js(d.cwd)), ("toolCallId", if d.turn.calls.is_empty() { "" } else { js(id) })]) }
@@ -454,7 +454,7 @@ priv fn desk_answer(mut d: Desk, bg: Background, mut child: Vec<std.sys.PipeChil
     if choice == "allow-turn" { d.turn.allow_all = true }
     desk_state(d, "running")?
     // The mode may have become stricter while the question was open.
-    let allow = choice != "deny" && !(approval_mode(d.o, d.turn.prompt.text) is .ReadOnly)
+    let allow = choice != "deny" && (d.turn.ask_name == "web_fetch" || !(approval_mode(d.o, d.turn.prompt.text) is .ReadOnly))
     desk_decide(mut d, bg, mut child, allow)?
 }
 

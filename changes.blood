@@ -9,6 +9,10 @@ priv struct FileChange { path: str, before: Option<str>, after: str }
 pub struct EditBatch {
     enabled: bool = false,
     files: Vec<FileChange> = [],
+    // What the web tools learned and spent in the running step. The turn
+    // moves both to the session.
+    seen: WebSeen = WebSeen {},
+    spent: Ledger = Ledger {},
 }
 
 @derive(std.Json)

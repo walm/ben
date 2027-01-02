@@ -59,7 +59,7 @@ Each hook in `~/.ben/hooks.json` names one or more events and the file to run. E
 | `run` | A file in `~/.ben/hooks/`, or a path starting with `/` or `~/`. |
 | `name` | A name for lists and messages. Defaults to the file name without its ending. |
 | `provider`, `model` | Run only for these, such as `grok` or `claude-*`. |
-| `tool` | `bash`, `read`, `list`, `search`, `write`, `edit`, `codemode` or `task_output`. A tool from an [editor's MCP server](acp.md#your-own-tools-mcp) is `mcp_SERVER_TOOL`. |
+| `tool` | `bash`, `read`, `list`, `search`, `write`, `edit`, `web_search`, `web_fetch`, `codemode` or `task_output`. A tool from an [editor's MCP server](acp.md#your-own-tools-mcp) is `mcp_SERVER_TOOL`. |
 | `files` | Run only when the tool has a path that matches, such as `*.ts` or `src/*`. |
 | `agent` | Run only for `main`, which is the chat itself, or these [named agents](isolation.md#ask-other-models). Unnamed ones are called `subagent`. |
 | `project` | Run only in this project. Worktrees count as the same project. |

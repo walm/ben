@@ -10,6 +10,8 @@ pub struct Session {
     // Only the current turn crosses the private supervisor pipe. Neither
     // these snapshots nor the undo stack are part of model messages.
     changes: EditBatch = EditBatch {},
+    // Forgotten when the chat closes, so a reopened chat asks again.
+    seen: WebSeen = WebSeen {},
     totals: Usage = Usage {},
     ledger: Ledger = Ledger {},
     edited: bool = false,

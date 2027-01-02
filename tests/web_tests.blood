@@ -1,0 +1,56 @@
+namespace ben_tests
+
+// Opening pages in the real terminal. The user's own command reads them, so
+// nothing here needs the network.
+
+fn reader(args: Vec<str>) -> Fixture needs { Rig } fails { Miss } {
+    let f = fixture(args)?
+    f.drop_flag("--no-config")
+    f.writable()
+    f.system_path()
+    f.set("BEN_HOME", "${f.root}/home")
+    f.script("hooks")?
+    put(f, "home/settings.json", "{\"web\":{\"fetch\":{\"args\":[\"reader\"]}}}")?
+    tool(f, "reader", "#!/bin/sh\necho \"page $1\" | tee -a opened\n")?
+    f
+}
+
+test "a new site asks once per chat, also in a read-only chat" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        for locked in [false, true] {
+            let f = reader(if locked { ["--no-session", "--read-only"] } else { ["--no-session"] })?
+            let c = full(f)?
+            defer stop(move c)
+            c.send("open one\r", ["Open a new site", "https://site.test/one", "all pages on site.test", "Allow?"])?
+            assert !exists(f, "opened")
+            c.send("\r", ["Not allowed to open site.test", IDLE])?
+            assert !exists(f, "opened")
+            c.send("open two\r", ["Allow?"])?
+            c.send("y\r", ["page https://site.test/two", IDLE])?
+            // The same site opens without a question from now on.
+            c.send("open three\r", ["page https://site.test/three", IDLE])?
+            same(text(f, "opened")?, "page https://site.test/two\npage https://site.test/three\n")?
+            // A new chat starts over.
+            c.send("/new\r", ["History is disabled.", IDLE])?
+            c.send("open four\r", ["Allow?"])?
+            c.send("\r", ["Not allowed to open site.test", IDLE])?
+            c.quit()?
+        }
+    }
+}
+
+test "the web command changes this chat at once and has its own help" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+        let f = reader(["--no-session"])?
+        let c = full(f)?
+        defer stop(move c)
+        c.send("/web\r", ["on   openai", "Fetch · on, your command", IDLE])?
+        c.send("/web allow site.test\r", ["Sites you always allow · site.test", IDLE])?
+        c.send("open five\r", ["page https://site.test/five", IDLE])?
+        c.send("/web disable fetch\r", ["Fetch · off", IDLE])?
+        c.send("open six\r", ["Tool denied or disabled", IDLE])?
+        c.send("/web --help\r", ["web search and page reading", "Use elmee-web-tools"])?
+        c.quit()?
+        same(text(f, "opened")?, "page https://site.test/five\n")?
+    }
+}

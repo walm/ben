@@ -169,7 +169,7 @@ priv fn agent_command(o: Options, args: str) -> Outcome
 
 // What a turn sends its supervisor. A writable worker brings its worktree.
 @derive(std.Json)
-priv struct AgentRequest { task: str, agent: str = "", cwd: str = "", diff: bool = false }
+priv struct AgentRequest { task: str, agent: str = "", cwd: str = "", diff: bool = false, seen: WebSeen = WebSeen {} }
 
 // An agent's last output, after its log. Its conversation is discarded.
 @derive(std.Json)
@@ -279,6 +279,9 @@ priv fn start_agent(bg: Background, mut side: Sidebar, o: Options, req: AgentReq
     let named = find_agent(o, req.agent)
     if named.is_none() && !req.agent.is_empty() { return problem("No agent named ${req.agent}.") }
     let base = o.clone()
+    join_seen(mut base.seen, req.seen)
+    // The user wrote this question, so its addresses are safe to open.
+    remember_links(mut base.seen, asked)
     if req.cwd.is_empty() { base.worker_writes = false }
     let w = worker_options(base, named)
     w.workers = false
@@ -409,7 +412,7 @@ priv fn ask_agents(bg: Background, mut side: Sidebar, o: Options, session: Sessi
     let errors: Vec<str> = []
     let started: Vec<str> = []
     for name in names {
-        let result = start_agent(bg, mut side, o, AgentRequest { task: task.clone(), agent: name.clone(), diff }, group, question)
+        let result = start_agent(bg, mut side, o, AgentRequest { task: task.clone(), agent: name.clone(), diff, seen: session.seen.clone() }, group, question)
         if !result.ok { errors.push("$name: ${result.content}"); continue }
         if group == 0 { group = side.serial }
         started.push(name.clone())

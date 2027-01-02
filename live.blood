@@ -8,6 +8,8 @@ priv struct LivePane {
     effort: str = "default",
     background: Option<str> = .None,
     approved_bash: Option<str> = .None,
+    // Opening a page changes nothing here, so read-only chats may allow it.
+    asking_web: bool = false,
     agent_group: u64 = 0,
     screen: Screen = Screen {},
     expand: ExpandHint = ExpandHint {},
@@ -512,7 +514,7 @@ priv fn live_event(mut p: LivePane, mut f: Followups, msg: Event, o: Options, ms
 priv fn grant_action(mut p: LivePane, o: Options, bg: Background, mut child: std.sys.PipeChild, allow: bool)
     needs { HookSystem } fails { std.sys.IoError } {
     let pending = std.mem.replace(mut p.background, .None)
-    if !allow || p.mode is .ReadOnly {
+    if !allow || (p.mode is .ReadOnly && !p.asking_web) {
         p.approved_bash = .None
         return child.write_all("deny\n")?
     }
@@ -711,6 +713,7 @@ priv fn drive_turn(mut o: Options, mut session: Session, mut f: Followups, mut c
                 // child. Consume type-ahead as a draft before *showing* the
                 // confirmation. Only subsequent keystrokes can approve it.
                 if msg.kind == "approval" {
+                    p.asking_web = msg.name == "web_fetch"
                     if msg.name == "bash" && o.fullscreen { p.approved_bash = .Some(msg.content.clone()) }
                     if msg.name == "background" {
                         if !o.fullscreen || !(kind is .Prompt) || o.demo || o.notification || p.mode is .ReadOnly {

@@ -185,7 +185,7 @@ test("read-only blocks unadvertised shell calls even with automatic approval", a
 test("the default shell runs without the provider key", async t => {
   const { ben, done } = await fixture(t, [
     body => {
-      assert.deepEqual(toolNames(body).sort(), ["bash", "codemode", "edit", "list", "read", "search", "write"]);
+      assert.deepEqual(toolNames(body).sort(), ["bash", "codemode", "edit", "list", "read", "search", "web_fetch", "write"]);
       return call("bash", { command: 'if [ -z "$BEN_API_KEY" ]; then echo clean; else echo leaked; fi' });
     },
     body => {
@@ -247,7 +247,7 @@ test("a worker gets a fresh read-only context and reports its conclusion", async
     body => {
       const tools = toolNames(body);
       assert.ok(tools.includes("read") && tools.includes("search"));
-      assert.ok(tools.every(tool => ["list", "read", "search"].includes(tool)));
+      assert.ok(tools.every(tool => ["list", "read", "search", "web_fetch"].includes(tool)));
       assert.match(body.messages.at(-1).content, /Find the marker/);
       assert.doesNotMatch(JSON.stringify(body.messages), /coordinator only/);
       return call("search", { query: "marker" });
@@ -278,7 +278,7 @@ test("two workers overlap and results keep the coordinator's order", async t => 
   const started = Promise.withResolvers();
   let active = 0;
   async function worker(body) {
-    assert.deepEqual(toolNames(body).sort(), ["list", "read", "search"]);
+    assert.deepEqual(toolNames(body).sort(), ["list", "read", "search", "web_fetch"]);
     const title = body.messages.at(-1).content.split("\n").at(-1);
     if (++active === 2) started.resolve();
     const timeout = setTimeout(() => started.reject(new Error("workers were serialized")), 4000);
@@ -316,7 +316,7 @@ test("project instructions and skills load only with trust, plan cannot mutate",
     body => {
       assert.match(body.messages[0].content, /project phrase/);
       assert.match(body.messages.at(-1).content, /my private skill/);
-      assert.deepEqual(toolNames(body).sort(), ["codemode", "list", "read", "search"]);
+      assert.deepEqual(toolNames(body).sort(), ["codemode", "list", "read", "search", "web_fetch"]);
       return answer("planned");
     }
   ]);
@@ -413,8 +413,8 @@ test("persistent model and tool preferences stay out of clean runs", async t => 
   assert.equal(await ben(["model", "custom-model"]), "openai · custom-model");
   assert.equal(await ben(["model"]), "openai · custom-model");
   assert.match(await ben(["tools"]), /codemode/);
-  assert.equal(await ben(["tools", "disable", "files"]), "bash");
-  assert.equal(await ben(["tools"]), "bash");
+  assert.equal(await ben(["tools", "disable", "files"]), "bash, web_fetch");
+  assert.equal(await ben(["tools"]), "bash, web_fetch");
   assert.match(await ben(["--no-config", "tools"]), /codemode/);
   assert.match(await ben(["tools", "enable", "codemode"]), /codemode/);
   assert.match(await ben(["tools", "disable", "codemode"]), /write/);
